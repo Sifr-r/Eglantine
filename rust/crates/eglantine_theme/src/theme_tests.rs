@@ -48,7 +48,9 @@ fn component_validation_rejects_inaccessible_and_unknown_overrides() {
 fn default_theme_matches_approved_home() {
     let theme = Theme::default();
     theme.validate().unwrap();
-    assert_eq!(theme.style.background, Color(0x201d1a));
+    assert_eq!(theme.name, "Switch 2 Night");
+    assert_eq!(theme.style.background, Color(0x181a20));
+    assert_eq!(theme.style.corner_radius, 18);
     assert_eq!(theme.layout.home_mode, HomeMode::Shelf);
     assert_eq!(theme.layout.home_shortcuts, DEFAULT_SHORTCUTS);
 }
@@ -159,4 +161,19 @@ fn duplicate_produces_valid_distinct_theme() {
     };
     let long_copy = long.duplicate();
     long_copy.validate().unwrap();
+}
+
+#[test]
+fn switch_and_switch2_have_distinct_accessible_palettes() {
+    let theme = Theme::default();
+    theme.validate().unwrap();
+
+    let sw1_shell = theme.component(Some(ConsoleId::Switch), ThemeComponent::Shell);
+    let sw2_shell = theme.component(Some(ConsoleId::Switch2), ThemeComponent::Shell);
+    assert_ne!(sw1_shell.background, sw2_shell.background);
+
+    let sw1_tile = theme.component(Some(ConsoleId::Switch), ThemeComponent::LibraryTile);
+    let sw2_tile = theme.component(Some(ConsoleId::Switch2), ThemeComponent::LibraryTile);
+    assert_ne!(sw1_tile.focus, sw2_tile.focus);
+    assert!(sw1_tile.radius < sw2_tile.radius);
 }

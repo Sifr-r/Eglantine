@@ -13,9 +13,6 @@
 #include "core/hle/service/acc/profile_manager.h"
 #include "play_time_manager.h"
 
-#include <fmt/format.h>
-#include <algorithm>
-
 namespace PlayTime {
 
 namespace {
@@ -109,11 +106,6 @@ PlayTimeManager::~PlayTimeManager() {
     }
 }
 
-void PlayTimeManager::SetProgramId(u64 program_id) {
-    std::scoped_lock lock{database_mutex};
-    running_program_id = program_id;
-}
-
 void PlayTimeManager::Start() {
     play_time_thread = std::jthread([&](std::stop_token stop_token) { AutoTimestamp(stop_token); });
 }
@@ -175,32 +167,6 @@ void PlayTimeManager::SetPlayTime(u64 program_id, u64 play_time) {
         modified = true;
     }
     Save();
-}
-
-void PlayTimeManager::ResetProgramPlayTime(u64 program_id) {
-    {
-        std::scoped_lock lock{database_mutex};
-        database.erase(program_id);
-        modified = true;
-    }
-    Save();
-}
-
-std::string PlayTimeManager::GetReadablePlayTime(u64 t) {
-    return t > 0 ? fmt::format("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60)
-        : std::string{};
-}
-
-std::string PlayTimeManager::GetPlayTimeHours(u64 time_seconds) {
-    return fmt::format("{}", time_seconds / 3600);
-}
-
-std::string PlayTimeManager::GetPlayTimeMinutes(u64 time_seconds) {
-    return fmt::format("{}", (time_seconds % 3600) / 60);
-}
-
-std::string PlayTimeManager::GetPlayTimeSeconds(u64 time_seconds) {
-    return fmt::format("{}", time_seconds % 60);
 }
 
 } // namespace PlayTime

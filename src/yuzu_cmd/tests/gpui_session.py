@@ -106,6 +106,13 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(all(row["version"] == 1 for row in rows))
         return result, rows
 
+    def test_final_invalid_core_does_not_dispatch(self):
+        for option in (("--core=bogus",), ("--core", "bogus"), ("--core",)):
+            with self.subTest(option=option):
+                result, _ = self.run_cli("--core=nx2", *option)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Invalid --core", result.stderr)
+
     def start_session(self, rom=None, env=None):
         diagnostics = self.root / "session.stderr"
         stderr = diagnostics.open("wb")

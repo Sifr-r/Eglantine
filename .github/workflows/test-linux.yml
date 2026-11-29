@@ -47,6 +47,7 @@ jobs:
           python3 -I tools/test_dead_code.py
           python3 -I tools/nx2/test_catalog.py
           python3 -I tools/nx2/test_debug_mcp.py
+          python3 -I tools/nx2/test_lab_ctl.py
           python3 -I tools/nx2/test_thread_worker_wake.py
 
       - name: Run ShellCheck on CI and NX2 scripts
@@ -213,7 +214,7 @@ jobs:
         shell: bash
         run: |
           ccache --zero-stats
-          cmake --build build/tests --target tests --parallel 4
+          cmake --build build/tests --target tests tests-nx2 --parallel 4
           ccache --show-stats
 
       - name: Run tests

@@ -21,7 +21,7 @@ class Format:
     def build_component_type_array(self):
         result = "{ "
         b = False
-        for i in range(0, self.num_components):
+        for _ in range(self.num_components):
             if b:
                 result += ", "
             b = True

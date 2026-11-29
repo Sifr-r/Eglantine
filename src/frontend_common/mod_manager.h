@@ -3,11 +3,6 @@
 
 #pragma once
 
-#include <filesystem>
-#include <optional>
-#include <vector>
-#include "common/common_types.h"
-
 namespace FrontendCommon {
 
 enum ModInstallResult {
@@ -16,7 +11,4 @@ enum ModInstallResult {
     Success,
 };
 
-std::vector<std::filesystem::path> GetModFolder(const std::string& root);
-
-ModInstallResult InstallMod(const std::filesystem::path &path, const u64 program_id, const bool copy = true);
 }

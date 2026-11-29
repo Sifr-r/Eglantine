@@ -391,6 +391,7 @@ pub struct Shell {
     pub(crate) target: Target,
     pub(crate) return_target: Target,
     pub(crate) selected: usize,
+    pub(crate) hovered_game: Option<usize>,
     pub(crate) screen: Screen,
     pub(crate) overlay: Overlay,
     pub(crate) category: Category,
@@ -498,6 +499,7 @@ impl Shell {
             target: Target::AddFolder,
             return_target: Target::AddFolder,
             selected: 0,
+            hovered_game: None,
             screen: if console.is_some_and(|console| console.layout() != LibraryLayout::Existing) {
                 Screen::Library
             } else { Screen::Home },
@@ -637,8 +639,12 @@ impl Shell {
                 items
             }
             Category::Emulation => {
-                let mut items: Vec<Target> =
-                    self.category.values().iter().copied().map(Target::Setting).collect();
+                let mut items: Vec<Target> = if self.game_options.is_some() {
+                    vec![Target::Setting(EmulatorSetting::CoreBackend)]
+                } else {
+                    Vec::new()
+                };
+                items.extend(self.category.values().iter().copied().map(Target::Setting));
                 if self.game_options.is_none() {
                     items.push(Target::AddGbaCheat);
                     if !self.gba_cheats.is_empty() {
@@ -778,100 +784,124 @@ impl Shell {
     }
 
     pub(crate) fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
         if self.appearance.key(event, cx) {
             cx.notify();
             return;
         }
         if self.overlay == Overlay::SoftwareKeyboard {
-            match key {
-                "enter" if !event.is_held => {
-                    if event.keystroke.modifiers.shift
-                        && self.swkbd.as_ref().is_some_and(|swkbd| swkbd.multiline)
-                    {
-                        if let Some(swkbd) = &mut self.swkbd {
-                            swkbd.push_str("\n");
-                        }
-                    } else {
-                        self.submit_swkbd();
-                    }
-                }
-                "escape" if !event.is_held => {
-                    if self.swkbd.as_mut().is_some_and(SoftwareKeyboardState::dismiss_confirm) {
-                        // Returned from confirm prompt to text editing.
-                    } else {
-                        self.cancel_swkbd();
-                    }
-                }
-                "backspace" => {
-                    if let Some(swkbd) = &mut self.swkbd {
-                        swkbd.backspace();
-                    }
-                }
-                _ => {
-                    if let Some(character) = &event.keystroke.key_char
-                        && let Some(swkbd) = &mut self.swkbd
-                    {
-                        swkbd.push_str(character);
-                    }
-                }
-            }
+            self.on_swkbd_key(event);
             cx.notify();
             return;
         }
         if self.editing_gba_cheat {
-            match key {
-                "enter" => {
-                    let code = self.cheat_draft.trim().to_owned();
-                    if !code.is_empty() {
-                        self.gba_cheats.push(code);
-                        self.message = Some(format!("Added GBA cheat ({} active).", self.gba_cheats.len()));
-                    }
-                    self.cheat_draft.clear();
-                    self.editing_gba_cheat = false;
-                }
-                "escape" => {
-                    self.cheat_draft.clear();
-                    self.editing_gba_cheat = false;
-                }
-                "backspace" => {
-                    self.cheat_draft.pop();
-                }
-                _ => {
-                    if let Some(character) = &event.keystroke.key_char
-                        && self.cheat_draft.len() < 128
-                        && !character.chars().any(char::is_control)
-                    {
-                        self.cheat_draft.push_str(character);
-                    }
-                }
-            }
+            self.on_cheat_key(event);
             cx.notify();
             return;
         }
         if self.searching {
-            let in_catalog = self.overlay == Overlay::Consoles;
-            let selected = self.library_selection_path();
-            let query = if in_catalog { &mut self.catalog_query } else { &mut self.search };
-            match key {
-                "enter" | "escape" => self.searching = false,
-                "backspace" => { query.pop(); }
-                _ => {
-                    if let Some(character) = &event.keystroke.key_char
-                        && query.len() < 4096
-                        && !character.chars().any(char::is_control)
-                    {
-                        query.push_str(character);
-                    }
-                }
-            }
-            if !in_catalog {
-                self.rebuild_library(selected.as_deref());
-                self.scroll_to_game(self.selected);
-            }
+            self.on_search_key(event);
             cx.notify();
             return;
         }
+        let key = event.keystroke.key.as_str();
+        if key == "f11" && !event.is_held {
+            window.toggle_fullscreen();
+            cx.notify();
+            return;
+        }
+        if let Some(action) = self.key_action(event) {
+            self.handle_input(action, window, cx);
+        }
+    }
+
+    fn on_swkbd_key(&mut self, event: &KeyDownEvent) {
+        match event.keystroke.key.as_str() {
+            "enter" if !event.is_held => {
+                if event.keystroke.modifiers.shift
+                    && self.swkbd.as_ref().is_some_and(|swkbd| swkbd.multiline)
+                {
+                    if let Some(swkbd) = &mut self.swkbd {
+                        swkbd.push_str("\n");
+                    }
+                } else {
+                    self.submit_swkbd();
+                }
+            }
+            "escape" if !event.is_held => {
+                if !self.swkbd.as_mut().is_some_and(SoftwareKeyboardState::dismiss_confirm) {
+                    self.cancel_swkbd();
+                }
+            }
+            "backspace" => {
+                if let Some(swkbd) = &mut self.swkbd {
+                    swkbd.backspace();
+                }
+            }
+            _ => {
+                if let Some(character) = &event.keystroke.key_char
+                    && let Some(swkbd) = &mut self.swkbd
+                {
+                    swkbd.push_str(character);
+                }
+            }
+        }
+    }
+
+    fn on_cheat_key(&mut self, event: &KeyDownEvent) {
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                let code = self.cheat_draft.trim().to_owned();
+                if !code.is_empty() {
+                    self.gba_cheats.push(code);
+                    self.message = Some(format!("Added GBA cheat ({} active).", self.gba_cheats.len()));
+                }
+                self.cheat_draft.clear();
+                self.editing_gba_cheat = false;
+            }
+            "escape" => {
+                self.cheat_draft.clear();
+                self.editing_gba_cheat = false;
+            }
+            "backspace" => {
+                self.cheat_draft.pop();
+            }
+            _ => {
+                if let Some(character) = &event.keystroke.key_char
+                    && self.cheat_draft.len() < 128
+                    && !character.chars().any(char::is_control)
+                {
+                    self.cheat_draft.push_str(character);
+                }
+            }
+        }
+    }
+
+    fn on_search_key(&mut self, event: &KeyDownEvent) {
+        let in_catalog = self.overlay == Overlay::Consoles;
+        let selected = self.library_selection_path();
+        let query = if in_catalog { &mut self.catalog_query } else { &mut self.search };
+        match event.keystroke.key.as_str() {
+            "enter" | "escape" => self.searching = false,
+            "backspace" => {
+                query.pop();
+            }
+            _ => {
+                if let Some(character) = &event.keystroke.key_char
+                    && query.len() < 4096
+                    && !character.chars().any(char::is_control)
+                {
+                    query.push_str(character);
+                }
+            }
+        }
+        if !in_catalog {
+            self.rebuild_library(selected.as_deref());
+            self.scroll_to_game(self.selected);
+        }
+    }
+
+    fn key_action(&self, event: &KeyDownEvent) -> Option<Input> {
+        let key = event.keystroke.key.as_str();
         let home_key = self.settings.as_ref().map_or("F10", EmulatorConfig::home_key);
         let action = match key {
             "left" => Input::Move(Direction::Left),
@@ -884,14 +914,9 @@ impl Shell {
             "pagedown" if !event.is_held => Input::ConsoleStep(1),
             "+" | "=" if !event.is_held => Input::Options,
             _ if key.eq_ignore_ascii_case(home_key) && !event.is_held => Input::Home,
-            "f11" if !event.is_held => {
-                window.toggle_fullscreen();
-                cx.notify();
-                return;
-            }
-            _ => return,
+            _ => return None,
         };
-        self.handle_input(action, window, cx);
+        Some(action)
     }
 
     fn handle_input(&mut self, input: Input, window: &mut Window, cx: &mut Context<Self>) {
@@ -1029,21 +1054,63 @@ impl Shell {
     }
 
     pub(crate) fn activate(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let running_action = self.session == Session::Running
+        if !self.can_activate(target) {
+            return;
+        }
+        self.prepare_activate(target);
+        match target {
+            Target::Fullscreen => window.toggle_fullscreen(),
+            Target::Game(index) => self.activate_game(index, window),
+            Target::Shortcut(component) => {
+                if !self.activate_shortcut(component, window, cx) {
+                    return;
+                }
+            }
+            Target::AddFolder | Target::OpenGame | Target::GameOptions | Target::PlaySelected
+            | Target::Refresh | Target::RefreshMetadata | Target::ToggleAutoMetadata
+            | Target::Search | Target::CatalogSearch | Target::Catalog | Target::Appearance
+            | Target::Console(_) | Target::NativeLibrary | Target::SortGames
+            | Target::Alphabet | Target::Letter(_) | Target::GameDetails
+            | Target::Category(_) | Target::Setting(_) | Target::Theme(_)
+            | Target::OpenNand | Target::OpenMods | Target::OpenGameMods | Target::OpenLogs
+            | Target::InstallContent | Target::InstallFirmware | Target::VerifyContent
+            | Target::More | Target::Back => self.activate_frontend_target(target, window, cx),
+            Target::EmulationSettings | Target::PauseGame | Target::Resume
+            | Target::Stop | Target::Restart | Target::Approve
+            | Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit => {
+                self.activate_session_target(target);
+            }
+            Target::SaveState | Target::LoadState | Target::CycleSaveSlot
+            | Target::ToggleFastForward | Target::RewindStep
+            | Target::ToggleGbaColorCorrection | Target::ToggleGbaBlending
+            | Target::ResetGame | Target::PickGbaBios | Target::ClearGbaBios
+            | Target::ToggleGbaSettingColor | Target::ToggleGbaSettingBlend
+            | Target::AddGbaCheat | Target::ClearGbaCheats => {
+                self.activate_gba_target(target, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn can_activate(&self, target: Target) -> bool {
+        if !self.home_released {
+            return false;
+        }
+        if matches!(self.session, Session::Idle | Session::Paused) {
+            return true;
+        }
+        if self.session == Session::Starting && matches!(target, Target::Fullscreen) {
+            return true;
+        }
+        self.session == Session::Running
             && (matches!(
                 target,
                 Target::EmulationSettings | Target::PauseGame | Target::Stop | Target::Fullscreen
             ) || (self.overlay == Overlay::SoftwareKeyboard
-                && matches!(target, Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit)));
-        let starting_fullscreen =
-            self.session == Session::Starting && matches!(target, Target::Fullscreen);
-        if (!matches!(self.session, Session::Idle | Session::Paused)
-            && !running_action
-            && !starting_fullscreen)
-            || !self.home_released
-        {
-            return;
-        }
+                && matches!(target, Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit)))
+    }
+
+    fn prepare_activate(&mut self, target: Target) {
         if !matches!(target, Target::Search | Target::CatalogSearch) {
             self.searching = false;
         }
@@ -1057,45 +1124,58 @@ impl Shell {
             self.overlay = Overlay::None;
         }
         self.message = None;
-        match target {
-            Target::Fullscreen => window.toggle_fullscreen(),
-            Target::Game(index) => {
-                if self.library_indices.contains(&index) && let Some(path) = self.entries().get(index).map(|entry| entry.path.clone()) {
-                    self.set_library_selection(index);
-                    if self.native_playback() {
-                        self.launch(path, window);
-                    } else {
-                        self.open_game_details();
-                    }
-                }
+    }
+
+    fn activate_game(&mut self, index: usize, window: &mut Window) {
+        if self.library_indices.contains(&index)
+            && let Some(path) = self.entries().get(index).map(|entry| entry.path.clone())
+        {
+            self.set_library_selection(index);
+            if self.native_playback() {
+                self.launch(path, window);
+            } else {
+                self.open_game_details();
             }
-            Target::Shortcut(ComponentId::Exit) => {
+        }
+    }
+
+    fn activate_shortcut(&mut self, component: ComponentId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match component {
+            ComponentId::Exit => {
                 if self.content_busy {
                     self.message = Some("Wait for the content operation to finish before closing Eglantine.".into());
                     cx.notify();
-                    return;
+                    return false;
                 }
                 self.save_preferences(window);
                 cx.quit();
             }
-            Target::Shortcut(ComponentId::Library) => {
+            ComponentId::Library => {
                 let selected = self.library_selection_path();
+                self.hovered_game = None;
                 self.screen = Screen::Library;
                 self.rebuild_library(selected.as_deref());
                 self.target = Target::Back;
                 self.shelf_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
                 self.scroll_to_game(self.selected);
             }
-            Target::Shortcut(ComponentId::Settings) => self.open_settings(Category::Graphics),
-            Target::Shortcut(ComponentId::Controllers) => self.open_settings(Category::Controllers),
-            Target::Shortcut(ComponentId::SavesMods) => self.open_overlay(Overlay::SavesMods, Target::OpenMods),
-            Target::Shortcut(ComponentId::Content) => self.open_overlay(Overlay::Content, Target::InstallContent),
+            ComponentId::Settings => self.open_settings(Category::Graphics),
+            ComponentId::Controllers => self.open_settings(Category::Controllers),
+            ComponentId::SavesMods => self.open_overlay(Overlay::SavesMods, Target::OpenMods),
+            ComponentId::Content => self.open_overlay(Overlay::Content, Target::InstallContent),
+        }
+        true
+    }
+
+    fn activate_frontend_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
             Target::AddFolder => self.pick(Picker::Folder, window, cx),
             Target::OpenGame => self.pick(Picker::Game, window, cx),
             Target::GameOptions => self.open_game_options(),
             Target::PlaySelected => {
                 if self.can_play_selection()
-                    && let Some(path) = self.entries().get(self.selected).map(|entry| entry.path.clone()) {
+                    && let Some(path) = self.entries().get(self.selected).map(|entry| entry.path.clone())
+                {
                     self.set_library_selection(self.selected);
                     self.launch(path, window);
                 }
@@ -1117,8 +1197,7 @@ impl Shell {
                     self.refresh_metadata(false, window, cx);
                 }
             }
-            Target::Search => self.searching = true,
-            Target::CatalogSearch => self.searching = true,
+            Target::Search | Target::CatalogSearch => self.searching = true,
             Target::Catalog => {
                 self.catalog_query.clear();
                 self.open_overlay(Overlay::Consoles, Target::CatalogSearch);
@@ -1160,6 +1239,12 @@ impl Shell {
                 }
             }
             Target::Back => self.back(cx),
+            _ => unreachable!(),
+        }
+    }
+
+    fn activate_session_target(&mut self, target: Target) {
+        match target {
             Target::EmulationSettings if self.session == Session::Running => {
                 self.pause_destination = PauseDestination::EmulationSettings;
                 self.request_pause();
@@ -1169,79 +1254,11 @@ impl Shell {
                 self.pause_destination = PauseDestination::PauseMenu;
                 self.request_pause();
             }
-            Target::PauseGame => {}
             Target::Resume if self.session == Session::Paused => {
                 match self.client.resume() {
                     Ok(()) => self.session = Session::Resuming,
                     Err(error) => self.message = Some(error),
                 }
-            }
-            Target::SaveState if self.session == Session::Paused && self.session_is_gba() => {
-                let slot = self.gba_save_slot;
-                match self.client.save_state(slot) {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::SaveState(slot)),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::LoadState if self.session == Session::Paused && self.session_is_gba() => {
-                let slot = self.gba_save_slot;
-                match self.client.load_state(slot) {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::LoadState(slot)),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::CycleSaveSlot if self.session == Session::Paused => {
-                self.gba_save_slot = (self.gba_save_slot % 9) + 1;
-            }
-            Target::ToggleFastForward if self.session == Session::Paused && self.session_is_gba() => {
-                let next = !self.gba_fast_forward;
-                match self.client.set_fast_forward(next) {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::FastForward(next)),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::RewindStep if self.session == Session::Paused && self.session_is_gba() => {
-                match self.client.rewind_step() {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::RewindStep),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::ToggleGbaColorCorrection if self.session == Session::Paused && self.session_is_gba() => {
-                let next = !self.gba_color_correction;
-                match self.client.set_video_options(next, self.gba_interframe_blending) {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::ColorCorrection(next)),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::ToggleGbaBlending if self.session == Session::Paused && self.session_is_gba() => {
-                let next = !self.gba_interframe_blending;
-                match self.client.set_video_options(self.gba_color_correction, next) {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::Blending(next)),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::ResetGame if self.session == Session::Paused && self.session_is_gba() => {
-                match self.client.reset_game() {
-                    Ok(()) => self.pending_gba_action = Some(PendingGbaAction::ResetGame),
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::PickGbaBios => self.pick(Picker::Bios, window, cx),
-            Target::ClearGbaBios => {
-                self.gba_bios_path = None;
-                self.target = Target::PickGbaBios;
-                self.message = Some("Cleared custom GBA BIOS (using HLE BIOS).".into());
-            }
-            Target::ToggleGbaSettingColor => self.gba_color_correction = !self.gba_color_correction,
-            Target::ToggleGbaSettingBlend => self.gba_interframe_blending = !self.gba_interframe_blending,
-            Target::AddGbaCheat => {
-                self.editing_gba_cheat = true;
-                self.cheat_draft.clear();
-            }
-            Target::ClearGbaCheats => {
-                self.gba_cheats.clear();
-                self.target = Target::AddGbaCheat;
-                self.message = Some("Cleared all GBA cheats.".into());
             }
             Target::Stop if self.session == Session::Running => {
                 self.pause_destination = PauseDestination::ConfirmStop;
@@ -1273,19 +1290,83 @@ impl Shell {
                     swkbd.dismiss_confirm();
                 }
             }
-            Target::Resume
-            | Target::SaveState
+            Target::PauseGame | Target::Resume | Target::Stop | Target::Restart => {}
+            _ => unreachable!(),
+        }
+    }
+
+    fn activate_gba_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::SaveState if self.session == Session::Paused && self.session_is_gba() => {
+                let slot = self.gba_save_slot;
+                let result = self.client.save_state(slot);
+                self.queue_gba_action(PendingGbaAction::SaveState(slot), result);
+            }
+            Target::LoadState if self.session == Session::Paused && self.session_is_gba() => {
+                let slot = self.gba_save_slot;
+                let result = self.client.load_state(slot);
+                self.queue_gba_action(PendingGbaAction::LoadState(slot), result);
+            }
+            Target::CycleSaveSlot if self.session == Session::Paused => {
+                self.gba_save_slot = (self.gba_save_slot % 9) + 1;
+            }
+            Target::ToggleFastForward if self.session == Session::Paused && self.session_is_gba() => {
+                let next = !self.gba_fast_forward;
+                let result = self.client.set_fast_forward(next);
+                self.queue_gba_action(PendingGbaAction::FastForward(next), result);
+            }
+            Target::RewindStep if self.session == Session::Paused && self.session_is_gba() => {
+                let result = self.client.rewind_step();
+                self.queue_gba_action(PendingGbaAction::RewindStep, result);
+            }
+            Target::ToggleGbaColorCorrection if self.session == Session::Paused && self.session_is_gba() => {
+                let next = !self.gba_color_correction;
+                let result = self.client.set_video_options(next, self.gba_interframe_blending);
+                self.queue_gba_action(PendingGbaAction::ColorCorrection(next), result);
+            }
+            Target::ToggleGbaBlending if self.session == Session::Paused && self.session_is_gba() => {
+                let next = !self.gba_interframe_blending;
+                let result = self.client.set_video_options(self.gba_color_correction, next);
+                self.queue_gba_action(PendingGbaAction::Blending(next), result);
+            }
+            Target::ResetGame if self.session == Session::Paused && self.session_is_gba() => {
+                let result = self.client.reset_game();
+                self.queue_gba_action(PendingGbaAction::ResetGame, result);
+            }
+            Target::PickGbaBios => self.pick(Picker::Bios, window, cx),
+            Target::ClearGbaBios => {
+                self.gba_bios_path = None;
+                self.target = Target::PickGbaBios;
+                self.message = Some("Cleared custom GBA BIOS (using HLE BIOS).".into());
+            }
+            Target::ToggleGbaSettingColor => self.gba_color_correction = !self.gba_color_correction,
+            Target::ToggleGbaSettingBlend => self.gba_interframe_blending = !self.gba_interframe_blending,
+            Target::AddGbaCheat => {
+                self.editing_gba_cheat = true;
+                self.cheat_draft.clear();
+            }
+            Target::ClearGbaCheats => {
+                self.gba_cheats.clear();
+                self.target = Target::AddGbaCheat;
+                self.message = Some("Cleared all GBA cheats.".into());
+            }
+            Target::SaveState
             | Target::LoadState
             | Target::CycleSaveSlot
             | Target::ToggleFastForward
             | Target::RewindStep
             | Target::ToggleGbaColorCorrection
             | Target::ToggleGbaBlending
-            | Target::ResetGame
-            | Target::Stop
-            | Target::Restart => {}
+            | Target::ResetGame => {}
+            _ => unreachable!(),
         }
-        cx.notify();
+    }
+
+    fn queue_gba_action(&mut self, action: PendingGbaAction, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.pending_gba_action = Some(action),
+            Err(error) => self.message = Some(error),
+        }
     }
 
     fn save_preferences(&self, window: &Window) {
@@ -1424,6 +1505,7 @@ impl Shell {
     }
 
     fn open_overlay(&mut self, overlay: Overlay, target: Target) {
+        self.hovered_game = None;
         self.return_target = self.target;
         self.overlay = overlay;
         self.target = target;

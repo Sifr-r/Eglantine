@@ -141,10 +141,36 @@ fn surface(background: u32, foreground: u32, focus: Option<u32>, selected: Optio
     }
 }
 
+fn surface_with_radius(
+    background: u32,
+    foreground: u32,
+    focus: Option<u32>,
+    selected: Option<u32>,
+    radius: u16,
+) -> ComponentStyle {
+    ComponentStyle {
+        radius: Some(radius),
+        ..surface(background, foreground, focus, selected)
+    }
+}
+
 fn built_in(console: ConsoleId, part: ThemeComponent) -> ComponentStyle {
     use ConsoleId::*;
     use ThemeComponent::*;
     match (console, part) {
+        (Switch, Shell) => surface(0x242424, 0xf5f5f5, None, None),
+        (Switch, ConsoleTab) => surface(0x2f2f2f, 0xf5f5f5, Some(0x17d6f5), Some(0x3c3c3c)),
+        (Switch, Toolbar) => surface(0x303030, 0xf5f5f5, Some(0x17d6f5), Some(0x3d3d3d)),
+        (Switch, LibraryTile) => surface_with_radius(0x323232, 0xffffff, Some(0x17d6f5), Some(0x3a3a3a), 8),
+        (Switch, LibraryList) => surface_with_radius(0x2c2c2c, 0xf5f5f5, Some(0x17d6f5), Some(0x383838), 6),
+        (Switch, Preview) => surface(0x2c2c2c, 0xf5f5f5, Some(0x17d6f5), Some(0x202020)),
+        (Switch, Play) => surface(0x00708c, 0xffffff, None, None),
+        (Switch2, Shell) => surface(0x181a20, 0xf3f6fc, None, None),
+        (Switch2, ConsoleTab | Toolbar) => surface(0x232732, 0xf3f6fc, Some(0x60c5ff), Some(0x2e3445)),
+        (Switch2, LibraryTile) => surface_with_radius(0x232732, 0xf3f6fc, Some(0x60c5ff), Some(0x2b3140), 18),
+        (Switch2, LibraryList) => surface_with_radius(0x20242e, 0xf3f6fc, Some(0x60c5ff), Some(0x2b3140), 14),
+        (Switch2, Preview) => surface(0x20242e, 0xf3f6fc, Some(0x60c5ff), Some(0x15171d)),
+        (Switch2, Play) => surface(0xc2292e, 0xffffff, None, None),
         (GameBoy, Shell | Toolbar | ConsoleTab) => surface(0xdfded2, 0x21330e, None, None),
         (GameBoy, LibraryList | Preview) => surface(0xbbcc86, 0x21330e, Some(0x426227), Some(0xa6ba6f)),
         (GameBoy, Play) => surface(0x426227, 0xffffff, None, None),

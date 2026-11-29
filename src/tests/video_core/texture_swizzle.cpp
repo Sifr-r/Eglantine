@@ -239,7 +239,11 @@ TEST_CASE("Texture swizzle round-trips", "[video_core][textures]") {
 
 TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture][inline_upload]") {
     ScopedSystemTestContext context;
+#ifdef EGLANTINE_CORE_NX2
     const bool native = GENERATE(false, true);
+#else
+    constexpr bool native = false;
+#endif
     const bool saved_multi_core = Settings::values.use_multi_core.GetValue();
     SCOPE_EXIT { Settings::values.use_multi_core.SetValue(saved_multi_core); };
     Settings::values.use_multi_core.SetValue(false);
@@ -265,9 +269,11 @@ TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture]
     Tegra::MemoryManager address_space(system, manager);
     address_space.BindRasterizer(&rasterizer);
     address_space.Map(target, device, page, Tegra::PTEKind::PITCH, false);
+#ifdef EGLANTINE_CORE_NX2
     if (native) {
         address_space.EnableNativeTiling();
     }
+#endif
 
     Tegra::Engines::Upload::Registers regs{};
     regs.line_length_in = 48;

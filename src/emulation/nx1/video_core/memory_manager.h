@@ -1,0 +1,331 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+#include <vector>
+#include <boost/container/small_vector.hpp>
+
+#include "common/common_types.h"
+#include "common/multi_level_page_table.h"
+#include "common/range_map.h"
+#include "common/scratch_buffer.h"
+#include "common/sparse_large_vector.h"
+#include "video_core/invalidation_accumulator.h"
+#include "video_core/cache_types.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/pte_kind.h"
+
+namespace VideoCore {
+class RasterizerInterface;
+}
+
+namespace Core {
+class System;
+struct PlatformProfile;
+} // namespace Core
+
+namespace Tegra {
+
+class MemoryManager final : public std::enable_shared_from_this<MemoryManager> {
+public:
+    explicit MemoryManager(Core::System& system_, u64 address_space_bits_ = 40,
+                           GPUVAddr split_address = 1ULL << 34, u64 big_page_bits_ = 16,
+                           u64 page_bits_ = 12);
+    explicit MemoryManager(Core::System& system_, MaxwellDeviceMemoryManager& memory_,
+                           u64 address_space_bits_ = 40, GPUVAddr split_address = 1ULL << 34,
+                           u64 big_page_bits_ = 16, u64 page_bits_ = 12);
+    ~MemoryManager();
+
+    bool IsShuttingDown() const;
+    [[nodiscard]] const Core::PlatformProfile& Platform() const;
+    [[nodiscard]] Core::System& System() const noexcept {
+        return system;
+    }
+
+    static constexpr bool HAS_FLUSH_INVALIDATION = true;
+
+    inline size_t GetID() const noexcept {
+        return unique_identifier;
+    }
+
+    /// Binds a renderer to the memory manager.
+    void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
+
+    [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
+
+    [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
+
+    template <typename T>
+    [[nodiscard]] T Read(GPUVAddr addr) const;
+
+    /// One 4 KiB page's host pointer for repeated small reads (ReadU32). Valid only while the
+    /// mappings cannot change, e.g. within one draw's setup on the GPU thread.
+    struct ReadPageCache {
+        GPUVAddr page{~GPUVAddr{0}};
+        const u8* pointer{};
+    };
+
+    /// Read<u32>, translating the address's page only when it differs from the cached one.
+    [[nodiscard]] u32 ReadU32(GPUVAddr addr, ReadPageCache& cache) const;
+
+    template <typename T>
+    void Write(GPUVAddr addr, T data);
+
+    [[nodiscard]] u8* GetPointer(GPUVAddr addr);
+    [[nodiscard]] const u8* GetPointer(GPUVAddr addr) const;
+
+    template <typename T>
+    [[nodiscard]] inline T* GetPointer(GPUVAddr addr) noexcept {
+        const auto address = GpuToCpuAddress(addr);
+        if (!address)
+            return {};
+        return memory.GetPointer<T>(*address);
+    }
+
+    template <typename T>
+    [[nodiscard]] inline const T* GetPointer(GPUVAddr addr) const noexcept {
+        const auto address = GpuToCpuAddress(addr);
+        if (!address) {
+            return {};
+        }
+        return memory.GetPointer<T>(*address);
+    }
+
+    /**
+     * ReadBlock and WriteBlock are full read and write operations over virtual
+     * GPU Memory. It's important to use these when GPU memory may not be continuous
+     * in the Host Memory counterpart. Note: This functions cause Host GPU Memory
+     * Flushes and Invalidations, respectively to each operation.
+     */
+    void ReadBlock(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size, VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+    void WriteBlock(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size, VideoCommon::CacheType which = VideoCommon::CacheType::All);
+    void CopyBlock(GPUVAddr gpu_dest_addr, GPUVAddr gpu_src_addr, std::size_t size, VideoCommon::CacheType which = VideoCommon::CacheType::All);
+
+    /**
+     * ReadBlockUnsafe and WriteBlockUnsafe are special versions of ReadBlock and
+     * WriteBlock respectively. In this versions, no flushing or invalidation is actually
+     * done and their performance is similar to a memcpy. This functions can be used
+     * on either of this 2 scenarios instead of their safe counterpart:
+     * - Memory which is sure to never be represented in the Host GPU.
+     * - Memory Managed by a Cache Manager. Example: Texture Flushing should use
+     * WriteBlockUnsafe instead of WriteBlock since it shouldn't invalidate the texture
+     * being flushed.
+     */
+    void ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size) const;
+    void WriteBlockUnsafe(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size);
+
+    /// Reads `count` consecutive words without a translation per word.
+    void ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const;
+    void WriteBlockCached(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size);
+    /// WriteBlockCached of `count` consecutive words within one device page, in a single write.
+    void WriteWordsCached(GPUVAddr gpu_dest_addr, const u32* words, std::size_t count);
+
+    /**
+     * Checks if a gpu region can be simply read with a pointer.
+     */
+    [[nodiscard]] bool IsGranularRange(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /**
+     * Checks if a gpu region is mapped by a single range of device addresses.
+     */
+    [[nodiscard]] bool IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /**
+     * Checks if a gpu region is mapped entirely.
+     */
+    [[nodiscard]] bool IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /**
+     * Returns a vector with all the subranges of device addresses mapped beneath.
+     * if the region is continuous, a single pair will be returned. If it's unmapped, an empty
+     * vector will be returned;
+     */
+    boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32> GetSubmappedRange(
+        GPUVAddr gpu_addr, std::size_t size) const;
+
+    GPUVAddr Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
+                 PTEKind kind = PTEKind::INVALID, bool is_big_pages = true);
+    GPUVAddr MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);
+    void Unmap(GPUVAddr gpu_addr, std::size_t size);
+
+    /// Writes the query reports in the range to guest memory, waiting for pending host results.
+    void FlushQueryResults(GPUVAddr gpu_addr, size_t size) const;
+
+    /// Publish cached writes before changing the translation or its device backing.
+    void FlushRegion(GPUVAddr gpu_addr, size_t size,
+                     VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+
+    void InvalidateRegion(GPUVAddr gpu_addr, size_t size,
+                          VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+
+    bool IsMemoryDirty(GPUVAddr gpu_addr, size_t size,
+                       VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
+
+    size_t MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const;
+
+    /// MaxContinuousRange by walking the page tables (the answer with Nx2Perf off).
+    size_t MaxContinuousRangeUncached(GPUVAddr gpu_addr, size_t size) const;
+
+    bool IsWithinGPUAddressRange(GPUVAddr gpu_addr) const {
+        return gpu_addr < address_space_size;
+    }
+
+    PTEKind GetPageKind(GPUVAddr gpu_addr) const;
+
+    size_t GetMemoryLayoutSize(GPUVAddr gpu_addr,
+                               size_t max_size = (std::numeric_limits<size_t>::max)()) const;
+
+    [[nodiscard]] u64 GetMapSerial() const noexcept {
+        return map_serial.load(std::memory_order_acquire);
+    }
+
+    /// GetMemoryLayoutSize from the kind map under its lock (the answer with Nx2Perf off).
+    size_t GetMemoryLayoutSizeUncached(GPUVAddr gpu_addr) const;
+
+    void FlushCaching();
+
+    /// Leaves the caches' invalidation of a range already written for the next FlushCaching
+    /// (before every draw, dispatch, clear and copy), merged with neighbouring ranges.
+    void AccumulateInvalidation(GPUVAddr gpu_addr, std::size_t size) {
+        accumulator.Add(gpu_addr, size);
+    }
+
+    const u8* GetSpan(const GPUVAddr src_addr, const std::size_t size) const;
+    u8* GetSpan(const GPUVAddr src_addr, const std::size_t size);
+
+private:
+    template <typename FuncMapped, typename FuncReserved, typename FuncUnmapped>
+    inline void MemoryOperation(GPUVAddr gpu_src_addr, std::size_t size, bool is_big_page, FuncMapped&& func_mapped, FuncReserved&& func_reserved, FuncUnmapped&& func_unmapped) const;
+
+    /// Immutable copy of the device-contiguous runs and the kind map that readers query without
+    /// a lock; each thread swaps its copy when map_serial changes.
+    struct MappingSnapshot {
+        struct Run {
+            GPUVAddr begin;
+            GPUVAddr end;
+        };
+        std::vector<Run> runs;
+        std::vector<std::pair<s64, PTEKind>> kinds;
+    };
+
+    /// Rebuilds the runs through the big pages a page table operation touched; caller holds
+    /// page_table_mutex and runs_guard.
+    void UpdateContinuousRunsLocked(GPUVAddr gpu_addr, size_t size);
+    void FinishPageTableOpLocked(GPUVAddr gpu_addr, size_t size, PTEKind kind);
+    const MappingSnapshot& CurrentSnapshot() const;
+
+    void RunRasterizerWork(std::vector<std::pair<DAddr, u64>> regions, bool prepare, bool sync,
+                           VideoCommon::CacheType which) const;
+    void ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size, VideoCommon::CacheType which, bool unsafe) const;
+    void WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size, VideoCommon::CacheType which, bool unsafe);
+
+    [[nodiscard]] std::size_t PageEntryIndex(GPUVAddr gpu_addr, bool is_big_page) const {
+        if (is_big_page) {
+            return (gpu_addr >> big_page_bits) & big_page_table_mask;
+        } else {
+            return (gpu_addr >> page_bits) & page_table_mask;
+        }
+    }
+
+    /// The big page's host continuity. Reads and writes the page table's state: the caller holds
+    /// page_table_mutex.
+    inline bool IsBigPageContinuous(size_t big_page_index) const;
+    /// Sets the big page's host continuity: the caller holds page_table_mutex.
+    inline void SetBigPageContinuous(size_t big_page_index, bool value);
+
+    template <bool is_gpu_address>
+    void GetSubmappedRangeImpl(
+        GPUVAddr gpu_addr, std::size_t size,
+        boost::container::small_vector<std::pair<std::conditional_t<is_gpu_address, GPUVAddr, DAddr>, std::size_t>, 32>& result) const;
+
+    Core::System& system;
+    MaxwellDeviceMemoryManager& memory;
+
+    const u64 address_space_bits;
+    GPUVAddr split_address;
+    static constexpr size_t page_bits{12};
+    static constexpr size_t page_size{1ULL << page_bits};
+    static constexpr size_t page_mask{page_size - 1ULL};
+    u64 address_space_size;
+    u64 page_table_mask;
+    static constexpr u64 cpu_page_bits{12};
+
+    const u64 big_page_bits;
+    u64 big_page_size;
+    u64 big_page_mask;
+    u64 big_page_table_mask;
+
+    VideoCore::RasterizerInterface* rasterizer = nullptr;
+
+    enum class EntryType : u64 {
+        Free = 0,
+        Reserved = 1,
+        Mapped = 2,
+    };
+
+    std::vector<u64> entries;
+    std::vector<u64> big_entries;
+
+    GPUVAddr PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
+    GPUVAddr BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
+
+    /// The kind of a page. Reads and writes the page table's state: the caller holds
+    /// page_table_mutex.
+    inline EntryType GetEntry(size_t position, bool is_big_page) const;
+    /// Sets the kind of a page: the caller holds page_table_mutex.
+    inline void SetEntry(size_t position, EntryType entry, bool is_big_page);
+
+    Common::MultiLevelPageTable<u32> page_table;
+    mutable Common::RangeMap<GPUVAddr, PTEKind> kind_map;
+    Common::SparseLargeVector<u32> big_page_table_dev;
+
+    std::vector<u64> big_page_continuous;
+
+    mutable std::mutex guard;
+    /// Guards the page table itself: entries, page_table, big_entries, big_page_table_dev and
+    /// big_page_continuous. Every read and every write of that state happens under this lock, so
+    /// a mapping change is never seen half applied: a reader sees the old table or the new one.
+    ///
+    /// The lock is never held while calling into the rasterizer. The rasterizer takes the cache
+    /// mutexes, and the GPU thread holds them while it reads the page table, so the order is
+    /// always cache mutex, then this lock. Holding it across a rasterizer call would invert
+    /// that order.
+    mutable std::mutex page_table_mutex;
+    /// Bumped after each page table change; readers keep their MappingSnapshot until then.
+    std::atomic<u64> map_serial{};
+
+    struct ContinuousRun {
+        GPUVAddr end;
+        DAddr device_addr;
+    };
+    /// Maximal GPU ranges, keyed by their start, that are mapped to one device range: what
+    /// MaxContinuousRangeUncached walks to. Kept only with Nx2Perf on.
+    std::map<GPUVAddr, ContinuousRun> continuous_runs;
+    mutable std::shared_ptr<const MappingSnapshot> snapshot;
+    mutable u64 snapshot_serial{};
+    mutable std::mutex runs_guard;
+
+    static constexpr size_t continuous_bits = 64;
+
+    const size_t unique_identifier;
+    VideoCommon::InvalidationAccumulator accumulator;
+
+    static std::atomic<size_t> unique_identifier_generator;
+
+    Common::ScratchBuffer<u8> tmp_buffer;
+};
+
+} // namespace Tegra

@@ -107,7 +107,11 @@ json PerfJson(ToolContext& ctx) {
 }
 
 u64 PresentedFrames() {
+#ifdef EGLANTINE_CORE_NX2
     return Core::g_nx2_present_count.load(std::memory_order_relaxed);
+#else
+    return 0ULL;
+#endif
 }
 
 /// Waits until `frames` more frames are presented, the timeout or a server stop.

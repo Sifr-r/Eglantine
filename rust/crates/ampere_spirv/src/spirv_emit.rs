@@ -11,7 +11,7 @@ use crate::coop_matrix::{
 };
 use crate::decode_sm86::{AtomicOp, FloatCmp, IntCmp, MemBarrierScope, S2rSpecial, ShflMode, VoteMode};
 use crate::reflect::{SPIRV_1_6_VERSION};
-use crate::ssa_ir::{GlslOp, MergeHint, SsaOp, SsaProgram, Terminator, ValType, ValueId};
+use crate::ssa_ir::{GlslOp, MergeHint, SsaBlock, SsaInsn, SsaOp, SsaProgram, Terminator, ValType, ValueId};
 
 pub const SPIRV_MAGIC: u32 = 0x0723_0203;
 const GENERATOR_ID: u32 = 0x4547_4C00; // "EGL\0"
@@ -651,6 +651,16 @@ impl CoopSpirvBuilder for SpirvModule {
     }
 }
 
+struct EmitCtx {
+    ptr_ubo_u32: u32,
+    ptr_ssbo_u32: u32,
+    ty_u32: u32,
+    c0: u32,
+    blk_labels: Vec<u32>,
+    val_ids: BTreeMap<ValueId, u32>,
+    hmma_results: BTreeMap<ValueId, [u32; 2]>,
+}
+
 /// Emits a complete, valid SPIR-V 1.6 module (`Vec<u32>`) from an optimized `SsaProgram`.
 pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     let mut m = SpirvModule::new();
@@ -659,116 +669,16 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     let _ty_bool = m.ty_bool();
     let c0 = m.c_u32(0);
 
-    // Declare constant buffers matching SpirvEmitContext descriptor binding order.
-    let mut ubo_binding = if program.profile.unified_descriptor_binding {
-        program.initial_bindings.unified
-    } else {
-        program.initial_bindings.uniform_buffer
-    };
-    if !program.info.constant_buffer_descriptors.is_empty() {
-        let len_id = m.c_u32(65536 / 4);
-        let arr_ty = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
-        m.decorate(arr_ty, DEC_ARRAY_STRIDE, &[4]);
-
-        let struct_ty = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty, arr_ty]);
-        m.decorate(struct_ty, DEC_BLOCK, &[]);
-        m.member_decorate(struct_ty, 0, DEC_OFFSET, &[0]);
-
-        let ptr_struct = m.ty_ptr(SC_UNIFORM, struct_ty);
-        for desc in &program.info.constant_buffer_descriptors {
-            let var = m.alloc();
-            push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_struct, var, SC_UNIFORM]);
-            m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
-            m.decorate(var, DEC_BINDING, &[ubo_binding]);
-            m.name(var, &format!("c{}", desc.index));
-            m.interface_vars.push(var);
-            m.cbuf_vars.insert(desc.index, var);
-            ubo_binding += desc.count;
-        }
-    }
-
-    // Declare storage buffers.
-    let mut ssbo_binding = if program.profile.unified_descriptor_binding {
-        ubo_binding
+    let ubo_end_binding = emit_cbuf_descriptors(&mut m, program, ty_u32);
+    let ssbo_binding = if program.profile.unified_descriptor_binding {
+        ubo_end_binding
     } else {
         program.initial_bindings.storage_buffer
     };
-    if !program.info.storage_buffer_descriptors.is_empty() {
-        let rt_arr = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_RUNTIME_ARRAY, &[rt_arr, ty_u32]);
-        m.decorate(rt_arr, DEC_ARRAY_STRIDE, &[4]);
+    emit_ssbo_descriptors(&mut m, program, ty_u32, ssbo_binding);
+    emit_shared_memory_decl(&mut m, program, ty_u32);
 
-        let struct_ty_ro = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty_ro, rt_arr]);
-        m.decorate(struct_ty_ro, DEC_BLOCK, &[]);
-        m.member_decorate(struct_ty_ro, 0, DEC_OFFSET, &[0]);
-        m.member_decorate(struct_ty_ro, 0, DEC_NON_WRITABLE, &[]);
-
-        let struct_ty_rw = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty_rw, rt_arr]);
-        m.decorate(struct_ty_rw, DEC_BLOCK, &[]);
-        m.member_decorate(struct_ty_rw, 0, DEC_OFFSET, &[0]);
-
-        let ptr_ro = m.ty_ptr(SC_STORAGE_BUFFER, struct_ty_ro);
-        let ptr_rw = m.ty_ptr(SC_STORAGE_BUFFER, struct_ty_rw);
-
-        for (idx, desc) in program.info.storage_buffer_descriptors.iter().enumerate() {
-            let ptr_ty = if desc.is_written { ptr_rw } else { ptr_ro };
-            let var = m.alloc();
-            push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_ty, var, SC_STORAGE_BUFFER]);
-            m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
-            m.decorate(var, DEC_BINDING, &[ssbo_binding]);
-            m.name(var, &format!("ssbo{}", idx));
-            m.interface_vars.push(var);
-            m.ssbo_vars.insert(idx, var);
-            ssbo_binding += desc.count;
-        }
-    }
-
-    // Declare Workgroup shared memory if used.
-    if program.shared_memory_bytes > 0 {
-        let words = (program.shared_memory_bytes / 4).max(1);
-        let len_id = m.c_u32(words);
-        let arr_ty = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
-        let ptr_arr = m.ty_ptr(SC_WORKGROUP, arr_ty);
-        let ptr_elem = m.ty_ptr(SC_WORKGROUP, ty_u32);
-        let var = m.alloc();
-        push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_arr, var, SC_WORKGROUP]);
-        m.name(var, "shared_mem");
-        m.interface_vars.push(var);
-        m.shared_var = Some((var, ptr_elem));
-    }
-
-    // Pre-allocate SPIR-V IDs for every SSA block label and every SSA ValueId.
-    let mut blk_labels = Vec::with_capacity(program.blocks.len());
-    for _ in &program.blocks {
-        blk_labels.push(m.alloc());
-    }
-
-    let mut val_ids: BTreeMap<ValueId, u32> = BTreeMap::new();
-    let mut hmma_results: BTreeMap<ValueId, [u32; 2]> = BTreeMap::new();
-    for block in &program.blocks {
-        for insn in &block.insns {
-            match &insn.op {
-                SsaOp::ConstU32(v) => {
-                    val_ids.insert(insn.id, m.c_u32(*v));
-                }
-                SsaOp::ConstBool(b) => {
-                    val_ids.insert(insn.id, m.c_bool(*b));
-                }
-                SsaOp::ConstU64(v) => {
-                    val_ids.insert(insn.id, m.c_u64(*v));
-                }
-                SsaOp::CoopHmma { .. } => {}
-                _ => {
-                    val_ids.insert(insn.id, m.alloc());
-                }
-            }
-        }
-    }
+    let (blk_labels, val_ids) = alloc_ssa_ids(&mut m, program);
 
     // Main function signature.
     let fn_ty = m.alloc();
@@ -776,424 +686,584 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     m.name(m.main_fn_id, "main");
     push_inst(&mut m.fn_body, OP_FUNCTION, &[ty_void, m.main_fn_id, 0, fn_ty]);
 
-    let mut did_emit_fn_local = false;
-    let ptr_ubo_u32 = m.ty_ptr(SC_UNIFORM, ty_u32);
-    let ptr_ssbo_u32 = m.ty_ptr(SC_STORAGE_BUFFER, ty_u32);
+    let mut ctx = EmitCtx {
+        ptr_ubo_u32: m.ty_ptr(SC_UNIFORM, ty_u32),
+        ptr_ssbo_u32: m.ty_ptr(SC_STORAGE_BUFFER, ty_u32),
+        ty_u32,
+        c0,
+        blk_labels,
+        val_ids,
+        hmma_results: BTreeMap::new(),
+    };
 
+    let mut did_emit_fn_local = false;
     let rpo_blocks = compute_rpo(&program.blocks);
     for &b_idx in &rpo_blocks {
         let block = &program.blocks[b_idx];
-        push_inst(&mut m.fn_body, OP_LABEL, &[blk_labels[b_idx]]);
+        push_inst(&mut m.fn_body, OP_LABEL, &[ctx.blk_labels[b_idx]]);
 
         if !did_emit_fn_local {
             did_emit_fn_local = true;
-            if program.local_memory_bytes > 0 {
-                let words = (program.local_memory_bytes / 4).max(1);
-                let len_id = m.c_u32(words);
-                let arr_ty = m.alloc();
-                push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
-                let ptr_arr = m.ty_ptr(SC_FUNCTION, arr_ty);
-                let ptr_elem = m.ty_ptr(SC_FUNCTION, ty_u32);
-                let lvar = m.alloc();
-                push_inst(&mut m.fn_body, OP_VARIABLE, &[ptr_arr, lvar, SC_FUNCTION]);
-                m.local_var = Some((lvar, ptr_elem));
-            }
+            emit_local_memory_decl(&mut m, program, ty_u32);
         }
 
-        // First emit all Phis in the block (mandatory SPIR-V invariant: OpPhi before non-Phi).
+        emit_block_phis(&mut m, block, &ctx);
         for insn in &block.insns {
-            if let SsaOp::Phi(entries) = &insn.op {
-                let res_id = val_ids[&insn.id];
-                let res_ty = m.spv_ty(insn.ty);
-                let mut ops = Vec::with_capacity(2 + entries.len() * 2);
-                ops.push(res_ty);
-                ops.push(res_id);
-                for &(pred_blk, src_v) in entries {
-                    ops.push(val_ids[&src_v]);
-                    ops.push(blk_labels[pred_blk]);
-                }
-                push_inst(&mut m.fn_body, OP_PHI, &ops);
-            }
+            emit_ssa_insn(&mut m, program, insn, &mut ctx);
         }
-
-        // Emit all non-Phi instructions.
-        for insn in &block.insns {
-            if matches!(insn.op, SsaOp::Phi(_) | SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_)) {
-                continue;
-            }
-            let res_ty = m.spv_ty(insn.ty);
-            let res_id = val_ids.get(&insn.id).copied().unwrap_or(0);
-
-            match &insn.op {
-                SsaOp::Undef => {
-                    push_inst(&mut m.fn_body, OP_UNDEF, &[res_ty, res_id]);
-                }
-                SsaOp::Copy(s) => {
-                    push_inst(&mut m.fn_body, OP_COPY_OBJECT, &[res_ty, res_id, val_ids[s]]);
-                }
-                SsaOp::ReadBuiltin(spec) => {
-                    let bid = m.emit_read_builtin(*spec);
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, bid]);
-                }
-                SsaOp::ReadCbuf { bank, word_offset } => {
-                    let var = m.cbuf_vars[bank];
-                    let off_id = m.c_u32(*word_offset);
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ubo_u32, ptr, var, c0, off_id]);
-                    push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
-                }
-                SsaOp::ReadCbufDynamic { bank, byte_offset } => {
-                    let var = m.cbuf_vars[bank];
-                    let two = m.c_u32(2);
-                    let word_idx = m.alloc();
-                    push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[ty_u32, word_idx, val_ids[byte_offset], two]);
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ubo_u32, ptr, var, c0, word_idx]);
-                    push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
-                }
-                SsaOp::Select { cond, t, f } => {
-                    push_inst(&mut m.fn_body, OP_SELECT, &[res_ty, res_id, val_ids[cond], val_ids[t], val_ids[f]]);
-                }
-                SsaOp::Bitcast { val, .. } => {
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, val_ids[val]]);
-                }
-                SsaOp::IAdd(a, b) => push_inst(&mut m.fn_body, OP_I_ADD, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::ISub(a, b) => push_inst(&mut m.fn_body, OP_I_SUB, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::IMul(a, b) => push_inst(&mut m.fn_body, OP_I_MUL, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::UMulHi(a, b) | SsaOp::SMulHi(a, b) => {
-                    let pair_ty = m.ty_u32_pair_struct();
-                    let pair_id = m.alloc();
-                    let op = if matches!(insn.op, SsaOp::SMulHi(..)) {
-                        OP_S_MUL_EXTENDED
-                    } else {
-                        OP_U_MUL_EXTENDED
-                    };
-                    push_inst(&mut m.fn_body, op, &[pair_ty, pair_id, val_ids[a], val_ids[b]]);
-                    push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[res_ty, res_id, pair_id, 1]);
-                }
-                SsaOp::BitAnd(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_AND, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::BitOr(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_OR, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::BitXor(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_XOR, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::BitNot(a) => push_inst(&mut m.fn_body, OP_NOT, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::Shl(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_LEFT_LOGICAL, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::LShr(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::AShr(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_ARITHMETIC, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::INeg(a) => push_inst(&mut m.fn_body, OP_S_NEGATE, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::BitCount(a) => push_inst(&mut m.fn_body, OP_BIT_COUNT, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::BitReverse(a) => push_inst(&mut m.fn_body, OP_BIT_REVERSE, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::SBitFieldExtract { val, offset, count } => {
-                    let off_id = m.c_u32(*offset);
-                    let cnt_id = m.c_u32(*count);
-                    push_inst(&mut m.fn_body, OP_BIT_FIELD_S_EXTRACT, &[res_ty, res_id, val_ids[val], off_id, cnt_id]);
-                }
-                SsaOp::UBitFieldExtract { val, offset, count } => {
-                    let off_id = m.c_u32(*offset);
-                    let cnt_id = m.c_u32(*count);
-                    push_inst(&mut m.fn_body, OP_BIT_FIELD_U_EXTRACT, &[res_ty, res_id, val_ids[val], off_id, cnt_id]);
-                }
-                SsaOp::IntCmp { cmp, signed, a, b } => {
-                    let va = val_ids[a];
-                    let vb = val_ids[b];
-                    match cmp {
-                        IntCmp::False => {
-                            let f = m.c_bool(false);
-                            let t = m.c_bool(true);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, f, t]);
-                        }
-                        IntCmp::True => {
-                            let t = m.c_bool(true);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, t, t]);
-                        }
-                        IntCmp::Eq => push_inst(&mut m.fn_body, OP_I_EQUAL, &[res_ty, res_id, va, vb]),
-                        IntCmp::Ne => push_inst(&mut m.fn_body, OP_I_NOT_EQUAL, &[res_ty, res_id, va, vb]),
-                        IntCmp::Lt => push_inst(&mut m.fn_body, if *signed { OP_S_LESS_THAN } else { OP_U_LESS_THAN }, &[res_ty, res_id, va, vb]),
-                        IntCmp::Le => push_inst(&mut m.fn_body, if *signed { OP_S_LESS_THAN_EQUAL } else { OP_U_LESS_THAN_EQUAL }, &[res_ty, res_id, va, vb]),
-                        IntCmp::Gt => push_inst(&mut m.fn_body, if *signed { OP_S_GREATER_THAN } else { OP_U_GREATER_THAN }, &[res_ty, res_id, va, vb]),
-                        IntCmp::Ge => push_inst(&mut m.fn_body, if *signed { OP_S_GREATER_THAN_EQUAL } else { OP_U_GREATER_THAN_EQUAL }, &[res_ty, res_id, va, vb]),
-                    }
-                }
-                SsaOp::BoolAnd(a, b) => push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::BoolOr(a, b) => push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::BoolXor(a, b) => {
-                    let na = m.alloc();
-                    let nb = m.alloc();
-                    let t1 = m.alloc();
-                    let t2 = m.alloc();
-                    let va = val_ids[a];
-                    let vb = val_ids[b];
-                    push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, na, va]);
-                    push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, nb, vb]);
-                    push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, t1, va, nb]);
-                    push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, t2, na, vb]);
-                    push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, t1, t2]);
-                }
-                SsaOp::BoolNot(a) => push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::FAdd(a, b) => push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::FSub(a, b) => push_inst(&mut m.fn_body, OP_F_SUB, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::FMul(a, b) => push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::FDiv(a, b) => push_inst(&mut m.fn_body, OP_F_DIV, &[res_ty, res_id, val_ids[a], val_ids[b]]),
-                SsaOp::FNeg(a) => push_inst(&mut m.fn_body, OP_F_NEGATE, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::FAbs(a) => {
-                    let ext = m.glsl_ext_id;
-                    push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, 4, val_ids[a]]);
-                }
-                SsaOp::FSet { cmp, a, b } => {
-                    let va = val_ids[a];
-                    let vb = val_ids[b];
-                    match cmp {
-                        FloatCmp::False => {
-                            let f = m.c_bool(false);
-                            let t = m.c_bool(true);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, f, t]);
-                        }
-                        FloatCmp::True => {
-                            let t = m.c_bool(true);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, t, t]);
-                        }
-                        FloatCmp::Num => {
-                            let na = m.alloc();
-                            let nb = m.alloc();
-                            let ored = m.alloc();
-                            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, na, va]);
-                            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, nb, vb]);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, ored, na, nb]);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, res_id, ored]);
-                        }
-                        FloatCmp::Nan => {
-                            let na = m.alloc();
-                            let nb = m.alloc();
-                            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, na, va]);
-                            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, nb, vb]);
-                            push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, na, nb]);
-                        }
-                        _ => {
-                            let op = match cmp {
-                                FloatCmp::Lt => OP_F_ORD_LESS_THAN,
-                                FloatCmp::Eq => OP_F_ORD_EQUAL,
-                                FloatCmp::Le => OP_F_ORD_LESS_THAN_EQUAL,
-                                FloatCmp::Gt => OP_F_ORD_GREATER_THAN,
-                                FloatCmp::Ne => OP_F_ORD_NOT_EQUAL,
-                                FloatCmp::Ge => OP_F_ORD_GREATER_THAN_EQUAL,
-                                FloatCmp::Ltu => OP_F_UNORD_LESS_THAN,
-                                FloatCmp::Equ => OP_F_UNORD_EQUAL,
-                                FloatCmp::Leu => OP_F_UNORD_LESS_THAN_EQUAL,
-                                FloatCmp::Gtu => OP_F_UNORD_GREATER_THAN,
-                                FloatCmp::Neu => OP_F_UNORD_NOT_EQUAL,
-                                FloatCmp::Geu => OP_F_UNORD_GREATER_THAN_EQUAL,
-                                _ => OP_F_ORD_EQUAL,
-                            };
-                            push_inst(&mut m.fn_body, op, &[res_ty, res_id, va, vb]);
-                        }
-                    }
-                }
-                SsaOp::Glsl1(gop, a) => {
-                    let ext = m.glsl_ext_id;
-                    push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, glsl_op_code(*gop), val_ids[a]]);
-                }
-                SsaOp::Glsl2(gop, a, b) => {
-                    let ext = m.glsl_ext_id;
-                    push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, glsl_op_code(*gop), val_ids[a], val_ids[b]]);
-                }
-                SsaOp::SConvertToF32(a) => push_inst(&mut m.fn_body, OP_CONVERT_S_TO_F, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::UConvertToF32(a) => push_inst(&mut m.fn_body, OP_CONVERT_U_TO_F, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::F32ConvertToS(a) => push_inst(&mut m.fn_body, OP_CONVERT_F_TO_S, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::F32ConvertToU(a) => push_inst(&mut m.fn_body, OP_CONVERT_F_TO_U, &[res_ty, res_id, val_ids[a]]),
-                SsaOp::FConvertF32ToF16Lo(a) => {
-                    let f16_t = m.ty_f16();
-                    let f16x2_t = m.ty_f16x2();
-                    let h0 = m.alloc();
-                    push_inst(&mut m.fn_body, OP_F_CONVERT, &[f16_t, h0, val_ids[a]]);
-                    let h_zero = m.alloc();
-                    let c0f = m.alloc();
-                    let ty_f32 = m.ty_f32();
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[ty_f32, c0f, c0]);
-                    push_inst(&mut m.fn_body, OP_F_CONVERT, &[f16_t, h_zero, c0f]);
-                    let vec_h = m.alloc();
-                    push_inst(&mut m.fn_body, OP_COMPOSITE_CONSTRUCT, &[f16x2_t, vec_h, h0, h_zero]);
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, vec_h]);
-                }
-                SsaOp::FConvertF16LoToF32(a) => {
-                    let f16_t = m.ty_f16();
-                    let f16x2_t = m.ty_f16x2();
-                    let vec_h = m.alloc();
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[f16x2_t, vec_h, val_ids[a]]);
-                    let h0 = m.alloc();
-                    push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[f16_t, h0, vec_h, 0]);
-                    push_inst(&mut m.fn_body, OP_F_CONVERT, &[res_ty, res_id, h0]);
-                }
-                SsaOp::HAdd2 { a, b } => {
-                    push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, val_ids[a], val_ids[b]]);
-                }
-                SsaOp::HMul2 { a, b } => {
-                    push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, res_id, val_ids[a], val_ids[b]]);
-                }
-                SsaOp::HFma2 { a, b, c } => {
-                    let p = m.alloc();
-                    push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, p, val_ids[a], val_ids[b]]);
-                    push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, p, val_ids[c]]);
-                }
-                SsaOp::LoadSsboWord { ssbo_idx, word_idx } => {
-                    let var = m.ssbo_vars[ssbo_idx];
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ssbo_u32, ptr, var, c0, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
-                }
-                SsaOp::StoreSsboWord { ssbo_idx, word_idx, val } => {
-                    let var = m.ssbo_vars[ssbo_idx];
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ssbo_u32, ptr, var, c0, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_STORE, &[ptr, val_ids[val]]);
-                }
-                SsaOp::AtomicSsboWord { ssbo_idx, word_idx, op, signed, data } => {
-                    let var = m.ssbo_vars[ssbo_idx];
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ssbo_u32, ptr, var, c0, val_ids[word_idx]]);
-                    let scope = m.c_u32(SCOPE_DEVICE);
-                    let sem = m.c_u32(SEM_NONE);
-                    push_inst(&mut m.fn_body, atomic_spv_op(*op, *signed), &[res_ty, res_id, ptr, scope, sem, val_ids[data]]);
-                }
-                SsaOp::LoadSharedWord { word_idx } => {
-                    let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
-                }
-                SsaOp::StoreSharedWord { word_idx, val } => {
-                    let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_STORE, &[ptr, val_ids[val]]);
-                }
-                SsaOp::AtomicSharedWord { word_idx, op, data } => {
-                    let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, val_ids[word_idx]]);
-                    let scope = m.c_u32(SCOPE_WORKGROUP);
-                    let sem = m.c_u32(SEM_NONE);
-                    push_inst(&mut m.fn_body, atomic_spv_op(*op, false), &[res_ty, res_id, ptr, scope, sem, val_ids[data]]);
-                }
-                SsaOp::LoadLocalWord { word_idx } => {
-                    let (var, ptr_ty) = m.local_var.expect("local_var declared when local_bytes > 0");
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
-                }
-                SsaOp::StoreLocalWord { word_idx, val } => {
-                    let (var, ptr_ty) = m.local_var.expect("local_var declared when local_bytes > 0");
-                    let ptr = m.alloc();
-                    push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, val_ids[word_idx]]);
-                    push_inst(&mut m.fn_body, OP_STORE, &[ptr, val_ids[val]]);
-                }
-                SsaOp::SubgroupShuffle { mode, val, lane_or_delta } => {
-                    m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
-                    let scope = m.c_u32(SCOPE_SUBGROUP);
-                    let op = match mode {
-                        ShflMode::Idx => {
-                            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_SHUFFLE);
-                            OP_GROUP_NON_UNIFORM_SHUFFLE
-                        }
-                        ShflMode::Bfly => {
-                            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_SHUFFLE);
-                            OP_GROUP_NON_UNIFORM_SHUFFLE_XOR
-                        }
-                        ShflMode::Up => {
-                            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE);
-                            OP_GROUP_NON_UNIFORM_SHUFFLE_UP
-                        }
-                        ShflMode::Down => {
-                            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE);
-                            OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN
-                        }
-                    };
-                    push_inst(&mut m.fn_body, op, &[res_ty, res_id, scope, val_ids[val], val_ids[lane_or_delta]]);
-                }
-                SsaOp::SubgroupVote { mode, pred } => {
-                    m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
-                    m.capabilities.insert(CAP_GROUP_NON_UNIFORM_VOTE);
-                    let scope = m.c_u32(SCOPE_SUBGROUP);
-                    let op = match mode {
-                        VoteMode::All => OP_GROUP_NON_UNIFORM_ALL,
-                        VoteMode::Any => OP_GROUP_NON_UNIFORM_ANY,
-                        VoteMode::Eq => OP_GROUP_NON_UNIFORM_ALL_EQUAL,
-                    };
-                    push_inst(&mut m.fn_body, op, &[res_ty, res_id, scope, val_ids[pred]]);
-                }
-                SsaOp::SubgroupBallot { pred } => {
-                    m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
-                    m.capabilities.insert(CAP_GROUP_NON_UNIFORM_BALLOT);
-                    let vec4_t = m.ty_u32x4();
-                    let scope = m.c_u32(SCOPE_SUBGROUP);
-                    let vec4_id = m.alloc();
-                    push_inst(&mut m.fn_body, OP_GROUP_NON_UNIFORM_BALLOT, &[vec4_t, vec4_id, scope, val_ids[pred]]);
-                    push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[res_ty, res_id, vec4_id, 0]);
-                }
-                SsaOp::ControlBarrier => {
-                    let exec_scope = m.c_u32(SCOPE_WORKGROUP);
-                    let mem_scope = m.c_u32(SCOPE_WORKGROUP);
-                    let sem = m.c_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY);
-                    push_inst(&mut m.fn_body, OP_CONTROL_BARRIER, &[exec_scope, mem_scope, sem]);
-                }
-                SsaOp::MemoryBarrier { scope } => {
-                    let mem_scope = match scope {
-                        MemBarrierScope::Workgroup => m.c_u32(SCOPE_WORKGROUP),
-                        MemBarrierScope::Device => m.c_u32(SCOPE_DEVICE),
-                        MemBarrierScope::System => m.c_u32(SCOPE_SYSTEM_CROSS_DEVICE),
-                    };
-                    let sem = m.c_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY);
-                    push_inst(&mut m.fn_body, OP_MEMORY_BARRIER, &[mem_scope, sem]);
-                }
-                SsaOp::CoopHmma { depth, a, a_len, b, b_len, c } => {
-                    let a_ids: Vec<u32> = a[..*a_len].iter().map(|v| val_ids[v]).collect();
-                    let b_ids: Vec<u32> = b[..*b_len].iter().map(|v| val_ids[v]).collect();
-                    let c_ids = [val_ids[&c[0]], val_ids[&c[1]]];
-                    let out_words = emit_native_coop_hmma(
-                        &mut m,
-                        &program.coop_config,
-                        *depth,
-                        &a_ids,
-                        &b_ids,
-                        &c_ids,
-                    );
-                    hmma_results.insert(insn.id, out_words);
-                }
-                SsaOp::CoopHmmaExtract { hmma, word_idx } => {
-                    let word = hmma_results[hmma][(*word_idx).min(1)];
-                    push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, word]);
-                }
-                SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_) | SsaOp::Phi(_) => {}
-            }
-        }
-
-        // Emit structured merge hint and terminator.
-        match &block.merge {
-            MergeHint::None => {}
-            MergeHint::Selection { merge_block } => {
-                push_inst(&mut m.fn_body, OP_SELECTION_MERGE, &[blk_labels[*merge_block], 0]);
-            }
-            MergeHint::Loop { merge_block, continue_block } => {
-                push_inst(&mut m.fn_body, OP_LOOP_MERGE, &[blk_labels[*merge_block], blk_labels[*continue_block], 0]);
-            }
-        }
-
-        match &block.terminator {
-            Terminator::Branch { target } => {
-                push_inst(&mut m.fn_body, OP_BRANCH, &[blk_labels[*target]]);
-            }
-            Terminator::BranchCond { cond, true_target, false_target } => {
-                push_inst(&mut m.fn_body, OP_BRANCH_CONDITIONAL, &[val_ids[cond], blk_labels[*true_target], blk_labels[*false_target]]);
-            }
-            Terminator::Return => {
-                push_inst(&mut m.fn_body, OP_RETURN, &[]);
-            }
-            Terminator::Unreachable => {
-                push_inst(&mut m.fn_body, OP_UNREACHABLE, &[]);
-            }
-        }
+        emit_block_terminator(&mut m, block, &ctx);
     }
 
     push_inst(&mut m.fn_body, OP_FUNCTION_END, &[]);
+    assemble_spirv_words(&m, program.workgroup_size)
+}
 
-    // Assemble final SPIR-V 1.6 module in canonical section order.
+fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) -> u32 {
+    let mut ubo_binding = if program.profile.unified_descriptor_binding {
+        program.initial_bindings.unified
+    } else {
+        program.initial_bindings.uniform_buffer
+    };
+    if program.info.constant_buffer_descriptors.is_empty() {
+        return ubo_binding;
+    }
+
+    let len_id = m.c_u32(65536 / 4);
+    let arr_ty = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
+    m.decorate(arr_ty, DEC_ARRAY_STRIDE, &[4]);
+
+    let struct_ty = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty, arr_ty]);
+    m.decorate(struct_ty, DEC_BLOCK, &[]);
+    m.member_decorate(struct_ty, 0, DEC_OFFSET, &[0]);
+
+    let ptr_struct = m.ty_ptr(SC_UNIFORM, struct_ty);
+    for desc in &program.info.constant_buffer_descriptors {
+        let var = m.alloc();
+        push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_struct, var, SC_UNIFORM]);
+        m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(var, DEC_BINDING, &[ubo_binding]);
+        m.name(var, &format!("c{}", desc.index));
+        m.interface_vars.push(var);
+        m.cbuf_vars.insert(desc.index, var);
+        ubo_binding += desc.count;
+    }
+    ubo_binding
+}
+
+fn emit_ssbo_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32, mut ssbo_binding: u32) {
+    if program.info.storage_buffer_descriptors.is_empty() {
+        return;
+    }
+
+    let rt_arr = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_RUNTIME_ARRAY, &[rt_arr, ty_u32]);
+    m.decorate(rt_arr, DEC_ARRAY_STRIDE, &[4]);
+
+    let struct_ty_ro = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty_ro, rt_arr]);
+    m.decorate(struct_ty_ro, DEC_BLOCK, &[]);
+    m.member_decorate(struct_ty_ro, 0, DEC_OFFSET, &[0]);
+    m.member_decorate(struct_ty_ro, 0, DEC_NON_WRITABLE, &[]);
+
+    let struct_ty_rw = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty_rw, rt_arr]);
+    m.decorate(struct_ty_rw, DEC_BLOCK, &[]);
+    m.member_decorate(struct_ty_rw, 0, DEC_OFFSET, &[0]);
+
+    let ptr_ro = m.ty_ptr(SC_STORAGE_BUFFER, struct_ty_ro);
+    let ptr_rw = m.ty_ptr(SC_STORAGE_BUFFER, struct_ty_rw);
+
+    for (idx, desc) in program.info.storage_buffer_descriptors.iter().enumerate() {
+        let ptr_ty = if desc.is_written { ptr_rw } else { ptr_ro };
+        let var = m.alloc();
+        push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_ty, var, SC_STORAGE_BUFFER]);
+        m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(var, DEC_BINDING, &[ssbo_binding]);
+        m.name(var, &format!("ssbo{idx}"));
+        m.interface_vars.push(var);
+        m.ssbo_vars.insert(idx, var);
+        ssbo_binding += desc.count;
+    }
+}
+
+fn emit_shared_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) {
+    if program.shared_memory_bytes == 0 {
+        return;
+    }
+    let words = (program.shared_memory_bytes / 4).max(1);
+    let len_id = m.c_u32(words);
+    let arr_ty = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
+    let ptr_arr = m.ty_ptr(SC_WORKGROUP, arr_ty);
+    let ptr_elem = m.ty_ptr(SC_WORKGROUP, ty_u32);
+    let var = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_arr, var, SC_WORKGROUP]);
+    m.name(var, "shared_mem");
+    m.interface_vars.push(var);
+    m.shared_var = Some((var, ptr_elem));
+}
+
+fn emit_local_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) {
+    if program.local_memory_bytes == 0 {
+        return;
+    }
+    let words = (program.local_memory_bytes / 4).max(1);
+    let len_id = m.c_u32(words);
+    let arr_ty = m.alloc();
+    push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
+    let ptr_arr = m.ty_ptr(SC_FUNCTION, arr_ty);
+    let ptr_elem = m.ty_ptr(SC_FUNCTION, ty_u32);
+    let lvar = m.alloc();
+    push_inst(&mut m.fn_body, OP_VARIABLE, &[ptr_arr, lvar, SC_FUNCTION]);
+    m.local_var = Some((lvar, ptr_elem));
+}
+
+fn alloc_ssa_ids(m: &mut SpirvModule, program: &SsaProgram) -> (Vec<u32>, BTreeMap<ValueId, u32>) {
+    let mut blk_labels = Vec::with_capacity(program.blocks.len());
+    for _ in &program.blocks {
+        blk_labels.push(m.alloc());
+    }
+    let mut val_ids: BTreeMap<ValueId, u32> = BTreeMap::new();
+    for block in &program.blocks {
+        for insn in &block.insns {
+            let spv_id = match &insn.op {
+                SsaOp::ConstU32(v) => m.c_u32(*v),
+                SsaOp::ConstBool(b) => m.c_bool(*b),
+                SsaOp::ConstU64(v) => m.c_u64(*v),
+                SsaOp::CoopHmma { .. } => continue,
+                _ => m.alloc(),
+            };
+            val_ids.insert(insn.id, spv_id);
+        }
+    }
+    (blk_labels, val_ids)
+}
+
+fn emit_block_phis(m: &mut SpirvModule, block: &SsaBlock, ctx: &EmitCtx) {
+    // Emit all Phis in the block before non-Phi instructions (mandatory SPIR-V invariant).
+    for insn in &block.insns {
+        if let SsaOp::Phi(entries) = &insn.op {
+            let res_id = ctx.val_ids[&insn.id];
+            let res_ty = m.spv_ty(insn.ty);
+            let mut ops = Vec::with_capacity(2 + entries.len() * 2);
+            ops.push(res_ty);
+            ops.push(res_id);
+            for &(pred_blk, src_v) in entries {
+                ops.push(ctx.val_ids[&src_v]);
+                ops.push(ctx.blk_labels[pred_blk]);
+            }
+            push_inst(&mut m.fn_body, OP_PHI, &ops);
+        }
+    }
+}
+
+fn emit_ssa_insn(m: &mut SpirvModule, program: &SsaProgram, insn: &SsaInsn, ctx: &mut EmitCtx) {
+    if matches!(insn.op, SsaOp::Phi(_) | SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_)) {
+        return;
+    }
+    let res_ty = m.spv_ty(insn.ty);
+    let res_id = ctx.val_ids.get(&insn.id).copied().unwrap_or(0);
+    let v = &ctx.val_ids;
+
+    match &insn.op {
+        SsaOp::Undef => push_inst(&mut m.fn_body, OP_UNDEF, &[res_ty, res_id]),
+        SsaOp::Copy(s) => push_inst(&mut m.fn_body, OP_COPY_OBJECT, &[res_ty, res_id, v[s]]),
+        SsaOp::ReadBuiltin(spec) => {
+            let bid = m.emit_read_builtin(*spec);
+            push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, bid]);
+        }
+        SsaOp::Select { cond, t, f } => {
+            push_inst(&mut m.fn_body, OP_SELECT, &[res_ty, res_id, v[cond], v[t], v[f]]);
+        }
+        SsaOp::Bitcast { val, .. } => push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, v[val]]),
+        SsaOp::IAdd(a, b) => push_inst(&mut m.fn_body, OP_I_ADD, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::ISub(a, b) => push_inst(&mut m.fn_body, OP_I_SUB, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::IMul(a, b) => push_inst(&mut m.fn_body, OP_I_MUL, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::UMulHi(a, b) | SsaOp::SMulHi(a, b) => {
+            let pair_ty = m.ty_u32_pair_struct();
+            let pair_id = m.alloc();
+            let op = if matches!(insn.op, SsaOp::SMulHi(..)) { OP_S_MUL_EXTENDED } else { OP_U_MUL_EXTENDED };
+            push_inst(&mut m.fn_body, op, &[pair_ty, pair_id, v[a], v[b]]);
+            push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[res_ty, res_id, pair_id, 1]);
+        }
+        SsaOp::BitAnd(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_AND, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::BitOr(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_OR, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::BitXor(a, b) => push_inst(&mut m.fn_body, OP_BITWISE_XOR, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::BitNot(a) => push_inst(&mut m.fn_body, OP_NOT, &[res_ty, res_id, v[a]]),
+        SsaOp::Shl(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_LEFT_LOGICAL, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::LShr(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::AShr(a, b) => push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_ARITHMETIC, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::INeg(a) => push_inst(&mut m.fn_body, OP_S_NEGATE, &[res_ty, res_id, v[a]]),
+        SsaOp::BitCount(a) => push_inst(&mut m.fn_body, OP_BIT_COUNT, &[res_ty, res_id, v[a]]),
+        SsaOp::BitReverse(a) => push_inst(&mut m.fn_body, OP_BIT_REVERSE, &[res_ty, res_id, v[a]]),
+        SsaOp::SBitFieldExtract { val, offset, count } => {
+            let off_id = m.c_u32(*offset);
+            let cnt_id = m.c_u32(*count);
+            push_inst(&mut m.fn_body, OP_BIT_FIELD_S_EXTRACT, &[res_ty, res_id, v[val], off_id, cnt_id]);
+        }
+        SsaOp::UBitFieldExtract { val, offset, count } => {
+            let off_id = m.c_u32(*offset);
+            let cnt_id = m.c_u32(*count);
+            push_inst(&mut m.fn_body, OP_BIT_FIELD_U_EXTRACT, &[res_ty, res_id, v[val], off_id, cnt_id]);
+        }
+        SsaOp::IntCmp { cmp, signed, a, b } => emit_int_cmp(m, res_ty, res_id, *cmp, *signed, v[a], v[b]),
+        SsaOp::BoolAnd(a, b) => push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::BoolOr(a, b) => push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::BoolXor(a, b) => emit_bool_xor(m, res_ty, res_id, v[a], v[b]),
+        SsaOp::BoolNot(a) => push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, res_id, v[a]]),
+        SsaOp::FAdd(a, b) => push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::FSub(a, b) => push_inst(&mut m.fn_body, OP_F_SUB, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::FMul(a, b) => push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::FDiv(a, b) => push_inst(&mut m.fn_body, OP_F_DIV, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::FNeg(a) => push_inst(&mut m.fn_body, OP_F_NEGATE, &[res_ty, res_id, v[a]]),
+        SsaOp::FAbs(a) => {
+            let ext = m.glsl_ext_id;
+            push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, 4, v[a]]);
+        }
+        SsaOp::FSet { cmp, a, b } => emit_fset(m, res_ty, res_id, *cmp, v[a], v[b]),
+        SsaOp::Glsl1(gop, a) => {
+            let ext = m.glsl_ext_id;
+            push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, glsl_op_code(*gop), v[a]]);
+        }
+        SsaOp::Glsl2(gop, a, b) => {
+            let ext = m.glsl_ext_id;
+            push_inst(&mut m.fn_body, OP_EXT_INST, &[res_ty, res_id, ext, glsl_op_code(*gop), v[a], v[b]]);
+        }
+        SsaOp::SConvertToF32(_)
+        | SsaOp::UConvertToF32(_)
+        | SsaOp::F32ConvertToS(_)
+        | SsaOp::F32ConvertToU(_)
+        | SsaOp::FConvertF32ToF16Lo(_)
+        | SsaOp::FConvertF16LoToF32(_)
+        | SsaOp::HAdd2 { .. }
+        | SsaOp::HMul2 { .. }
+        | SsaOp::HFma2 { .. } => emit_float_conv_and_half(m, insn, res_ty, res_id, ctx),
+        SsaOp::ReadCbuf { .. }
+        | SsaOp::ReadCbufDynamic { .. }
+        | SsaOp::LoadSsboWord { .. }
+        | SsaOp::StoreSsboWord { .. }
+        | SsaOp::AtomicSsboWord { .. }
+        | SsaOp::LoadSharedWord { .. }
+        | SsaOp::StoreSharedWord { .. }
+        | SsaOp::AtomicSharedWord { .. }
+        | SsaOp::LoadLocalWord { .. }
+        | SsaOp::StoreLocalWord { .. } => emit_mem_and_atomic_op(m, insn, res_ty, res_id, ctx),
+        SsaOp::SubgroupShuffle { .. }
+        | SsaOp::SubgroupVote { .. }
+        | SsaOp::SubgroupBallot { .. }
+        | SsaOp::ControlBarrier
+        | SsaOp::MemoryBarrier { .. }
+        | SsaOp::CoopHmma { .. }
+        | SsaOp::CoopHmmaExtract { .. } => emit_subgroup_and_coop_op(m, program, insn, res_ty, res_id, ctx),
+        SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_) | SsaOp::Phi(_) => {}
+    }
+}
+
+fn emit_int_cmp(m: &mut SpirvModule, res_ty: u32, res_id: u32, cmp: IntCmp, signed: bool, va: u32, vb: u32) {
+    match cmp {
+        IntCmp::False => {
+            let f = m.c_bool(false);
+            let t = m.c_bool(true);
+            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, f, t]);
+        }
+        IntCmp::True => {
+            let t = m.c_bool(true);
+            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, t, t]);
+        }
+        IntCmp::Eq => push_inst(&mut m.fn_body, OP_I_EQUAL, &[res_ty, res_id, va, vb]),
+        IntCmp::Ne => push_inst(&mut m.fn_body, OP_I_NOT_EQUAL, &[res_ty, res_id, va, vb]),
+        IntCmp::Lt => push_inst(&mut m.fn_body, if signed { OP_S_LESS_THAN } else { OP_U_LESS_THAN }, &[res_ty, res_id, va, vb]),
+        IntCmp::Le => push_inst(&mut m.fn_body, if signed { OP_S_LESS_THAN_EQUAL } else { OP_U_LESS_THAN_EQUAL }, &[res_ty, res_id, va, vb]),
+        IntCmp::Gt => push_inst(&mut m.fn_body, if signed { OP_S_GREATER_THAN } else { OP_U_GREATER_THAN }, &[res_ty, res_id, va, vb]),
+        IntCmp::Ge => push_inst(&mut m.fn_body, if signed { OP_S_GREATER_THAN_EQUAL } else { OP_U_GREATER_THAN_EQUAL }, &[res_ty, res_id, va, vb]),
+    }
+}
+
+fn emit_bool_xor(m: &mut SpirvModule, res_ty: u32, res_id: u32, va: u32, vb: u32) {
+    let na = m.alloc();
+    let nb = m.alloc();
+    let t1 = m.alloc();
+    let t2 = m.alloc();
+    push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, na, va]);
+    push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, nb, vb]);
+    push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, t1, va, nb]);
+    push_inst(&mut m.fn_body, OP_LOGICAL_AND, &[res_ty, t2, na, vb]);
+    push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, t1, t2]);
+}
+
+fn emit_fset(m: &mut SpirvModule, res_ty: u32, res_id: u32, cmp: FloatCmp, va: u32, vb: u32) {
+    match cmp {
+        FloatCmp::False => {
+            let f = m.c_bool(false);
+            let t = m.c_bool(true);
+            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, f, t]);
+        }
+        FloatCmp::True => {
+            let t = m.c_bool(true);
+            push_inst(&mut m.fn_body, OP_LOGICAL_EQUAL, &[res_ty, res_id, t, t]);
+        }
+        FloatCmp::Num => {
+            let na = m.alloc();
+            let nb = m.alloc();
+            let ored = m.alloc();
+            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, na, va]);
+            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, nb, vb]);
+            push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, ored, na, nb]);
+            push_inst(&mut m.fn_body, OP_LOGICAL_NOT, &[res_ty, res_id, ored]);
+        }
+        FloatCmp::Nan => {
+            let na = m.alloc();
+            let nb = m.alloc();
+            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, na, va]);
+            push_inst(&mut m.fn_body, OP_IS_NAN, &[res_ty, nb, vb]);
+            push_inst(&mut m.fn_body, OP_LOGICAL_OR, &[res_ty, res_id, na, nb]);
+        }
+        _ => {
+            let op = match cmp {
+                FloatCmp::Lt => OP_F_ORD_LESS_THAN,
+                FloatCmp::Eq => OP_F_ORD_EQUAL,
+                FloatCmp::Le => OP_F_ORD_LESS_THAN_EQUAL,
+                FloatCmp::Gt => OP_F_ORD_GREATER_THAN,
+                FloatCmp::Ne => OP_F_ORD_NOT_EQUAL,
+                FloatCmp::Ge => OP_F_ORD_GREATER_THAN_EQUAL,
+                FloatCmp::Ltu => OP_F_UNORD_LESS_THAN,
+                FloatCmp::Equ => OP_F_UNORD_EQUAL,
+                FloatCmp::Leu => OP_F_UNORD_LESS_THAN_EQUAL,
+                FloatCmp::Gtu => OP_F_UNORD_GREATER_THAN,
+                FloatCmp::Neu => OP_F_UNORD_NOT_EQUAL,
+                FloatCmp::Geu => OP_F_UNORD_GREATER_THAN_EQUAL,
+                _ => OP_F_ORD_EQUAL,
+            };
+            push_inst(&mut m.fn_body, op, &[res_ty, res_id, va, vb]);
+        }
+    }
+}
+
+fn emit_float_conv_and_half(m: &mut SpirvModule, insn: &SsaInsn, res_ty: u32, res_id: u32, ctx: &EmitCtx) {
+    let v = &ctx.val_ids;
+    match &insn.op {
+        SsaOp::SConvertToF32(a) => push_inst(&mut m.fn_body, OP_CONVERT_S_TO_F, &[res_ty, res_id, v[a]]),
+        SsaOp::UConvertToF32(a) => push_inst(&mut m.fn_body, OP_CONVERT_U_TO_F, &[res_ty, res_id, v[a]]),
+        SsaOp::F32ConvertToS(a) => push_inst(&mut m.fn_body, OP_CONVERT_F_TO_S, &[res_ty, res_id, v[a]]),
+        SsaOp::F32ConvertToU(a) => push_inst(&mut m.fn_body, OP_CONVERT_F_TO_U, &[res_ty, res_id, v[a]]),
+        SsaOp::FConvertF32ToF16Lo(a) => {
+            let f16_t = m.ty_f16();
+            let f16x2_t = m.ty_f16x2();
+            let h0 = m.alloc();
+            push_inst(&mut m.fn_body, OP_F_CONVERT, &[f16_t, h0, v[a]]);
+            let h_zero = m.alloc();
+            let c0f = m.alloc();
+            let ty_f32 = m.ty_f32();
+            push_inst(&mut m.fn_body, OP_BITCAST, &[ty_f32, c0f, ctx.c0]);
+            push_inst(&mut m.fn_body, OP_F_CONVERT, &[f16_t, h_zero, c0f]);
+            let vec_h = m.alloc();
+            push_inst(&mut m.fn_body, OP_COMPOSITE_CONSTRUCT, &[f16x2_t, vec_h, h0, h_zero]);
+            push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, vec_h]);
+        }
+        SsaOp::FConvertF16LoToF32(a) => {
+            let f16_t = m.ty_f16();
+            let f16x2_t = m.ty_f16x2();
+            let vec_h = m.alloc();
+            push_inst(&mut m.fn_body, OP_BITCAST, &[f16x2_t, vec_h, v[a]]);
+            let h0 = m.alloc();
+            push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[f16_t, h0, vec_h, 0]);
+            push_inst(&mut m.fn_body, OP_F_CONVERT, &[res_ty, res_id, h0]);
+        }
+        SsaOp::HAdd2 { a, b } => push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::HMul2 { a, b } => push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, res_id, v[a], v[b]]),
+        SsaOp::HFma2 { a, b, c } => {
+            let p = m.alloc();
+            push_inst(&mut m.fn_body, OP_F_MUL, &[res_ty, p, v[a], v[b]]);
+            push_inst(&mut m.fn_body, OP_F_ADD, &[res_ty, res_id, p, v[c]]);
+        }
+        _ => {}
+    }
+}
+
+fn emit_mem_and_atomic_op(m: &mut SpirvModule, insn: &SsaInsn, res_ty: u32, res_id: u32, ctx: &EmitCtx) {
+    let v = &ctx.val_ids;
+    match &insn.op {
+        SsaOp::ReadCbuf { bank, word_offset } => {
+            let var = m.cbuf_vars[bank];
+            let off_id = m.c_u32(*word_offset);
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, off_id]);
+            push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
+        }
+        SsaOp::ReadCbufDynamic { bank, byte_offset } => {
+            let var = m.cbuf_vars[bank];
+            let two = m.c_u32(2);
+            let word_idx = m.alloc();
+            push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[ctx.ty_u32, word_idx, v[byte_offset], two]);
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, word_idx]);
+            push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
+        }
+        SsaOp::LoadSsboWord { ssbo_idx, word_idx } => {
+            let var = m.ssbo_vars[ssbo_idx];
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ssbo_u32, ptr, var, ctx.c0, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
+        }
+        SsaOp::StoreSsboWord { ssbo_idx, word_idx, val } => {
+            let var = m.ssbo_vars[ssbo_idx];
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ssbo_u32, ptr, var, ctx.c0, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_STORE, &[ptr, v[val]]);
+        }
+        SsaOp::AtomicSsboWord { ssbo_idx, word_idx, op, signed, data } => {
+            let var = m.ssbo_vars[ssbo_idx];
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ssbo_u32, ptr, var, ctx.c0, v[word_idx]]);
+            let scope = m.c_u32(SCOPE_DEVICE);
+            let sem = m.c_u32(SEM_NONE);
+            push_inst(&mut m.fn_body, atomic_spv_op(*op, *signed), &[res_ty, res_id, ptr, scope, sem, v[data]]);
+        }
+        SsaOp::LoadSharedWord { word_idx } => {
+            let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
+        }
+        SsaOp::StoreSharedWord { word_idx, val } => {
+            let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_STORE, &[ptr, v[val]]);
+        }
+        SsaOp::AtomicSharedWord { word_idx, op, data } => {
+            let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            let scope = m.c_u32(SCOPE_WORKGROUP);
+            let sem = m.c_u32(SEM_NONE);
+            push_inst(&mut m.fn_body, atomic_spv_op(*op, false), &[res_ty, res_id, ptr, scope, sem, v[data]]);
+        }
+        SsaOp::LoadLocalWord { word_idx } => {
+            let (var, ptr_ty) = m.local_var.expect("local_var declared when local_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
+        }
+        SsaOp::StoreLocalWord { word_idx, val } => {
+            let (var, ptr_ty) = m.local_var.expect("local_var declared when local_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            push_inst(&mut m.fn_body, OP_STORE, &[ptr, v[val]]);
+        }
+        _ => {}
+    }
+}
+
+fn emit_subgroup_and_coop_op(
+    m: &mut SpirvModule,
+    program: &SsaProgram,
+    insn: &SsaInsn,
+    res_ty: u32,
+    res_id: u32,
+    ctx: &mut EmitCtx,
+) {
+    let v = &ctx.val_ids;
+    match &insn.op {
+        SsaOp::SubgroupShuffle { mode, val, lane_or_delta } => {
+            m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
+            let scope = m.c_u32(SCOPE_SUBGROUP);
+            let (cap, op) = match mode {
+                ShflMode::Idx => (CAP_GROUP_NON_UNIFORM_SHUFFLE, OP_GROUP_NON_UNIFORM_SHUFFLE),
+                ShflMode::Bfly => (CAP_GROUP_NON_UNIFORM_SHUFFLE, OP_GROUP_NON_UNIFORM_SHUFFLE_XOR),
+                ShflMode::Up => (CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE, OP_GROUP_NON_UNIFORM_SHUFFLE_UP),
+                ShflMode::Down => (CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE, OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN),
+            };
+            m.capabilities.insert(cap);
+            push_inst(&mut m.fn_body, op, &[res_ty, res_id, scope, v[val], v[lane_or_delta]]);
+        }
+        SsaOp::SubgroupVote { mode, pred } => {
+            m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
+            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_VOTE);
+            let scope = m.c_u32(SCOPE_SUBGROUP);
+            let op = match mode {
+                VoteMode::All => OP_GROUP_NON_UNIFORM_ALL,
+                VoteMode::Any => OP_GROUP_NON_UNIFORM_ANY,
+                VoteMode::Eq => OP_GROUP_NON_UNIFORM_ALL_EQUAL,
+            };
+            push_inst(&mut m.fn_body, op, &[res_ty, res_id, scope, v[pred]]);
+        }
+        SsaOp::SubgroupBallot { pred } => {
+            m.capabilities.insert(CAP_GROUP_NON_UNIFORM);
+            m.capabilities.insert(CAP_GROUP_NON_UNIFORM_BALLOT);
+            let vec4_t = m.ty_u32x4();
+            let scope = m.c_u32(SCOPE_SUBGROUP);
+            let vec4_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_GROUP_NON_UNIFORM_BALLOT, &[vec4_t, vec4_id, scope, v[pred]]);
+            push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[res_ty, res_id, vec4_id, 0]);
+        }
+        SsaOp::ControlBarrier => {
+            let exec_scope = m.c_u32(SCOPE_WORKGROUP);
+            let mem_scope = m.c_u32(SCOPE_WORKGROUP);
+            let sem = m.c_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY);
+            push_inst(&mut m.fn_body, OP_CONTROL_BARRIER, &[exec_scope, mem_scope, sem]);
+        }
+        SsaOp::MemoryBarrier { scope } => {
+            let mem_scope = match scope {
+                MemBarrierScope::Workgroup => m.c_u32(SCOPE_WORKGROUP),
+                MemBarrierScope::Device => m.c_u32(SCOPE_DEVICE),
+                MemBarrierScope::System => m.c_u32(SCOPE_SYSTEM_CROSS_DEVICE),
+            };
+            let sem = m.c_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY);
+            push_inst(&mut m.fn_body, OP_MEMORY_BARRIER, &[mem_scope, sem]);
+        }
+        SsaOp::CoopHmma { depth, a, a_len, b, b_len, c } => {
+            let a_ids: Vec<u32> = a[..*a_len].iter().map(|id| v[id]).collect();
+            let b_ids: Vec<u32> = b[..*b_len].iter().map(|id| v[id]).collect();
+            let c_ids = [v[&c[0]], v[&c[1]]];
+            let out_words = emit_native_coop_hmma(
+                m,
+                &program.coop_config,
+                *depth,
+                &a_ids,
+                &b_ids,
+                &c_ids,
+            );
+            ctx.hmma_results.insert(insn.id, out_words);
+        }
+        SsaOp::CoopHmmaExtract { hmma, word_idx } => {
+            let word = ctx.hmma_results[hmma][(*word_idx).min(1)];
+            push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, word]);
+        }
+        _ => {}
+    }
+}
+
+fn emit_block_terminator(m: &mut SpirvModule, block: &SsaBlock, ctx: &EmitCtx) {
+    match &block.merge {
+        MergeHint::None => {}
+        MergeHint::Selection { merge_block } => {
+            push_inst(&mut m.fn_body, OP_SELECTION_MERGE, &[ctx.blk_labels[*merge_block], 0]);
+        }
+        MergeHint::Loop { merge_block, continue_block } => {
+            push_inst(&mut m.fn_body, OP_LOOP_MERGE, &[ctx.blk_labels[*merge_block], ctx.blk_labels[*continue_block], 0]);
+        }
+    }
+
+    match &block.terminator {
+        Terminator::Branch { target } => {
+            push_inst(&mut m.fn_body, OP_BRANCH, &[ctx.blk_labels[*target]]);
+        }
+        Terminator::BranchCond { cond, true_target, false_target } => {
+            push_inst(
+                &mut m.fn_body,
+                OP_BRANCH_CONDITIONAL,
+                &[ctx.val_ids[cond], ctx.blk_labels[*true_target], ctx.blk_labels[*false_target]],
+            );
+        }
+        Terminator::Return => push_inst(&mut m.fn_body, OP_RETURN, &[]),
+        Terminator::Unreachable => push_inst(&mut m.fn_body, OP_UNREACHABLE, &[]),
+    }
+}
+
+fn assemble_spirv_words(m: &SpirvModule, workgroup_size: [u32; 3]) -> Vec<u32> {
     let mut out = Vec::with_capacity(512 + m.fn_body.len());
     out.push(SPIRV_MAGIC);
     out.push(SPIRV_1_6_VERSION);
@@ -1231,9 +1301,9 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
         &[
             m.main_fn_id,
             EXEC_MODE_LOCAL_SIZE,
-            program.workgroup_size[0],
-            program.workgroup_size[1],
-            program.workgroup_size[2],
+            workgroup_size[0],
+            workgroup_size[1],
+            workgroup_size[2],
         ],
     );
 

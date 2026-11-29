@@ -8,10 +8,51 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Ord, PartialEq, PartialOrd, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreBackend {
+    #[default]
+    Auto,
+    Nx1,
+    Nx2,
+}
+
+impl CoreBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nx1 => "nx1",
+            Self::Nx2 => "nx2",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Nx1 => "Switch 1 (NX1)",
+            Self::Nx2 => "Switch 2 (NX2)",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim();
+        if normalized.eq_ignore_ascii_case("auto") {
+            Some(Self::Auto)
+        } else if normalized.eq_ignore_ascii_case("nx1") {
+            Some(Self::Nx1)
+        } else if normalized.eq_ignore_ascii_case("nx2") {
+            Some(Self::Nx2)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Ord, PartialEq, PartialOrd, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmulatorSetting {
     // Emulation ([Core] + [GPUI])
+    CoreBackend,
     UseMultiCore,
     MemoryLayout,
     UseSpeedLimit,
@@ -221,6 +262,11 @@ struct SettingInfo {
 }
 
 const BOOL_CHOICES: &[Choice] = &[("false", "Off"), ("true", "On")];
+const CORE_BACKEND_CHOICES: &[Choice] = &[
+    (CoreBackend::Auto.as_str(), CoreBackend::Auto.label()),
+    (CoreBackend::Nx1.as_str(), CoreBackend::Nx1.label()),
+    (CoreBackend::Nx2.as_str(), CoreBackend::Nx2.label()),
+];
 const APPLET_MODES: &[Choice] = &[("0", "HLE"), ("1", "LLE"), ("2", "Disabled")];
 const CLOCK_MODES: &[Choice] = &[("0", "Normal"), ("1", "Boost"), ("2", "Overclock")];
 const UNSWIZZLE_LEVELS: &[Choice] = &[
@@ -258,6 +304,7 @@ const fn applet_info(key: &'static str, label: &'static str, default_lle: bool) 
 
 impl EmulatorSetting {
     pub const ALL: &'static [Self] = &[
+        Self::CoreBackend,
         Self::UseMultiCore,
         Self::MemoryLayout,
         Self::UseSpeedLimit,
@@ -447,6 +494,13 @@ impl EmulatorSetting {
     fn info(self) -> SettingInfo {
         match self {
             // Emulation
+            Self::CoreBackend => SettingInfo {
+                section: "GPUI",
+                key: "core_backend",
+                label: "Core backend",
+                default: 0,
+                choices: CORE_BACKEND_CHOICES,
+            },
             Self::UseMultiCore => bool_info("Core", "use_multi_core", "Multicore emulation", true),
             Self::MemoryLayout => SettingInfo {
                 section: "Core",
@@ -1372,6 +1426,32 @@ impl EmulatorConfig {
             .unwrap_or(0)
     }
 
+    pub fn core_backend(&self) -> CoreBackend {
+        CoreBackend::parse(self.code_value(EmulatorSetting::CoreBackend)).unwrap_or_default()
+    }
+
+    pub fn game_core_backend(&self, game: &Path) -> Result<CoreBackend, String> {
+        let overrides = self.read_overrides()?;
+        let override_value = overrides
+            .get(game)
+            .or_else(|| game.canonicalize().ok().and_then(|canon| overrides.get(&canon)))
+            .and_then(|settings| settings.get(&EmulatorSetting::CoreBackend))
+            .and_then(|value| CoreBackend::parse(value));
+        Ok(override_value.unwrap_or_else(|| self.core_backend()))
+    }
+
+    pub fn set_game_core_backend(&self, game: &Path, backend: CoreBackend) -> Result<(), String> {
+        if backend == CoreBackend::Auto {
+            return self.clear_game(game, EmulatorSetting::CoreBackend);
+        }
+        let mut overrides = self.read_overrides()?;
+        overrides
+            .entry(game.to_owned())
+            .or_default()
+            .insert(EmulatorSetting::CoreBackend, backend.as_str().into());
+        self.save_overrides(&overrides)
+    }
+
     fn code_value(&self, setting: EmulatorSetting) -> &'static str {
         let info = setting.info();
         self.value_index(setting)
@@ -1731,5 +1811,66 @@ mod tests {
         assert!(ini_text.contains("use_gdbstub=true"));
         assert!(ini_text.contains("[Miscellaneous]"));
         assert!(ini_text.contains("flush_line=true"));
+    }
+
+    #[test]
+    fn core_backend_defaults_to_auto_and_persists_per_game_override() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+        let game = Path::new("switch2-title.nsp");
+        assert_eq!(config.core_backend(), CoreBackend::Auto);
+        assert_eq!(config.game_core_backend(game).unwrap(), CoreBackend::Auto);
+
+        config.set_game_core_backend(game, CoreBackend::Nx2).unwrap();
+        let reloaded = EmulatorConfig::load(scratch.path()).unwrap();
+        assert_eq!(reloaded.game_core_backend(game).unwrap(), CoreBackend::Nx2);
+        assert_eq!(
+            reloaded.game_value(game, EmulatorSetting::CoreBackend).unwrap(),
+            Some("Switch 2 (NX2)")
+        );
+        assert_eq!(reloaded.core_backend(), CoreBackend::Auto);
+
+        reloaded.set_game_core_backend(game, CoreBackend::Nx1).unwrap();
+        assert_eq!(reloaded.game_core_backend(game).unwrap(), CoreBackend::Nx1);
+
+        reloaded.set_game_core_backend(game, CoreBackend::Auto).unwrap();
+        assert_eq!(reloaded.game_core_backend(game).unwrap(), CoreBackend::Auto);
+        assert_eq!(
+            reloaded.game_value(game, EmulatorSetting::CoreBackend).unwrap(),
+            None
+        );
+
+        config.cycle(EmulatorSetting::CoreBackend, 1).unwrap();
+        assert_eq!(
+            EmulatorConfig::load(scratch.path()).unwrap().core_backend(),
+            CoreBackend::Nx1
+        );
+    }
+
+    #[test]
+    fn existing_configs_without_core_backend_remain_backward_compatible() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(
+            scratch.path().join("emulator.ini"),
+            "[Renderer]\nbackend=1\nbackend\\default=false\n[GPUI]\nhome_key=F9\n",
+        )
+        .unwrap();
+        fs::write(
+            scratch.path().join("game-overrides.json"),
+            r#"{"legacy.nsp":{"vsync":"1"}}"#,
+        )
+        .unwrap();
+
+        let config = EmulatorConfig::load(scratch.path()).unwrap();
+        assert_eq!(config.home_key(), "F9");
+        assert_eq!(config.core_backend(), CoreBackend::Auto);
+        assert_eq!(
+            config.game_core_backend(Path::new("legacy.nsp")).unwrap(),
+            CoreBackend::Auto
+        );
+        assert_eq!(
+            config.game_value(Path::new("legacy.nsp"), EmulatorSetting::Vsync).unwrap(),
+            Some("Mailbox")
+        );
     }
 }

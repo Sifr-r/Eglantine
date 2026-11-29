@@ -7,7 +7,7 @@ Author: Alessandro Lucchet
 Usage: drop one or more vector drawable onto this script to convert them to svg format
 """
 
-from xml.dom.minidom import *
+from xml.dom.minidom import Document, parse
 import sys
 
 # extracts all paths inside vdContainer and add them into svgContainer

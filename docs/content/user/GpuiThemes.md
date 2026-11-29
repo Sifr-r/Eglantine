@@ -1,6 +1,6 @@
 # Eglantine GPUI Themes
 
-Eglantine's GPUI frontend uses a portable `.eglantine-theme` package format for both the built-in **Graphite and Amber** theme and community-created themes. Themes control colors, gradients, typography, custom icons, background artwork, spacing, corner radii, motion duration, and layout placement across Home, Library, Settings, the pause sheet, and dialogs.
+Eglantine's GPUI frontend uses a portable `.eglantine-theme` package format for both the built-in **Switch 2 Night** theme and community-created themes. Themes control colors, gradients, typography, custom icons, background artwork, spacing, corner radii, motion duration, and layout placement across Home, Library, Settings, the pause sheet, and dialogs.
 
 ## Editing and Previewing Themes
 
@@ -13,11 +13,11 @@ Open **Settings → Appearance** to customize or manage themes:
 - **Assets**: Pick local `.png`, `.jpg`/`.jpeg`, or `.webp` images for the background or individual Home shortcuts, or a `.ttf`/`.otf` font file.
 - **Import theme / Export theme**: Package or load a `.eglantine-theme` ZIP archive. Imports enter preview mode first; the previously active theme remains untouched until you select **Apply theme**.
 - **Discard changes**: Revert unapplied draft edits back to the active theme.
-- **Restore default theme**: Revert immediately to the built-in **Graphite and Amber** theme.
+- **Restore default theme**: Revert immediately to the built-in **Switch 2 Night** theme.
 
 ## Safe Recovery
 
-If a custom theme makes navigation difficult, launch Eglantine with `--safe-theme` to start that session with the built-in **Graphite and Amber** theme without deleting your saved theme:
+If a custom theme makes navigation difficult, launch Eglantine with `--safe-theme` to start that session with the built-in **Switch 2 Night** theme without deleting your saved theme:
 
 ```sh
 eglantine-gpui --safe-theme
@@ -38,26 +38,26 @@ my-theme.eglantine-theme
     └── icon_library.png
 ```
 
-Omitted legacy fields in `theme.json` inherit from **Graphite and Amber**. Console components inherit from their console preset, then apply the package's shared component values and the console-specific values.
+Omitted legacy fields in `theme.json` inherit from **Switch 2 Night**. Console components inherit from their console preset, then apply the package's shared component values and the console-specific values.
 
 ```json
 {
   "version": 1,
-  "id": "amber-slate",
-  "name": "Amber Slate",
+  "id": "switch-2-night",
+  "name": "Switch 2 Night",
   "style": {
-    "background": "#201d1a",
-    "panel": "#2d2721",
-    "foreground": "#fff4e4",
-    "muted": "#b6a993",
-    "focus_start": "#ffd374",
-    "focus_end": "#d18f51",
-    "focus_text": "#201d1a",
-    "corner_radius": 16,
-    "spacing": 16,
+    "background": "#181a20",
+    "panel": "#232732",
+    "foreground": "#f3f6fc",
+    "muted": "#a6b2c9",
+    "focus_start": "#4cc9ff",
+    "focus_end": "#a68cff",
+    "focus_text": "#10131a",
+    "corner_radius": 18,
+    "spacing": 18,
     "cover_size": 246,
     "text_scale": 100,
-    "motion_ms": 140,
+    "motion_ms": 160,
     "font_family": ".SystemUIFont",
     "background_asset": "bg",
     "font_asset": "display_font",

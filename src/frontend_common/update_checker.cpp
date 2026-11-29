@@ -55,61 +55,55 @@ bool IsChannelSwitch(std::string_view current_tag, std::string_view tag) {
     return ParseDailyTag(current_tag).has_value() != ParseDailyTag(tag).has_value();
 }
 
-std::vector<std::string> RankUpdates(std::span<const Common::Net::Tag> tags,
-                                     std::string_view current_tag, std::string_view current_commit,
-                                     Channel channel) {
-    const auto current_channel = ChannelOfTag(current_tag);
-    if (!current_channel) {
-        return {};
-    }
-    const bool to_daily = channel == Channel::Daily;
-    const bool switching = to_daily != (*current_channel == Channel::Daily);
+namespace {
 
+template <typename Rank>
+std::vector<std::string> SortTagNames(std::vector<std::pair<Rank, std::string>>& candidates) {
+    std::ranges::stable_sort(candidates, std::greater{}, &std::pair<Rank, std::string>::first);
     std::vector<std::string> ranked;
-    if (to_daily) {
-        const auto current_date = switching ? std::nullopt : ParseDailyTag(current_tag);
-        std::vector<std::pair<u32, std::string>> found;
-        for (const auto& tag : tags) {
-            const auto date = ParseDailyTag(tag.name);
-            if (!date) {
-                continue;
-            }
-            if (current_date) {
-                // An unknown commit on either side is not taken for a rebuild.
-                const bool rebuilt =
-                    !tag.commit.empty() && !current_commit.empty() && tag.commit != current_commit;
-                if (*date < *current_date || (*date == *current_date && !rebuilt)) {
-                    continue;
-                }
-            }
-            found.emplace_back(*date, tag.name);
-        }
-        std::ranges::stable_sort(found, std::greater{}, &std::pair<u32, std::string>::first);
-        for (auto& [date, name] : found) {
-            ranked.push_back(std::move(name));
-        }
-    } else {
-        const auto current_version = switching ? std::nullopt : ParseTag(current_tag);
-        std::vector<std::pair<Version, std::string>> found;
-        for (const auto& tag : tags) {
-            const auto version = ParseTag(tag.name);
-            if (!version || (current_version && *version <= *current_version)) {
-                continue;
-            }
-            if (channel == Channel::Stable && version->rc != 0) {
-                continue;
-            }
-            found.emplace_back(*version, tag.name);
-        }
-        std::ranges::stable_sort(found, std::greater{}, &std::pair<Version, std::string>::first);
-        for (auto& [version, name] : found) {
-            ranked.push_back(std::move(name));
-        }
+    ranked.reserve(candidates.size());
+    for (auto& candidate : candidates) {
+        ranked.push_back(std::move(candidate.second));
     }
     return ranked;
 }
 
-namespace {
+std::vector<std::string> RankDailyUpdates(std::span<const Common::Net::Tag> tags,
+                                         std::optional<u32> current_date,
+                                         std::string_view current_commit) {
+    std::vector<std::pair<u32, std::string>> candidates;
+    for (const auto& tag : tags) {
+        const auto date = ParseDailyTag(tag.name);
+        if (!date) {
+            continue;
+        }
+        // A rebuild requires a known commit on each side.
+        const bool rebuilt =
+            !tag.commit.empty() && !current_commit.empty() && tag.commit != current_commit;
+        if (current_date && (*date < *current_date || (*date == *current_date && !rebuilt))) {
+            continue;
+        }
+        candidates.emplace_back(*date, tag.name);
+    }
+    return SortTagNames(candidates);
+}
+
+std::vector<std::string> RankVersionUpdates(std::span<const Common::Net::Tag> tags,
+                                            std::optional<Version> current_version,
+                                            Channel channel) {
+    std::vector<std::pair<Version, std::string>> candidates;
+    for (const auto& tag : tags) {
+        const auto version = ParseTag(tag.name);
+        if (!version || (current_version && *version <= *current_version)) {
+            continue;
+        }
+        if (channel == Channel::Stable && version->rc != 0) {
+            continue;
+        }
+        candidates.emplace_back(*version, tag.name);
+    }
+    return SortTagNames(candidates);
+}
 
 bool HasAsset(const Common::Net::Release& release, std::string_view platform,
               Common::Net::LinuxPackage package) {
@@ -117,6 +111,18 @@ bool HasAsset(const Common::Net::Release& release, std::string_view platform,
 }
 
 } // namespace
+
+std::vector<std::string> RankUpdates(std::span<const Common::Net::Tag> tags,
+                                     std::string_view current_tag, std::string_view current_commit,
+                                     Channel channel) {
+    if (!ChannelOfTag(current_tag)) {
+        return {};
+    }
+    if (channel == Channel::Daily) {
+        return RankDailyUpdates(tags, ParseDailyTag(current_tag), current_commit);
+    }
+    return RankVersionUpdates(tags, ParseTag(current_tag), channel);
+}
 
 std::optional<Common::Net::Release> SelectUpdate(std::span<const Common::Net::Release> releases,
                                                  std::string_view current_tag,
@@ -168,11 +174,6 @@ CheckResult Check(Channel channel) {
         }
     }
     return {};
-}
-
-std::optional<Common::Net::Release> GetUpdate() {
-    const auto channel = BuildChannel();
-    return channel ? Check(*channel).update : std::nullopt;
 }
 
 } // namespace UpdateChecker

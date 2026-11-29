@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
-#include <future>
 #include <vector>
 #include "announce_multiplayer_session.h"
 #include "common/announce_multiplayer_room.h"
@@ -87,7 +86,6 @@ void AnnounceMultiplayerSession::Start() {
         // Time between room is announced to web_service
         std::chrono::seconds const announce_timeslice(15);
         auto update_time = std::chrono::steady_clock::now();
-        std::future<WebService::WebResult> future;
         while (!stoken.stop_requested() && !shutdown_event.WaitUntil(update_time)) {
             update_time = std::chrono::steady_clock::now() + announce_timeslice;
             auto room = Network::GetRoom().lock();

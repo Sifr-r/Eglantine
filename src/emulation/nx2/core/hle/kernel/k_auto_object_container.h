@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <boost/intrusive/rbtree.hpp>
+
+#include "common/common_funcs.h"
+#include "core/hle/kernel/k_auto_object.h"
+#include "core/hle/kernel/k_spin_lock.h"
+
+namespace Kernel {
+
+class KernelCore;
+class KProcess;
+
+class KAutoObjectWithListContainer {
+public:
+    YUZU_NON_COPYABLE(KAutoObjectWithListContainer);
+    YUZU_NON_MOVEABLE(KAutoObjectWithListContainer);
+
+    using ListType = boost::intrusive::rbtree<KAutoObjectWithList>;
+
+    KAutoObjectWithListContainer(KernelCore& kernel) : m_lock(), m_object_list() {}
+
+    void Initialize() {}
+
+    /// Empties the list and refuses any further registration.
+    ///
+    /// The registered objects live in the guest RAM arena. The system frees that arena before
+    /// the kernel is destroyed, so the list has to be emptied while the arena is still alive:
+    /// a container that walks its list afterwards reads freed memory.
+    void Finalize();
+
+    void Register(KAutoObjectWithList* obj);
+    void Unregister(KAutoObjectWithList* obj);
+    size_t GetOwnedCount(KProcess* owner);
+
+private:
+    KSpinLock m_lock;
+    ListType m_object_list;
+    bool m_finalized{false};
+};
+
+} // namespace Kernel

@@ -162,7 +162,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          targets="eglantine yuzu-cmd"
+          targets="eglantine yuzu-cmd eden-nx2"
           # The updater helper only exists in release and daily builds, where the update checker is on.
           if [ "${{ inputs.release || startsWith(inputs.tag, 'daily-') }}" = "true" ]; then targets="$targets eglantine-updater"; fi
           cmake --build build/release --target $targets --parallel
@@ -171,7 +171,7 @@ jobs:
       - name: Package Windows binary
         shell: pwsh
         run: |
-          foreach ($exe in 'eglantine.exe', 'eden-cli.exe') {
+          foreach ($exe in 'eglantine.exe', 'eden-cli.exe', 'eden-nx2.exe') {
             if (-not (Test-Path "build/release/bin/$exe")) {
               throw "build/release/bin/$exe was not produced"
             }
@@ -323,7 +323,7 @@ jobs:
         shell: msys2 {0}
         run: |
           ccache --zero-stats
-          targets="eglantine yuzu-cmd"
+          targets="eglantine yuzu-cmd eden-nx2"
           # The updater helper only exists in release and daily builds, where the update checker is on.
           if [ "${{ inputs.release || startsWith(inputs.tag, 'daily-') }}" = "true" ]; then targets="$targets eglantine-updater"; fi
           cmake --build build/release --target $targets --parallel
@@ -339,6 +339,7 @@ jobs:
           cd build/release/bin
           test -f eglantine.exe
           test -f eden-cli.exe
+          test -f eden-nx2.exe
           deps() {
             objdump -p "$1" | awk '/DLL Name:/ {print $3}' | while read -r dll; do
               [ -z "$dll" ] && continue
@@ -354,7 +355,7 @@ jobs:
               fi
             done
           }
-          for exe in eglantine.exe eden-cli.exe; do
+          for exe in eglantine.exe eden-cli.exe eden-nx2.exe; do
             deps "$exe"
           done
           find . -name '*.dll' | while read -r dll; do

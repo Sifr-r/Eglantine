@@ -34,13 +34,16 @@
 #include "mcp/tool_registry.h"
 #include "mcp/tools/tool_helpers.h"
 #include "common/host_memory.h"
+#ifdef EGLANTINE_CORE_NX2
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_spikes.h"
+#endif
 
 namespace Mcp {
 
 namespace {
 
+#ifdef EGLANTINE_CORE_NX2
 namespace Profile = VideoCommon::Nx2Profile;
 
 std::mutex g_profiler_config_mutex;
@@ -179,6 +182,8 @@ json GuestThreadsJson(const std::vector<VideoCommon::Nx2Spikes::GuestThreadTimes
     return out;
 }
 
+#endif // EGLANTINE_CORE_NX2
+
 #ifdef _WIN32
 /// CPU time (100 ns units) and name of every thread of this process.
 std::map<u32, std::pair<std::string, u64>> SampleHostThreads() {
@@ -229,6 +234,7 @@ std::map<u32, std::pair<std::string, u64>> SampleHostThreads() {
 ToolResult PerfSample(ToolContext& ctx, const json& args) {
     using namespace std::chrono;
     const int seconds = args.value("seconds", 10);
+#ifdef EGLANTINE_CORE_NX2
     const bool profile = args.value("profile", true);
     std::unique_lock<std::mutex> profile_lock;
     struct ProfilerRestoreGuard {
@@ -258,12 +264,15 @@ ToolResult PerfSample(ToolContext& ctx, const json& args) {
         Profile::SetEnabled(false);
         Profile::SetEnabled(true);
     }
+#endif
 #ifdef _WIN32
     const auto threads_before = SampleHostThreads();
 #endif
+#ifdef EGLANTINE_CORE_NX2
     VideoCommon::Nx2Spikes::Window window;
-    const auto started = steady_clock::now();
     const u64 profile_from = Profile::Now();
+#endif
+    const auto started = steady_clock::now();
     std::vector<double> intervals_ms;
     u64 last_frame = PresentedFrames();
     auto last_time = steady_clock::now();
@@ -287,7 +296,9 @@ ToolResult PerfSample(ToolContext& ctx, const json& args) {
 #ifdef _WIN32
     const auto threads_after = SampleHostThreads();
 #endif
+#ifdef EGLANTINE_CORE_NX2
     const VideoCommon::Nx2Spikes::WindowReport window_report = window.Finish(12);
+#endif
 
     json out;
     out["seconds"] = std::round(wall_s * 10) / 10;
@@ -328,7 +339,7 @@ ToolResult PerfSample(ToolContext& ctx, const json& args) {
         threads.push_back(std::move(rows[i].second));
     }
     out["host_threads"] = std::move(threads);
-#else
+#elif defined(EGLANTINE_CORE_NX2)
     if (window_report.host_sampled) {
         json threads = json::array();
         for (const auto& thread : window_report.host) {
@@ -346,6 +357,7 @@ ToolResult PerfSample(ToolContext& ctx, const json& args) {
                               {"read_kib", window_report.read_kib}};
     }
 #endif
+#ifdef EGLANTINE_CORE_NX2
     {
         // Per second of the window, so windows of different lengths compare.
         json guest = GuestThreadsJson(window_report.guest);
@@ -381,6 +393,7 @@ ToolResult PerfSample(ToolContext& ctx, const json& args) {
         profiler_restore.Restore();
         profile_lock.unlock();
     }
+#endif
 
     ToolResult result;
     if (args.contains("baseline")) {
@@ -423,6 +436,7 @@ json RunPerfSample(ToolContext& ctx, const json& args) {
 
 namespace {
 
+#ifdef EGLANTINE_CORE_NX2
 json SpikeJson(const VideoCommon::Nx2Spikes::Spike& s) {
     json gpu = json::array();
     for (const auto& thread : s.gpu) {
@@ -513,6 +527,8 @@ ToolResult FrameSpikes(ToolContext&, const json& args) {
         "invalidations, SVCs by kind with the time inside them, blocked time included).";
     return ToolResult::Structured(std::move(out));
 }
+
+#endif // EGLANTINE_CORE_NX2
 
 /// cold_hints tool: reads or overrides the cold hint mode (HostMemory::HintCold).
 ToolResult ColdHints(ToolContext&, const json& args) {
@@ -633,6 +649,7 @@ void RegisterPerfTools(ToolRegistry& registry) {
                          {"additionalProperties", false}},
         .handler = ColdHints,
     });
+#ifdef EGLANTINE_CORE_NX2
     registry.Add(Tool{
         .name = "frame_spikes",
         .title = "Frame spikes",
@@ -676,6 +693,7 @@ void RegisterPerfTools(ToolRegistry& registry) {
         .annotations = {.read_only = true},
         .handler = GpuProfile,
     });
+#endif // EGLANTINE_CORE_NX2
 }
 
 } // namespace Mcp

@@ -34,16 +34,9 @@ public:
     YUZU_NON_MOVEABLE(PlayTimeManager);
 
     u64 GetPlayTime(u64 program_id) const;
-    void ResetProgramPlayTime(u64 program_id);
-    void SetProgramId(u64 program_id);
     void SetPlayTime(u64 program_id, u64 play_time);
     void Start();
     void Stop();
-
-    static std::string GetReadablePlayTime(u64 time_seconds);
-    static std::string GetPlayTimeHours(u64 time_seconds);
-    static std::string GetPlayTimeMinutes(u64 time_seconds);
-    static std::string GetPlayTimeSeconds(u64 time_seconds);
 
 private:
     void AutoTimestamp(std::stop_token stop_token);

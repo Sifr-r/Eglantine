@@ -74,9 +74,10 @@ struct Switch2Bridge {
 
 impl Switch2Bridge {
     fn start(ble_handoff: Option<&str>) -> Option<Self> {
-        let executable = std::env::current_exe()
-            .ok()?
-            .with_file_name(format!("eden-cli{}", std::env::consts::EXE_SUFFIX));
+        let executable = eglantine_gpui::host_tool::executable_for_core(
+            eglantine_gpui::emulator_config::CoreBackend::Nx1,
+        )
+        .ok()?;
         let mut command = Command::new(executable);
         command
             .arg("--gpui-controller")
@@ -167,7 +168,7 @@ fn read_bridge_event(reader: &mut impl BufRead) -> Result<Option<Option<Switch2E
 }
 
 fn map_switch2_button_edges(prev_buttons: u32, next_buttons: u32, home_button: &str) -> Vec<Input> {
-    let pressed = next_buttons & !prev_buttons;
+    let mut pressed = next_buttons & !prev_buttons;
     if pressed == 0 {
         return Vec::new();
     }
@@ -184,63 +185,24 @@ fn map_switch2_button_edges(prev_buttons: u32, next_buttons: u32, home_button: &
     let mut actions = Vec::new();
     if (pressed & (BTN_HOME | fallback_home_mask)) != 0 {
         actions.push(Input::Home);
-        if (pressed & fallback_home_mask) != 0 && fallback_home_mask == BTN_PLUS {
-            // Avoid double-triggering Options when Plus is explicitly bound as the Home fallback.
-            if (pressed & BTN_UP) != 0 {
-                actions.push(Input::Move(Direction::Up));
-            }
-            if (pressed & BTN_DOWN) != 0 {
-                actions.push(Input::Move(Direction::Down));
-            }
-            if (pressed & BTN_LEFT) != 0 {
-                actions.push(Input::Move(Direction::Left));
-            }
-            if (pressed & BTN_RIGHT) != 0 {
-                actions.push(Input::Move(Direction::Right));
-            }
-            if (pressed & BTN_A) != 0 {
-                actions.push(Input::Accept);
-            }
-            if (pressed & BTN_B) != 0 {
-                actions.push(Input::Back);
-            }
-            if (pressed & BTN_L) != 0 {
-                actions.push(Input::ConsoleStep(-1));
-            }
-            if (pressed & BTN_R) != 0 {
-                actions.push(Input::ConsoleStep(1));
-            }
-            return actions;
-        }
+        pressed &= !fallback_home_mask;
     }
 
-    if (pressed & BTN_UP) != 0 {
-        actions.push(Input::Move(Direction::Up));
-    }
-    if (pressed & BTN_DOWN) != 0 {
-        actions.push(Input::Move(Direction::Down));
-    }
-    if (pressed & BTN_LEFT) != 0 {
-        actions.push(Input::Move(Direction::Left));
-    }
-    if (pressed & BTN_RIGHT) != 0 {
-        actions.push(Input::Move(Direction::Right));
-    }
-    if (pressed & BTN_A) != 0 {
-        actions.push(Input::Accept);
-    }
-    if (pressed & BTN_B) != 0 {
-        actions.push(Input::Back);
-    }
-    if (pressed & BTN_PLUS) != 0 {
-        actions.push(Input::Options);
-    }
-    if (pressed & BTN_L) != 0 {
-        actions.push(Input::ConsoleStep(-1));
-    }
-    if (pressed & BTN_R) != 0 {
-        actions.push(Input::ConsoleStep(1));
-    }
+    actions.extend(
+        [
+            (BTN_UP, Input::Move(Direction::Up)),
+            (BTN_DOWN, Input::Move(Direction::Down)),
+            (BTN_LEFT, Input::Move(Direction::Left)),
+            (BTN_RIGHT, Input::Move(Direction::Right)),
+            (BTN_A, Input::Accept),
+            (BTN_B, Input::Back),
+            (BTN_PLUS, Input::Options),
+            (BTN_L, Input::ConsoleStep(-1)),
+            (BTN_R, Input::ConsoleStep(1)),
+        ]
+        .into_iter()
+        .filter_map(|(mask, action)| (pressed & mask != 0).then_some(action)),
+    );
     actions
 }
 
@@ -436,56 +398,6 @@ impl Controller {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_switch2_bridge_frames_and_ignores_unrelated_events() {
-        let mut ready = &b"{\"version\":1,\"event\":\"ready\"}\n"[..];
-        assert_eq!(read_bridge_event(&mut ready), Ok(Some(None)));
-
-        let mut connected = &b"{\"version\":1,\"event\":\"controller\",\"name\":\"Switch 2 Pro Controller\",\"ble_handoff\":\"0123456789AB:2069\"}\n"[..];
-        assert_eq!(
-            read_bridge_event(&mut connected),
-            Ok(Some(Some(Switch2Event::Controller(
-                Some("Switch 2 Pro Controller".into()),
-                Some("0123456789AB:2069".into()),
-            ))))
-        );
-
-        let mut disconnected = &b"{\"version\":1,\"event\":\"controller\",\"name\":null}\n"[..];
-        assert_eq!(
-            read_bridge_event(&mut disconnected),
-            Ok(Some(Some(Switch2Event::Controller(None, None))))
-        );
-
-        let mut input = &b"{\"version\":1,\"event\":\"controller_input\",\"buttons\":8,\"left_x\":0.75,\"left_y\":-0.25}\n"[..];
-        assert_eq!(
-            read_bridge_event(&mut input),
-            Ok(Some(Some(Switch2Event::Input { buttons: 8, left_x: 0.75, left_y: -0.25 })))
-        );
-
-        let mut bad_ver = &b"{\"version\":2,\"event\":\"ready\"}\n"[..];
-        assert!(read_bridge_event(&mut bad_ver).is_err());
-    }
-
-    #[test]
-    fn maps_switch2_button_edges_and_home_fallbacks() {
-        assert!(
-            map_switch2_button_edges(0, BTN_A | BTN_UP | BTN_L, "guide")
-                == vec![Input::Move(Direction::Up), Input::Accept, Input::ConsoleStep(-1)]
-        );
-        // Holding a button across frames must not re-fire.
-        assert!(map_switch2_button_edges(BTN_A, BTN_A, "guide").is_empty());
-
-        assert!(map_switch2_button_edges(0, BTN_HOME, "guide") == vec![Input::Home]);
-        assert!(map_switch2_button_edges(0, BTN_MINUS, "back") == vec![Input::Home]);
-        assert!(map_switch2_button_edges(0, BTN_PLUS, "start") == vec![Input::Home]);
-        assert!(map_switch2_button_edges(0, BTN_PLUS, "guide") == vec![Input::Options]);
-    }
-}
-
 pub fn reduced_motion() -> bool {
     #[cfg(windows)]
     {
@@ -540,4 +452,54 @@ pub fn os_text_scale() -> f32 {
         }
     }
     1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_switch2_bridge_frames_and_ignores_unrelated_events() {
+        let mut ready = &b"{\"version\":1,\"event\":\"ready\"}\n"[..];
+        assert_eq!(read_bridge_event(&mut ready), Ok(Some(None)));
+
+        let mut connected = &b"{\"version\":1,\"event\":\"controller\",\"name\":\"Switch 2 Pro Controller\",\"ble_handoff\":\"0123456789AB:2069\"}\n"[..];
+        assert_eq!(
+            read_bridge_event(&mut connected),
+            Ok(Some(Some(Switch2Event::Controller(
+                Some("Switch 2 Pro Controller".into()),
+                Some("0123456789AB:2069".into()),
+            ))))
+        );
+
+        let mut disconnected = &b"{\"version\":1,\"event\":\"controller\",\"name\":null}\n"[..];
+        assert_eq!(
+            read_bridge_event(&mut disconnected),
+            Ok(Some(Some(Switch2Event::Controller(None, None))))
+        );
+
+        let mut input = &b"{\"version\":1,\"event\":\"controller_input\",\"buttons\":8,\"left_x\":0.75,\"left_y\":-0.25}\n"[..];
+        assert_eq!(
+            read_bridge_event(&mut input),
+            Ok(Some(Some(Switch2Event::Input { buttons: 8, left_x: 0.75, left_y: -0.25 })))
+        );
+
+        let mut bad_ver = &b"{\"version\":2,\"event\":\"ready\"}\n"[..];
+        assert!(read_bridge_event(&mut bad_ver).is_err());
+    }
+
+    #[test]
+    fn maps_switch2_button_edges_and_home_fallbacks() {
+        assert!(
+            map_switch2_button_edges(0, BTN_A | BTN_UP | BTN_L, "guide")
+                == vec![Input::Move(Direction::Up), Input::Accept, Input::ConsoleStep(-1)]
+        );
+        // Holding a button across frames must not re-fire.
+        assert!(map_switch2_button_edges(BTN_A, BTN_A, "guide").is_empty());
+
+        assert!(map_switch2_button_edges(0, BTN_HOME, "guide") == vec![Input::Home]);
+        assert!(map_switch2_button_edges(0, BTN_MINUS, "back") == vec![Input::Home]);
+        assert!(map_switch2_button_edges(0, BTN_PLUS, "start") == vec![Input::Home]);
+        assert!(map_switch2_button_edges(0, BTN_PLUS, "guide") == vec![Input::Options]);
+    }
 }

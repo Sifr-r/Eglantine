@@ -16,7 +16,9 @@
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
+#ifdef EGLANTINE_CORE_NX2
 #include "core/hle/service/nx2_gsv.h"
+#endif
 #include "core/hle/service/os/process.h"
 #include "core/loader/loader.h"
 #include "core/memory/cheat_engine.h"
@@ -214,6 +216,7 @@ TEST_CASE("Kernel shutdown closes core main, idle, and shutdown threads after Sh
     CHECK_NOTHROW(kernel.Shutdown());
 }
 
+#ifdef EGLANTINE_CORE_NX2
 TEST_CASE("DrainGpuCallbacks wakes early on stop token and bounds wedged GPU waits",
           "[core][shutdown-ordering]") {
     SECTION("Pre-stopped token skips queueing and returns immediately") {
@@ -264,3 +267,4 @@ TEST_CASE("DrainGpuCallbacks wakes early on stop token and bounds wedged GPU wai
         CHECK_FALSE(ok);
     }
 }
+#endif // EGLANTINE_CORE_NX2

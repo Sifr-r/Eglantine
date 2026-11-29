@@ -1,15 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <algorithm>
-#include <array>
-#include <cmath>
 #include <filesystem>
-#include <string_view>
 #include "data_manager.h"
 #include "common/assert.h"
 #include "common/fs/path_util.h"
-#include <fmt/format.h>
 
 namespace FrontendCommon::DataManager {
 
@@ -32,61 +27,12 @@ const fs::path GetDataDir(DataDir dir, const std::string &user_id)
     case DataDir::Mods:
         return Common::FS::GetEdenPathString(Common::FS::EdenPath::LoadDir);
     case DataDir::Shaders:
-        return Common::FS::GetEdenPathString(Common::FS::EdenPath::ShaderDir);
+        return Common::FS::PathToUTF8String(Common::FS::GetActiveCoreShaderDir());
     default:
         UNIMPLEMENTED();
     }
 
     return "";
-}
-
-const std::string GetDataDirString(DataDir dir, const std::string &user_id)
-{
-    auto dirString = GetDataDir(dir, user_id).string();
-    std::filesystem::create_directories(dirString);
-    return dirString;
-}
-
-u64 ClearDir(DataDir dir, const std::string &user_id)
-{
-    fs::path data_dir = GetDataDir(dir, user_id);
-    std::error_code ec;
-    u64 result = fs::remove_all(data_dir, ec);
-    // mkpath at the end just so it actually exists
-    fs::create_directories(data_dir, ec);
-    return result;
-}
-
-std::string ReadableBytesSize(u64 size) noexcept {
-    static constexpr std::array<std::string_view, 7> units{"B", "KB", "MB", "GB", "TB", "PB", "EB"};
-    constexpr u64 base = 1000;
-    if (size == 0)
-        return "0 B";
-    const auto digit_groups = (std::min)(
-        static_cast<u64>(std::log10(static_cast<double>(size)) /
-                         std::log10(static_cast<double>(base))),
-        static_cast<u64>(units.size() - 1));
-    return fmt::format("{:.1f} {}",
-                       static_cast<double>(size) /
-                           std::pow(static_cast<double>(base), static_cast<double>(digit_groups)),
-                       units[digit_groups]);
-}
-
-u64 DataDirSize(DataDir dir)
-{
-    fs::path data_dir = GetDataDir(dir);
-    u64 size = 0;
-
-    if (!fs::exists(data_dir))
-        return 0;
-
-    for (const auto &entry : fs::recursive_directory_iterator(data_dir)) {
-        if (!entry.is_directory()) {
-            size += entry.file_size();
-        }
-    }
-
-    return size;
 }
 
 } // namespace FrontendCommon::DataManager

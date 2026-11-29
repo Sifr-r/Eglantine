@@ -10,6 +10,7 @@
 #pragma once
 
 #include <filesystem>
+#include <string_view>
 #include <vector>
 
 #include "common/fs/fs_util.h"
@@ -276,6 +277,31 @@ void SetAppDirectory(const std::string& app_directory);
  */
 [[nodiscard]] std::filesystem::path GetVulkanPipelineCacheDir(
     const std::filesystem::path& shader_dir, u64 title_id);
+
+/**
+ * Gets the shader cache directory for a specific emulation core (e.g. "nx1" or "nx2").
+ *
+ * @param core_subdir Core subdirectory name under ShaderDir
+ *
+ * @returns The per-core shader cache directory.
+ */
+[[nodiscard]] std::filesystem::path GetCoreShaderDir(std::string_view core_subdir);
+
+/**
+ * Gets the shader cache directory for the currently compiled emulation core.
+ *
+ * @returns shader/nx1 for EGLANTINE_CORE_NX1, shader/nx2 for EGLANTINE_CORE_NX2,
+ *          or ShaderDir otherwise.
+ */
+[[nodiscard]] inline std::filesystem::path GetActiveCoreShaderDir() {
+#if defined(EGLANTINE_CORE_NX2)
+    return GetCoreShaderDir("nx2");
+#elif defined(EGLANTINE_CORE_NX1)
+    return GetCoreShaderDir("nx1");
+#else
+    return GetEdenPath(EdenPath::ShaderDir);
+#endif
+}
 
 /**
  * Sets a new filesystem path associated with the EdenPath enum.

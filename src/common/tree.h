@@ -420,10 +420,6 @@ constexpr T* RB_REMOVE(RBHead<T>& head, T* elm) {
             RB_SET_PARENT(RB_RIGHT(old), elm);
         }
 
-        if (parent) {
-            left = parent;
-        }
-
         if (color == RBColor::RB_BLACK) {
             RB_REMOVE_COLOR(head, parent, child);
         }

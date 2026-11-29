@@ -159,10 +159,10 @@ jobs:
         shell: bash
         run: |
           ccache --zero-stats
-          cmake --build build/release --target eglantine yuzu-cmd --parallel
+          cmake --build build/release --target eglantine yuzu-cmd eden-nx2 --parallel
           ccache --show-stats
 
-      # Self-contained app bundle containing the GPUI shell (`eglantine`) and SDL host (`eden-cli`).
+      # Self-contained app bundle containing the GPUI shell (`eglantine`) and SDL hosts (`eden-cli`, `eden-nx2`).
       # Ad-hoc signed, not notarized.
       - name: Package macOS app
         shell: bash
@@ -172,6 +172,7 @@ jobs:
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
           cp build/release/bin/eglantine "$app/Contents/MacOS/eglantine"
           cp build/release/bin/eden-cli "$app/Contents/MacOS/eden-cli"
+          cp build/release/bin/eden-nx2 "$app/Contents/MacOS/eden-nx2"
           if [ -f dist/eglantine.icns ]; then
             cp dist/eglantine.icns "$app/Contents/Resources/eglantine.icns"
           fi
@@ -181,7 +182,8 @@ jobs:
           fi
           test -x "$app/Contents/MacOS/eglantine"
           test -x "$app/Contents/MacOS/eden-cli"
-          for binary in "$app/Contents/MacOS/eglantine" "$app/Contents/MacOS/eden-cli"; do
+          test -x "$app/Contents/MacOS/eden-nx2"
+          for binary in "$app/Contents/MacOS/eglantine" "$app/Contents/MacOS/eden-cli" "$app/Contents/MacOS/eden-nx2"; do
             test "$(lipo -archs "$binary")" = arm64
           done
           binaries=$(find "$app/Contents" -type f \( -perm -u+x -o -name '*.dylib' \) \
@@ -193,7 +195,7 @@ jobs:
               done
           done
           # Libraries that load their dependencies through @rpath find them in the bundle.
-          for program in eglantine eden-cli; do
+          for program in eglantine eden-cli eden-nx2; do
             install_name_tool -add_rpath @executable_path/../Frameworks \
               "$app/Contents/MacOS/$program" 2> /dev/null
           done
@@ -213,6 +215,8 @@ jobs:
           if [ -f dist/eglantine.entitlements ]; then
             codesign --force --sign - --entitlements dist/eglantine.entitlements \
               "$app/Contents/MacOS/eden-cli"
+            codesign --force --sign - --entitlements dist/eglantine.entitlements \
+              "$app/Contents/MacOS/eden-nx2"
             codesign --force --sign - --entitlements dist/eglantine.entitlements "$app"
           fi
           codesign --verify --deep --strict "$app"

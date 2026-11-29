@@ -34,148 +34,13 @@ impl Shell {
             self.controller_name = name;
             cx.notify();
         }
-        if self.session != Session::Idle {
-            if self.parent_hwnd.is_none() {
-                self.parent_hwnd = crate::embed::current_window_hwnd();
-            }
-            if let Some(hwnd) = self.parent_hwnd
-                && let Some(rect) = crate::embed::viewport_rect(
-                    hwnd,
-                    crate::embed::GAME_TOP_BAR_HEIGHT,
-                    window.scale_factor(),
-                )
-            {
-                self.client.sync_viewport(rect);
-            }
-        }
+        self.sync_embed_viewport(window);
         if self.ble_handoff_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             self.ble_handoff_deadline = None;
             self.controller.suspend_native();
         }
         for event in self.client.poll() {
-            match event {
-                SessionEvent::Running => {
-                    self.session = Session::Running;
-                    self.overlay = Overlay::None;
-                    self.gba_fast_forward = false;
-                    self.pending_gba_action = None;
-                    if self.active_ble_handoff.is_some() && self.controller.is_native_active() {
-                        self.ble_handoff_deadline = Some(Instant::now() + Duration::from_secs(4));
-                    }
-                    let selected = self.library_selection_path();
-                    if let (Some(library), Some(path)) = (&mut self.library, self.session_path.clone()) {
-                        if let Err(error) = library.note_played(&path) {
-                            self.message = Some(error);
-                        } else {
-                            let path_console = self.entries().iter().find(|entry| entry.path == path).map(|entry| entry.console);
-                            let preferred = if self.console.is_none() || path_console == Some(self.console) {
-                                Some(path.as_path())
-                            } else { selected.as_deref() };
-                            self.rebuild_library(preferred);
-                            if self.library_indices.contains(&self.selected) {
-                                self.return_target = Target::Game(self.selected);
-                            }
-                        }
-                    }
-                }
-                SessionEvent::Paused => {
-                    self.session = Session::Paused;
-                    match std::mem::replace(&mut self.pause_destination, PauseDestination::PauseMenu) {
-                        PauseDestination::PauseMenu => {
-                            self.overlay = Overlay::Pause;
-                            self.target = Target::Resume;
-                        }
-                        PauseDestination::EmulationSettings => {
-                            self.open_settings(Category::Emulation);
-                        }
-                        PauseDestination::ConfirmStop => {
-                            self.overlay = Overlay::Confirm(Target::Stop);
-                            self.target = Target::Back;
-                        }
-                    }
-                    window.activate_window();
-                    window.focus(&self.focus);
-                }
-                SessionEvent::HomeRequested => {
-                    self.home_released = false;
-                    self.request_pause();
-                }
-                SessionEvent::HomeReleased => self.home_released = true,
-                SessionEvent::ControllerClaimed => {
-                    self.ble_handoff_deadline = None;
-                    self.controller.suspend_native();
-                }
-                SessionEvent::Stopped => {
-                    self.session = Session::Idle;
-                    self.home_released = true;
-                    self.gba_fast_forward = false;
-                    self.pending_gba_action = None;
-                    self.pause_destination = PauseDestination::PauseMenu;
-                    self.swkbd = None;
-                    self.overlay = Overlay::None;
-                    self.target = self.return_target;
-                    self.session_path = None;
-                    let handoff = self.active_ble_handoff.take();
-                    self.ble_handoff_deadline = None;
-                    self.controller.set_native_muted(false);
-                    self.controller.resume_native_with_handoff(handoff.as_deref());
-                    self.scroll_to_game(self.selected);
-                    window.activate_window();
-                    window.focus(&self.focus);
-                }
-                SessionEvent::SoftwareKeyboardShow(request) => {
-                    self.swkbd = Some(SoftwareKeyboardState::from_request(request));
-                    self.overlay = Overlay::SoftwareKeyboard;
-                    self.target = Target::SwkbdSubmit;
-                    window.activate_window();
-                    window.focus(&self.focus);
-                }
-                SessionEvent::SoftwareKeyboardTextCheck { request_id, result, message } => {
-                    if let Some(swkbd) = &mut self.swkbd
-                        && swkbd.apply_text_check(request_id, result, message)
-                    {
-                        self.target = Target::SwkbdSubmit;
-                        window.activate_window();
-                        window.focus(&self.focus);
-                    }
-                }
-                SessionEvent::SoftwareKeyboardClose { request_id } => {
-                    if self.swkbd.as_ref().is_some_and(|swkbd| swkbd.request_id == request_id) {
-                        self.swkbd = None;
-                        if self.overlay == Overlay::SoftwareKeyboard {
-                            self.overlay = Overlay::None;
-                        }
-                    }
-                }
-                SessionEvent::ActionCompleted => {
-                    if let Some(action) = self.pending_gba_action.take() {
-                        self.commit_gba_action(action);
-                    }
-                }
-                SessionEvent::Error(error) => {
-                    self.pending_gba_action = None;
-                    self.pause_destination = PauseDestination::PauseMenu;
-                    if self.overlay == Overlay::SoftwareKeyboard
-                        && let Some(swkbd) = &mut self.swkbd
-                    {
-                        swkbd.clear_submitting_on_error(error.clone());
-                    }
-                    self.message = Some(error);
-                    if self.session == Session::Starting {
-                        self.session = Session::Idle;
-                        let handoff = self.active_ble_handoff.take();
-                        self.ble_handoff_deadline = None;
-                        self.controller.set_native_muted(false);
-                        self.controller.resume_native_with_handoff(handoff.as_deref());
-                    } else if self.session == Session::Pausing {
-                        self.session = Session::Running;
-                    } else if matches!(self.session, Session::Closing | Session::Resuming) {
-                        self.session = Session::Paused;
-                        self.overlay = Overlay::Pause;
-                        self.target = Target::Resume;
-                    }
-                }
-            }
+            self.handle_session_event(event, window);
             cx.notify();
         }
         let home_button = self.settings.as_ref().map_or("guide", |config| config.home_button());
@@ -183,6 +48,160 @@ impl Shell {
             if window.is_window_active() || matches!(input, Input::Home) {
                 self.handle_input(input, window, cx);
             }
+        }
+    }
+
+    fn sync_embed_viewport(&mut self, window: &Window) {
+        if self.session == Session::Idle {
+            return;
+        }
+        if self.parent_hwnd.is_none() {
+            self.parent_hwnd = crate::embed::current_window_hwnd();
+        }
+        if let Some(hwnd) = self.parent_hwnd
+            && let Some(rect) = crate::embed::viewport_rect(
+                hwnd,
+                crate::embed::GAME_TOP_BAR_HEIGHT,
+                window.scale_factor(),
+            )
+        {
+            self.client.sync_viewport(rect);
+        }
+    }
+
+    fn handle_session_event(&mut self, event: SessionEvent, window: &mut Window) {
+        match event {
+            SessionEvent::Running => self.on_session_running(),
+            SessionEvent::Paused => self.on_session_paused(window),
+            SessionEvent::HomeRequested => {
+                self.home_released = false;
+                self.request_pause();
+            }
+            SessionEvent::HomeReleased => self.home_released = true,
+            SessionEvent::ControllerClaimed => {
+                self.ble_handoff_deadline = None;
+                self.controller.suspend_native();
+            }
+            SessionEvent::Stopped => self.on_session_stopped(window),
+            SessionEvent::SoftwareKeyboardShow(request) => {
+                self.swkbd = Some(SoftwareKeyboardState::from_request(request));
+                self.overlay = Overlay::SoftwareKeyboard;
+                self.target = Target::SwkbdSubmit;
+                window.activate_window();
+                window.focus(&self.focus);
+            }
+            SessionEvent::SoftwareKeyboardTextCheck { request_id, result, message } => {
+                if let Some(swkbd) = &mut self.swkbd
+                    && swkbd.apply_text_check(request_id, result, message)
+                {
+                    self.target = Target::SwkbdSubmit;
+                    window.activate_window();
+                    window.focus(&self.focus);
+                }
+            }
+            SessionEvent::SoftwareKeyboardClose { request_id } => {
+                if self.swkbd.as_ref().is_some_and(|swkbd| swkbd.request_id == request_id) {
+                    self.swkbd = None;
+                    if self.overlay == Overlay::SoftwareKeyboard {
+                        self.overlay = Overlay::None;
+                    }
+                }
+            }
+            SessionEvent::ActionCompleted => {
+                if let Some(action) = self.pending_gba_action.take() {
+                    self.commit_gba_action(action);
+                }
+            }
+            SessionEvent::Error(error) => self.on_session_error(error),
+        }
+    }
+
+    fn on_session_running(&mut self) {
+        self.session = Session::Running;
+        self.overlay = Overlay::None;
+        self.gba_fast_forward = false;
+        self.pending_gba_action = None;
+        if self.active_ble_handoff.is_some() && self.controller.is_native_active() {
+            self.ble_handoff_deadline = Some(Instant::now() + Duration::from_secs(4));
+        }
+        let selected = self.library_selection_path();
+        let Some(path) = self.session_path.clone() else { return };
+        let Some(library) = &mut self.library else { return };
+        if let Err(error) = library.note_played(&path) {
+            self.message = Some(error);
+            return;
+        }
+        let path_console = self.entries().iter().find(|entry| entry.path == path).map(|entry| entry.console);
+        let preferred = if self.console.is_none() || path_console == Some(self.console) {
+            Some(path.as_path())
+        } else {
+            selected.as_deref()
+        };
+        self.rebuild_library(preferred);
+        if self.library_indices.contains(&self.selected) {
+            self.return_target = Target::Game(self.selected);
+        }
+    }
+
+    fn on_session_paused(&mut self, window: &mut Window) {
+        self.session = Session::Paused;
+        match std::mem::replace(&mut self.pause_destination, PauseDestination::PauseMenu) {
+            PauseDestination::PauseMenu => {
+                self.overlay = Overlay::Pause;
+                self.target = Target::Resume;
+            }
+            PauseDestination::EmulationSettings => {
+                self.open_settings(Category::Emulation);
+            }
+            PauseDestination::ConfirmStop => {
+                self.overlay = Overlay::Confirm(Target::Stop);
+                self.target = Target::Back;
+            }
+        }
+        window.activate_window();
+        window.focus(&self.focus);
+    }
+
+    fn on_session_stopped(&mut self, window: &mut Window) {
+        self.session = Session::Idle;
+        self.home_released = true;
+        self.gba_fast_forward = false;
+        self.pending_gba_action = None;
+        self.pause_destination = PauseDestination::PauseMenu;
+        self.swkbd = None;
+        self.overlay = Overlay::None;
+        self.target = self.return_target;
+        self.session_path = None;
+        let handoff = self.active_ble_handoff.take();
+        self.ble_handoff_deadline = None;
+        self.controller.set_native_muted(false);
+        self.controller.resume_native_with_handoff(handoff.as_deref());
+        self.scroll_to_game(self.selected);
+        window.activate_window();
+        window.focus(&self.focus);
+    }
+
+    fn on_session_error(&mut self, error: String) {
+        self.pending_gba_action = None;
+        self.pause_destination = PauseDestination::PauseMenu;
+        if self.overlay == Overlay::SoftwareKeyboard
+            && let Some(swkbd) = &mut self.swkbd
+        {
+            swkbd.clear_submitting_on_error(error.clone());
+        }
+        self.message = Some(error);
+        if self.session == Session::Starting {
+            self.session = Session::Idle;
+            let handoff = self.active_ble_handoff.take();
+            self.ble_handoff_deadline = None;
+            self.controller.set_native_muted(false);
+            self.controller.resume_native_with_handoff(handoff.as_deref());
+        } else if self.session == Session::Pausing {
+            self.session = Session::Running;
+        } else if matches!(self.session, Session::Closing | Session::Resuming) {
+            self.session = Session::Paused;
+            self.overlay = Overlay::Pause;
+            self.target = Target::Resume;
         }
     }
 
@@ -332,9 +351,17 @@ impl Shell {
         if self.parent_hwnd.is_none() {
             self.parent_hwnd = crate::embed::current_window_hwnd();
         }
+        let canonical = path.canonicalize().ok();
+        let entry = self.entries().iter().find(|entry| {
+            entry.path == path || canonical.as_ref().is_some_and(|canon| entry.path == *canon)
+        });
+        let launch_path = entry.map_or(path, |entry| entry.path.clone());
+        let console = entry
+            .map(|entry| entry.console)
+            .unwrap_or_else(|| self.library.as_ref().and_then(|lib| lib.cached_console(&launch_path)));
         let want_fullscreen = self.settings.as_ref().is_some_and(|config| {
             config
-                .game_value(&path, EmulatorSetting::GameDisplay)
+                .game_value(&launch_path, EmulatorSetting::GameDisplay)
                 .ok()
                 .flatten()
                 .map_or_else(|| config.game_fullscreen(), |value| value == "Fullscreen")
@@ -360,19 +387,27 @@ impl Shell {
             self.client.set_next_ble_handoff(None);
         }
         let result = match &self.settings {
-            Some(config) => self.client.launch_game_with_embed(
-                &path,
+            Some(config) => self.client.launch_game_for_console(
+                &launch_path,
                 config,
+                console,
                 self.user_profile_override,
                 gba,
                 embed,
             ),
-            None => self.client.launch_with_embed(&path, false, None, gba, embed),
+            None => self.client.launch_with_embed_for_console(
+                &launch_path,
+                console,
+                false,
+                None,
+                gba,
+                embed,
+            ),
         };
         match result {
             Ok(()) => {
                 self.return_target = self.target;
-                self.session_path = Some(path);
+                self.session_path = Some(launch_path);
                 self.session = Session::Starting;
                 self.pause_destination = PauseDestination::PauseMenu;
                 self.active_ble_handoff = ble_handoff;

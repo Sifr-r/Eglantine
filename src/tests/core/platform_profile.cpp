@@ -37,7 +37,9 @@
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/service/nvdrv/devices/nvhost_ctrl_gpu.h"
+#ifdef EGLANTINE_CORE_NX2
 #include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
+#endif
 #include "core/hle/service/nvdrv/nvdata.h"
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "core/loader/deconstructed_rom_directory.h"
@@ -46,7 +48,9 @@
 #include "core/loader/nso.h"
 #include "core/platform_profile.h"
 #include "video_core/host1x/host1x.h"
+#ifdef EGLANTINE_CORE_NX2
 #include "video_core/nx2.h"
+#endif
 
 namespace {
 
@@ -66,8 +70,10 @@ struct IsolatedProfileTestEnv {
     bool prev_multicore = Settings::values.use_multi_core.GetValue();
     bool prev_renderdoc = Settings::values.enable_renderdoc_hotkey.GetValue();
     s32 prev_user = Settings::values.current_user.GetValue();
+#ifdef EGLANTINE_CORE_NX2
     bool prev_nx2_ampere = Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
     bool prev_nx2_driver = Service::Nvidia::Devices::g_nx2_driver.load(std::memory_order_relaxed);
+#endif
 
     explicit IsolatedProfileTestEnv(std::string_view suffix) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -106,8 +112,10 @@ struct IsolatedProfileTestEnv {
     }
 
     ~IsolatedProfileTestEnv() {
+#ifdef EGLANTINE_CORE_NX2
         Tegra::g_nx2_ampere.store(prev_nx2_ampere, std::memory_order_relaxed);
         Service::Nvidia::Devices::g_nx2_driver.store(prev_nx2_driver, std::memory_order_relaxed);
+#endif
         Common::g_wall_clock.SetGuestCNTFRQ(Common::WallClock::CNTFRQ);
         Settings::SetCurrentProgramIsSwitch2(false);
 
@@ -589,6 +597,7 @@ TEST_CASE("ResolvePlatformProfile distinguishes Switch 1, Switch 2, missing meta
     }
 }
 
+#ifdef EGLANTINE_CORE_NX2
 TEST_CASE("nvhost_ctrl_gpu GetCharacteristics3 enforces PlatformProfile on 0xD0 queries",
           "[core][platform-profile]") {
     IsolatedProfileTestEnv env{"nvhost"};
@@ -673,3 +682,4 @@ TEST_CASE("nvhost_ctrl_gpu GetCharacteristics3 enforces PlatformProfile on 0xD0 
         CHECK(ReadLe<u32>(inline_output, 0x04) == 0xB);
     }
 }
+#endif // EGLANTINE_CORE_NX2

@@ -1,33 +1,34 @@
 # `frontends` — GPUI Shell, SDL Host, `frontend_common`, and Sentry
 
-Entry points: `rust/apps/eglantine_gpui/src/main.rs`, `src/yuzu_cmd/yuzu.cpp`, `src/frontend_common/config.cpp`.
+Entry points: `rust/apps/eglantine_gpui/src/main.rs`, `src/yuzu_cmd/yuzu.cpp`, `src/yuzu_cmd/core_dispatch.h`, `src/frontend_common/config.cpp`.
 
 ## Targets & Responsibilities
 
 | CMake Target | Output (`build/bin/`) | Role |
 |---|---|---|
 | `eglantine` (`eglantine-gpui` alias) | `eglantine` | Default GPUI desktop shell (`ENABLE_GPUI=ON`) |
-| `yuzu-cmd` | `eden-cli` | SDL gameplay host for Switch and Game Boy, GPUI metadata/content backend, NX2 lab runner |
+| `yuzu-cmd` | `eden-cli` | Switch 1 / classic SDL host (`EGLANTINE_CORE_NX1`, `nx1_*`), GPUI metadata/content/controller backend, CLI Switch 2 auto-dispatcher |
+| `eden-nx2` | `eden-nx2` | Switch 2 SDL host (`EGLANTINE_CORE_NX2`, `nx2_*`, omits classic runtime), NX2 lab runner |
 
 ## GPUI Desktop Frontend (`rust/apps/eglantine_gpui/`)
 
-GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`, `-u`/`--user`) in an isolated Cargo workspace (`rust/apps/eglantine_gpui/Cargo.toml`) and launches `eden-cli` for gameplay, input, and emulation.
+GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`, `-u`/`--user`) in an isolated Cargo workspace (`rust/apps/eglantine_gpui/Cargo.toml`) and launches `eden-cli` (Switch 1 / classic) or `eden-nx2` (Switch 2) for gameplay.
 
 | Module(s) | Responsibility |
 |---|---|
-| `main.rs`, `shell.rs`, `views.rs`, `navigation.rs` | Startup/CLI, shell state/actions/async tasks, views/overlays, spatial focus navigation |
+| `main.rs`, `shell.rs`, `views.rs`, `navigation.rs` | Startup/CLI, shell state/actions/async tasks, views/overlays, spatial focus navigation, per-game `CoreBackend` settings |
 | `console_navigation.rs`, `console_views.rs` | Catalog and per-console selection, filter and scroll state, console rail and family library layouts |
 | `controller.rs` | Controller shell navigation (`gilrs` + `eden-cli --gpui-controller` Switch 2 BLE/USB bridge) + remappable Home fallback + Windows `os_text_scale()` |
 | `appearance.rs`, `theme.rs` | GPUI theme editor and the shared theme API re-export ([theme guide](../content/user/GpuiThemes.md)) |
 | `rust/crates/eglantine_library/src/lib.rs` | Stable console IDs, catalog order, and default layout families |
 | `rust/crates/eglantine_theme/src/lib.rs`, `components.rs` | Theme manifest validation, component style resolution, and console palettes |
 | `rust/crates/eglantine_theme/src/theme_package.rs`, `theme_tests.rs` | Atomic theme archive I/O and package compatibility tests |
-| `library.rs`, `metadata.rs`, `emulator_config.rs` | Library roots/recency, offline metadata cache (`metadata-cache.json`) and local cover art matching, settings (`HomeKey`/`HomeButton`/`UserProfile`), one-time `qt-config.ini` import, launch overrides |
-| `session.rs`, `host_tool.rs`, `content.rs` | Supervises `eden-cli` pipes (`gpui_session.{h,cpp}`, `gpui_controller.{h,cpp}`) and one-shot metadata/content ops (`gpui_library.{h,cpp}`, `gpui_content.{h,cpp}`) |
+| `library.rs`, `metadata.rs`, `emulator_config.rs` | Library roots/recency, offline metadata cache (`metadata-cache.json`) and local cover art matching, settings (`HomeKey`/`HomeButton`/`UserProfile`/`CoreBackend`), one-time `qt-config.ini` import, launch overrides |
+| `session.rs`, `host_tool.rs`, `content.rs` | Resolves `eden-cli` vs `eden-nx2` (`executable_for_core`, `resolve_core`), supervises pipes (`gpui_session.{h,cpp}`, `gpui_controller.{h,cpp}`), and runs one-shot metadata/content ops (`gpui_library.{h,cpp}`, `gpui_content.{h,cpp}`) on `eden-cli` |
 
-- **Library discovery:** The shell requests asynchronous `eden-cli --gpui-library` scans. C++ owns traversal, file validation, and metadata discovery. The bounded `emulation/classic/cartridge` probe identifies GB, GBC, and GBA library entries and extracts ROM header metadata (internal title, game code, publisher, region, version, MBC hardware, file size). The native loader extracts Switch/Switch 2 NACP metadata (title, publisher, version, languages) and tags Switch generations when program metadata confirms them, with unclassified Switch entries reachable from the combined library. GPUI updates each folder from a completed scan, retains entries for folders whose scans fail, resolves local covers (sidecars, `covers`/`boxart`/`art`/`images` subfolders, cover cache by program ID or game code, and embedded icons), caches extracted info in `metadata-cache.json` (configurable via **Auto-extract game metadata** and **Refresh metadata**), and applies played order and the saved selection.
-- **In-window gameplay (Windows):** When `EGLANTINE_GPUI_PARENT_HWND` and `EGLANTINE_GPUI_VIEWPORT` are set, `eden-cli` attaches its Switch or classic SDL3 window as a `WS_CHILD` viewport inside the Eglantine GPUI window (`src/yuzu_cmd/emu_window/embedded_window.{h,cpp}`) and resizes via the `set_viewport` session command, keeping an in-window top bar with Emulation settings, Pause/Resume, Fullscreen, and Close Game. Desktop startup disables GPUI's DirectComposition path because its topmost surface covers the SDL child window.
-- **Tests:** `cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml` (add `--no-default-features --lib` for GPUI-free unit tests); `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eden-cli.exe`.
+- **Library discovery & core routing:** The shell requests asynchronous `eden-cli --gpui-library` scans (`--gpui-content` and `--gpui-controller` also stay on `eden-cli`). C++ owns traversal, file validation, and metadata discovery (`nx1`'s preserved loader/NUP/metadata layer). The bounded `emulation/classic/cartridge` probe identifies GB, GBC, and GBA library entries and extracts ROM header metadata. The native loader extracts Switch/Switch 2 NACP metadata and tags Switch generations when program metadata confirms them. `parse_system_console()` + `resolve_core()` route confirmed Switch 2 titles to `eden-nx2` and Switch 1 / unclassified / classic entries to `eden-cli`, honoring per-game `CoreBackend` (`Auto`, `Nx1`, `Nx2`) overrides.
+- **In-window gameplay (Windows):** When `EGLANTINE_GPUI_PARENT_HWND` and `EGLANTINE_GPUI_VIEWPORT` are set, `eden-cli` / `eden-nx2` attaches its Switch or classic SDL3 window as a `WS_CHILD` viewport inside the Eglantine GPUI window (`src/yuzu_cmd/emu_window/embedded_window.{h,cpp}`) and resizes via the `set_viewport` session command, keeping an in-window top bar with Emulation settings, Pause/Resume, Fullscreen, and Close Game. Desktop startup disables GPUI's DirectComposition path because its topmost surface covers the SDL child window.
+- **Tests:** `cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml` (add `--no-default-features --lib` for GPUI-free unit tests); `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eden-cli.exe` and `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eden-nx2.exe`.
 
 ## Android Frontend (SDL + Rust)
 
@@ -55,17 +56,18 @@ GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`,
 | `rust/apps/eglantine_android/src/state.rs` | Own document/folder/keys/driver selection, view switching, launch transitions, key readiness, overlay state, and frontend status messages. |
 | `rust/apps/eglantine_android/src/ui.rs` | Own logical viewport layout, library/settings views, pointer/key hit-testing, text wrapping, and draw-list generation. |
 
-- **Build:** From `src/android/`, run `./gradlew :app:assembleMainlineRelWithDebInfo` (`gradlew.bat` on Windows).
+- **Build:** From `src/android/`, run `./gradlew :app:assembleMainlineRelWithDebInfo` (`gradlew.bat` on Windows). `src/android/app/native/CMakeLists.txt` stays untouched and links `nx1` (`src/emulation/nx1/`) via the `core`, `video_core`, and `shader_recompiler` CMake aliases.
 - **Tests:** `cargo test --manifest-path rust/apps/eglantine_android/Cargo.toml --locked --offline`.
 - Pick a single game file or add a game folder (and optionally install `prod.keys` or a custom Turnip `.so` driver under **Settings**) and choose **Start**. Physical gamepads and sensors route via SDL3 (`VirtualGamepad`), touch controls auto-hide when a controller is active, and backgrounding recreates the Vulkan surface in-place on resume. Tap the top-center pause zone, tap with three fingers, or press Escape/Back to stop.
 - Uses Dynarmic with fastmem disabled when Android runs the ARM64 app through x86 translation. ARM64 devices use the normal core backend defaults.
 - Shares the app-external storage layout (`keys/`, `nand/`, `sdmc/`, `config/`); Android uses `Core::System`'s built-in default C++ applets (`SetDefaultAppletsIfMissing()`, with controller configuration handled in-app and no custom software keyboard, web browser, or NFC/amiibo cabinet applets).
 
-## `frontend_common` & SDL Host (`yuzu-cmd`)
+## `frontend_common` & SDL Hosts (`yuzu-cmd`, `eden-nx2`)
 
-- **Discovery & formats:** `src/core/loader/loader.cpp` owns extension recognition + separate desktop/Android game/external-content lists (`document_vfs.cpp` filters SAF scans with `Loader::GetFileExtensions(AndroidGame)`; `[loader-formats]`). Native NUP publishes a program ID once ExeFS has both `main` and `main.npdm`. `src/frontend_common/game_list_{discovery.h,metadata.{h,cpp}}` provide shared metadata.
+- **Discovery & formats:** `src/emulation/nx1/core/loader/loader.cpp` (preserved alongside `AppLoader_NUP` and `PlatformProfile`) owns extension recognition + separate desktop/Android game/external-content lists (`document_vfs.cpp` filters SAF scans with `Loader::GetFileExtensions(AndroidGame)`; `[loader-formats]`). Native NUP publishes a program ID once ExeFS has both `main` and `main.npdm`. `src/frontend_common/game_list_{discovery.h,metadata.{h,cpp}}` provide shared metadata (`frontend_common` splits into `nx1_frontend_common` with `ALIAS frontend_common` and `nx2_frontend_common`).
+- **CLI auto-dispatch (`src/yuzu_cmd/core_dispatch.{h,cpp}`, `launch_params.{h,cpp}`):** `eden-cli` supports `--core <nx1|nx2|auto>` and `EDEN_NX2_PLATFORM=switch1|switch2|1|2`. The last `--core` option controls selection. An invalid value or missing operand on that option fails before dispatch. Direct game launches on `eden-cli` probe title/update metadata via `YuzuCmd::ProbeSwitch2Platform()` and forward to sibling `eden-nx2` via `SpawnSiblingNx2()` when Switch 2 is confirmed (or `--core nx2`); `eden-nx2` rejects `--core nx1` and guards against re-exec loops.
 - **INI & play time:** `Config::WriteToIni()` (`config.cpp`) writes via unique temp file + flush/sync (`_commit`/`fsync`) + atomic rename (`[config_persistence]`). `PlayTimeManager` (`play_time_manager.{h,cpp}`) joins its worker before checking `modified` on destruction (`src/tests/frontend_common/play_time.cpp`).
-- **Auto-pair:** `eden-cli` polls a single `Switch2AutoPair` instance ~1/s (`switch2_auto_pair=false` disables).
+- **Auto-pair:** `eden-cli` / `eden-nx2` poll a single `Switch2AutoPair` instance ~1/s (`switch2_auto_pair=false` disables).
 
 ## Game Boy runtime
 
@@ -80,7 +82,7 @@ GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`,
 | `externals/mgba/CMakeLists.txt`, `cpmfile.json` | Pinned mGBA build configuration, archive digest, and notice staging |
 | `dist/classic_runtime_sources.txt` | Sources and rebuild instructions shipped beside the upstream license notices |
 
-- Desktop builds enable `ENABLE_CLASSIC_RUNTIME`. Use `-DENABLE_CLASSIC_RUNTIME=OFF` for a desktop build without embedded Game Boy gameplay. `eden-cli` sends raw GB, GBC, and GBA files to the classic session before Switch initialization.
+- Desktop builds enable `ENABLE_CLASSIC_RUNTIME` on `eden-cli` (`eden-nx2` omits `classic_session`/`classic_runtime`). Use `-DENABLE_CLASSIC_RUNTIME=OFF` for a desktop build without embedded Game Boy gameplay. `eden-cli` sends raw GB, GBC, and GBA files to the classic session before Switch initialization.
 - Saves use `<EdenDir>/classic/saves/<profile>/<system>/<rom-sha256>.sav`. The host snapshots battery state during play and on pause, then flushes final battery state after stopping. ROM files are opened read-only.
 - Windows archives include `licenses/classic` from the staged binary folder. Linux tarballs include the same directory, and AppImages and installs use `share/licenses/eglantine/classic`. The sources file records how to rebuild with a replacement mGBA checkout.
 - Tests use generated cartridge fixtures in `src/tests/emulation` and the GPUI host protocol harness. Android remains on its native Switch session path.

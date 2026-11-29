@@ -184,8 +184,13 @@ void EmuWindow_SDL3::OnKeyEvent(int key, u8 state) {
     static std::array<bool, 512> held{};
     if (record && key >= 0 && key < static_cast<int>(held.size()) && held[key] != (state != 0)) {
         held[key] = state != 0;
+#ifdef EGLANTINE_CORE_NX2
+        const u64 present_count = Core::g_nx2_present_count.load();
+#else
+        const u64 present_count = 0;
+#endif
         std::fprintf(record, "f%llu:%s%d,",
-                     static_cast<unsigned long long>(Core::g_nx2_present_count.load()),
+                     static_cast<unsigned long long>(present_count),
                      state != 0 ? "" : "-", key);
         std::fflush(record);
     }

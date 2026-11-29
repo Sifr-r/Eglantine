@@ -287,7 +287,7 @@ class RegisterAllocator:
 
     # Calculate the next available location for a register;
     # the NGRN has exceeded the ABI parameter count.
-    def allocate_first_free(self):
+    def allocate_first_free(self) -> int:
         for i in range(0, self.num_regs):
             if i in self.registers:
                 continue
@@ -295,7 +295,7 @@ class RegisterAllocator:
             self.allocate(i)
             return i
 
-        assert False, "No registers available"
+        raise AssertionError("No registers available")
 
     # Add a single register at the given NGRN.
     # If the index exceeds the ABI parameter count, try to find a
@@ -789,7 +789,7 @@ def main():
     call_64 = emit_call(BIT_64, names, SUFFIX_NAMES[BIT_64])
     enum_decls = build_enum_declarations()
 
-    with open("src/core/hle/kernel/svc.h", "w") as f:
+    with open("src/emulation/nx1/core/hle/kernel/svc.h", "w") as f:
         f.write(COPYRIGHT)
         f.write(PROLOGUE_H)
         f.write("\n".join(svc_fw_declarations))
@@ -801,7 +801,7 @@ def main():
         f.write(enum_decls)
         f.write(EPILOGUE_H)
 
-    with open("src/core/hle/kernel/svc.cpp", "w") as f:
+    with open("src/emulation/nx1/core/hle/kernel/svc.cpp", "w") as f:
         f.write(COPYRIGHT)
         f.write(PROLOGUE_CPP)
         f.write(emit_size_check())

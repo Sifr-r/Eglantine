@@ -146,8 +146,12 @@ ToolResult Screenshot(ToolContext& ctx, const json& args) {
     }
     ToolResult result;
     result.AddImage(*png, "image/png");
-    result.AddText(fmt::format("guest frame {}",
-                               Core::g_nx2_present_count.load(std::memory_order_relaxed)));
+#ifdef EGLANTINE_CORE_NX2
+    const u64 present_count = Core::g_nx2_present_count.load(std::memory_order_relaxed);
+#else
+    const u64 present_count = 0ULL;
+#endif
+    result.AddText(fmt::format("guest frame {}", present_count));
     return result;
 }
 

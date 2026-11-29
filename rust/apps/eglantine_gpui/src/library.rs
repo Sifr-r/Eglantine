@@ -144,6 +144,17 @@ impl Library {
 
     pub fn entries(&self) -> &[LibraryEntry] { &self.entries }
 
+    pub fn cached_console(&self, path: &Path) -> Option<ConsoleId> {
+        self.cache
+            .lookup_fresh(path)
+            .or_else(|| {
+                path.canonicalize()
+                    .ok()
+                    .and_then(|canon| self.cache.lookup_fresh(&canon))
+            })
+            .and_then(|cached| parse_system_console(cached.console.as_deref()))
+    }
+
     pub fn add_folder(&mut self, folder: PathBuf) -> Result<(), String> {
         let directory = folder.canonicalize().map_err(|error| format!("Could not open {}: {error}", folder.display()))?;
         if !directory.is_dir() {
@@ -237,24 +248,25 @@ impl LibraryScan {
                         done = true;
                         scan_errors = errors;
                     }
-                    Event::Game {
-                        path,
-                        title,
-                        format,
-                        program_id,
-                        icon_hex,
-                        system,
-                        publisher,
-                        version,
-                        region,
-                        product_code,
-                        internal_title,
-                        hardware,
-                        file_size,
-                        languages,
-                    } => {
+                    Event::Game(game) => {
+                        let host_tool::GameEvent {
+                            path,
+                            title,
+                            format,
+                            program_id,
+                            icon_hex,
+                            system,
+                            publisher,
+                            version,
+                            region,
+                            product_code,
+                            internal_title,
+                            hardware,
+                            file_size,
+                            languages,
+                        } = *game;
                         let path = path.canonicalize().unwrap_or(path);
-                        let console = system.as_deref().and_then(ConsoleId::parse);
+                        let console = parse_system_console(system.as_deref());
                         let (cover, info) = if !self.extract_metadata && !self.force_refresh {
                             if let Some(cached) = self.cached_metadata.lookup_fresh(&path) {
                                 (cached.cover, cached.info)
@@ -315,6 +327,23 @@ impl LibraryScan {
             warning: discovery_warning.or(cover_warning),
         }
     }
+}
+
+pub fn parse_system_console(system: Option<&str>) -> Option<ConsoleId> {
+    let system = system?.trim();
+    if let Some(console) = ConsoleId::parse(system) {
+        return Some(console);
+    }
+    if system.eq_ignore_ascii_case("Switch 2")
+        || system.eq_ignore_ascii_case("Nintendo Switch 2")
+        || system.eq_ignore_ascii_case("switch2")
+    {
+        return Some(ConsoleId::Switch2);
+    }
+    if system.eq_ignore_ascii_case("Switch") || system.eq_ignore_ascii_case("Nintendo Switch") {
+        return Some(ConsoleId::Switch);
+    }
+    None
 }
 
 fn find_cover(
@@ -604,5 +633,17 @@ mod tests {
         let sample = tempfile::tempdir().unwrap();
         let value = format!("[Paths]\ngamedirs\\1\\path={}\ngamedirs\\1\\deep_scan=true\ngamedirs\\2\\path=UserNAND\n", sample.path().display());
         assert_eq!(qt_folders(&value), BTreeMap::from([(sample.path().into(), true)]));
+    }
+
+    #[test]
+    fn parses_switch2_and_classic_system_identifiers() {
+        assert_eq!(parse_system_console(Some("switch-2")), Some(ConsoleId::Switch2));
+        assert_eq!(parse_system_console(Some("Switch 2")), Some(ConsoleId::Switch2));
+        assert_eq!(parse_system_console(Some("Nintendo Switch 2")), Some(ConsoleId::Switch2));
+        assert_eq!(parse_system_console(Some("switch")), Some(ConsoleId::Switch));
+        assert_eq!(parse_system_console(Some("Switch")), Some(ConsoleId::Switch));
+        assert_eq!(parse_system_console(Some("game-boy-advance")), Some(ConsoleId::GameBoyAdvance));
+        assert_eq!(parse_system_console(Some("unknown")), None);
+        assert_eq!(parse_system_console(None), None);
     }
 }

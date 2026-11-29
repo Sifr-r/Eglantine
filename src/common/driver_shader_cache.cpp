@@ -35,7 +35,8 @@ bool IsFalse(const char* value) {
 } // Anonymous namespace
 
 void ConfigureDriverShaderCache([[maybe_unused]] bool enabled,
-                                [[maybe_unused]] unsigned size_gib) {
+                                [[maybe_unused]] unsigned size_gib,
+                                [[maybe_unused]] const std::filesystem::path& shader_dir) {
 #if defined(__linux__) && !defined(__ANDROID__)
     if (!enabled) {
         description = "NVIDIA driver shader cache left shared (turned off in the settings)";
@@ -56,7 +57,9 @@ void ConfigureDriverShaderCache([[maybe_unused]] bool enabled,
     }
     // The folder is created later (CreateDriverShaderCacheFolder): creating it now would make
     // the user data migration find a cache folder in the way.
-    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir) / "nvidia";
+    const auto base_shader_dir =
+        shader_dir.empty() ? Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir) : shader_dir;
+    const auto path = base_shader_dir / "nvidia";
     setenv("__GL_SHADER_DISK_CACHE_PATH", path.c_str(), 1);
     pending_folder = path;
     // A size in the environment is the user's limit for the shared cache, not for this folder.

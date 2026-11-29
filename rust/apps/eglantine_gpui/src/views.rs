@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use eglantine_gpui::{
+    emulator_config::{EmulatorConfig, EmulatorSetting},
     software_keyboard::TextCheckFeedback,
     theme::{ComponentId, HomeMode, LibraryMode, PanelSide, Placement, ThemeComponent, ThemeStyle},
 };
@@ -19,6 +20,8 @@ use crate::{
 
 #[path = "console_views.rs"]
 mod console_views;
+#[path = "switch_home.rs"]
+mod switch_home;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -175,18 +178,23 @@ impl Shell {
     fn home(&self, window: &Window, cx: &Context<Self>, tile: f32) -> impl IntoElement {
         let theme = &self.appearance.package().theme;
         let gap = px(theme.style.spacing.into());
+        let switch_hw = self.switch_hardware();
         let game = self.library_indices.contains(&self.selected).then(|| &self.entries()[self.selected]);
-        let header = row().w_full().justify_between().items_center().gap_4()
-            .child(div().text_color(rgb(theme.style.muted.0)).child("Eglantine"))
-            .child(row().items_center().gap_3()
-                .child(div().text_color(rgb(theme.style.muted.0)).child(
-                    self.controller_name.as_ref().map_or_else(|| "Keyboard and mouse".to_owned(), |_| "Controller connected".to_owned())
-                ))
-                .child(self.button(
-                    Target::Fullscreen,
-                    if window.is_fullscreen() { "Exit fullscreen" } else { "Fullscreen" },
-                    cx,
-                )));
+        let header = if let Some(hw) = switch_hw {
+            self.switch_header(hw, window, cx)
+        } else {
+            row().w_full().justify_between().items_center().gap_4()
+                .child(div().text_color(rgb(theme.style.muted.0)).child("Eglantine"))
+                .child(row().items_center().gap_3()
+                    .child(div().text_color(rgb(theme.style.muted.0)).child(
+                        self.controller_name.as_ref().map_or_else(|| "Keyboard and mouse".to_owned(), |_| "Controller connected".to_owned())
+                    ))
+                    .child(self.button(
+                        Target::Fullscreen,
+                        if window.is_fullscreen() { "Exit fullscreen" } else { "Fullscreen" },
+                        cx,
+                    )))
+        };
         let title = game.map_or("", |entry| entry.title.as_str()).to_owned();
         let subtitle = game.and_then(|entry| entry.info.summary_line(entry.console));
         let game_shelf = if self.library_indices.is_empty() {
@@ -197,49 +205,61 @@ impl Shell {
                 .into_any_element()
         } else if theme.layout.home_mode == HomeMode::Grid {
             let entries = self.visible_entries();
-            column().id("home-grid").max_h(px(tile * 1.55)).overflow_y_scroll()
+            column().id("home-grid").max_h(px(tile * 1.55)).py(px(6.0)).overflow_y_scroll()
                 .track_scroll(&self.shelf_scroll).gap(gap)
                 .children(entries.chunks(self.grid_columns).map(|indices| {
                     row().gap(gap).children(indices.iter().map(|index| self.cover(*index, tile, cx)))
                 })).into_any_element()
         } else {
-            row().id("home-shelf").gap(gap).w_full().min_w_0().overflow_x_scroll().track_scroll(&self.shelf_scroll)
+            row().id("home-shelf").gap(gap).w_full().min_w_0().py(px(6.0)).overflow_x_scroll().track_scroll(&self.shelf_scroll)
                 .children(self.library_indices.iter().map(|&index| self.cover(index, tile, cx)))
                 .into_any_element()
         };
-        let shortcuts = theme.layout.home_shortcuts.iter().copied().map(|component| {
-            let icon = theme.style.icons.get(&component).and_then(|id| self.appearance.image(id));
-            let target = Target::Shortcut(component);
-            let title = shortcut_label(component);
-            let mut button = self.button_background(target, ("home-shortcut", component as usize));
-            if let Some(icon) = icon {
-                button = button.child(img(icon).size(px(20.0)).object_fit(ObjectFit::Contain));
-            } else {
-                #[cfg(windows)]
-                {
-                    button = button.child(div().font_family("Segoe MDL2 Assets")
-                        .text_size(px(18.0)).child(shortcut_glyph(component)));
-                }
-            }
-            button.child(title).on_click(cx.listener(move |this, _, window, cx| this.activate(target, window, cx)))
-        }).chain(self.hidden_shortcuts().next().map(|_| self.button(Target::More, "More", cx)));
+        let title_strip = if let Some(hw) = switch_hw {
+            let display_game = self
+                .hovered_game
+                .filter(|idx| self.library_indices.contains(idx))
+                .and_then(|idx| self.entries().get(idx))
+                .or(game);
+            self.switch_title_strip(hw, display_game)
+        } else {
+            column().gap_1().min_w_0()
+                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).min_h(px(36.0)).truncate().child(title))
+                .child(
+                    div().text_sm().text_color(rgb(theme.style.muted.0)).min_h(px(20.0)).truncate()
+                        .child(subtitle.unwrap_or_default()),
+                )
+        };
         let games = column().flex_1().min_w_0().gap_3()
-            .child(
-                column().gap_1().min_w_0()
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).min_h(px(36.0)).truncate().child(title))
-                    .child(
-                        div().text_sm().text_color(rgb(theme.style.muted.0)).min_h(px(20.0)).truncate()
-                            .child(subtitle.unwrap_or_default()),
-                    ),
-            )
+            .child(title_strip)
             .child(game_shelf);
-        let games_and_shortcuts = match theme.layout.home_navigation {
-            Placement::Below => column().gap(px(32.0)).child(games)
-                .child(row().items_center().flex_wrap().gap(gap).children(shortcuts)),
-            Placement::Left => row().w_full().gap_4()
-                .child(column().w(px(160.0)).gap(gap).children(shortcuts)).child(games),
-            Placement::Right => row().w_full().gap_4()
-                .child(games).child(column().w(px(160.0)).gap(gap).children(shortcuts)),
+        let games_and_shortcuts = if let (Some(hw), Placement::Below) = (switch_hw, theme.layout.home_navigation) {
+            column().gap(px(24.0)).child(games).child(self.switch_applet_dock(hw, cx))
+        } else {
+            let shortcuts = theme.layout.home_shortcuts.iter().copied().map(|component| {
+                let icon = theme.style.icons.get(&component).and_then(|id| self.appearance.image(id));
+                let target = Target::Shortcut(component);
+                let title = shortcut_label(component);
+                let mut button = self.button_background(target, ("home-shortcut", component as usize));
+                if let Some(icon) = icon {
+                    button = button.child(img(icon).size(px(20.0)).object_fit(ObjectFit::Contain));
+                } else {
+                    #[cfg(windows)]
+                    {
+                        button = button.child(div().font_family("Segoe MDL2 Assets")
+                            .text_size(px(18.0)).child(shortcut_glyph(component)));
+                    }
+                }
+                button.child(title).on_click(cx.listener(move |this, _, window, cx| this.activate(target, window, cx)))
+            }).chain(self.hidden_shortcuts().next().map(|_| self.button(Target::More, "More", cx)));
+            match theme.layout.home_navigation {
+                Placement::Below => column().gap(px(32.0)).child(games)
+                    .child(row().items_center().flex_wrap().gap(gap).children(shortcuts)),
+                Placement::Left => row().w_full().gap_4()
+                    .child(column().w(px(160.0)).gap(gap).children(shortcuts)).child(games),
+                Placement::Right => row().w_full().gap_4()
+                    .child(games).child(column().w(px(160.0)).gap(gap).children(shortcuts)),
+            }
         };
         column().flex_1().min_h_0().px(px(32.0)).pt_4().justify_between()
             .child(column().gap_3().child(header).child(self.console_rail(cx)))
@@ -247,6 +267,9 @@ impl Shell {
     }
 
     fn cover(&self, index: usize, tile: f32, cx: &Context<Self>) -> impl IntoElement {
+        if let Some(hw) = self.switch_hardware() {
+            return self.switch_cover(hw, index, tile, cx).into_any_element();
+        }
         let entry = &self.entries()[index];
         let style = &self.appearance.package().theme.style;
         let component = self.console_component(ThemeComponent::LibraryTile);
@@ -285,7 +308,7 @@ impl Shell {
                 .text_color(rgb(foreground.0))
                 .child(entry.title.clone()));
         }
-        cover
+        cover.into_any_element()
     }
 
     fn library(&self, cx: &Context<Self>, tile: f32) -> impl IntoElement {
@@ -390,6 +413,11 @@ impl Shell {
     }
 
     fn footer(&self) -> impl IntoElement {
+        if let Some(hw) = self.switch_hardware()
+            && self.session == Session::Idle
+        {
+            return self.switch_footer(hw).into_any_element();
+        }
         let style = &self.appearance.package().theme.style;
         let foreground = self.console_component(ThemeComponent::Shell).foreground;
         let home_key = self.settings.as_ref().map_or("F10", |config| config.home_key());
@@ -411,6 +439,7 @@ impl Shell {
                 footer.child(div().text_color(rgb(foreground.unwrap_or(style.foreground).0)).child(message))
             })
             .child(div().text_sm().text_color(rgb(foreground.unwrap_or(style.muted).0)).child(status))
+            .into_any_element()
     }
 
     fn overlay(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -601,18 +630,11 @@ impl Shell {
         let mut settings = column().id("settings-options").flex_1().min_w_0().gap_2()
             .overflow_y_scroll().track_scroll(&self.view_scroll);
         if let Some(config) = &self.settings {
+            if self.category == Category::Emulation && self.game_options.is_some() {
+                settings = settings.child(self.setting_row(config, EmulatorSetting::CoreBackend, cx));
+            }
             settings = settings.children(self.category.values().iter().map(|setting| {
-                let global = config.value(*setting);
-                let value = match &self.game_options {
-                    Some(path) => match config.game_value(path, *setting) {
-                        Ok(Some(value)) => value.to_owned(),
-                        Ok(None) => format!("{global} · Global"),
-                        Err(_) => "Unavailable".into(),
-                    },
-                    None => global.to_owned(),
-                };
-                self.overlay_button(Target::Setting(*setting), setting.label(), cx).w_full()
-                    .child(div().ml_auto().child(value))
+                self.setting_row(config, *setting, cx)
             }));
         }
         settings = match self.category {
@@ -668,6 +690,20 @@ impl Shell {
             _ => settings,
         };
         row().w_full().flex_1().min_h_0().gap_4().child(categories).child(settings)
+    }
+
+    fn setting_row(&self, config: &EmulatorConfig, setting: EmulatorSetting, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let global = config.value(setting);
+        let value = match &self.game_options {
+            Some(path) => match config.game_value(path, setting) {
+                Ok(Some(value)) => value.to_owned(),
+                Ok(None) => format!("{global} · Global"),
+                Err(_) => "Unavailable".into(),
+            },
+            None => global.to_owned(),
+        };
+        self.overlay_button(Target::Setting(setting), setting.label(), cx).w_full()
+            .child(div().ml_auto().child(value))
     }
 
     fn theme_preview(&self) -> Div {

@@ -44,7 +44,13 @@ std::atomic<Timeline*> g_active_timeline{nullptr};
 // before a server stopped, and must still be able to push into it.
 Timeline& ProcessTimeline() {
     static Timeline* const instance = new Timeline{
-        65536, [] { return Core::g_nx2_present_count.load(std::memory_order_relaxed); }};
+        65536, [] {
+#ifdef EGLANTINE_CORE_NX2
+            return Core::g_nx2_present_count.load(std::memory_order_relaxed);
+#else
+            return u64{0};
+#endif
+        }};
     return *instance;
 }
 

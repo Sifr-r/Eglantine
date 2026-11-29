@@ -49,20 +49,40 @@ SECTION_PREFIXES = (
 FIRST_PARTY_LIBS = (
     "common",
     "core",
+    "nx1_core",
+    "nx2_core",
     "video_core",
+    "nx1_video_core",
+    "nx2_video_core",
+    "gpu_logging",
+    "nx2_gpu_logging",
     "audio_core",
+    "nx1_audio_core",
+    "nx2_audio_core",
     "hid_core",
+    "nx1_hid_core",
+    "nx2_hid_core",
     "input_common",
+    "nx1_input_common",
+    "nx2_input_common",
     "frontend_common",
+    "nx1_frontend_common",
+    "nx2_frontend_common",
     "shader_recompiler",
+    "nx1_shader_recompiler",
+    "nx2_shader_recompiler",
     "network",
     "mcp",
+    "nx1_mcp",
+    "nx2_mcp",
     "updater",
     "web_service",
     "dynarmic",
     "simd_kernels",
     "yuzu_cmd",
+    "yuzu-cmd",
     "eden-cli",
+    "eden-nx2",
     "eglantine",
 )
 
@@ -286,30 +306,22 @@ def is_first_party_source(source_file: str) -> bool:
     # Strip archive member e.g. path/to/core.lib(foo.cpp.obj) -> path/to/core.lib
     archive_part = norm.split("(", 1)[0]
     archive_base = os.path.basename(archive_part)
-    archive_stem = archive_base
-    for suffix in (".lib", ".a", ".so", ".dylib", ".dll", ".obj", ".o"):
-        if archive_stem.endswith(suffix):
-            archive_stem = archive_stem[: -len(suffix)]
-            break
-
-    if archive_stem.startswith("lib") and len(archive_stem) > 3:
-        bare_stem = archive_stem[3:]
-    else:
-        bare_stem = archive_stem
-
     if any(marker in archive_base for marker in THIRD_PARTY_LIB_MARKERS):
         return False
-    if archive_base == "libc.a" or archive_base.startswith("libc."):
+    if archive_base.startswith("libc."):
         return False
 
-    if "/src/" in padded or norm.startswith("src/"):
+    if "/src/" in padded:
         return True
-    if archive_stem in FIRST_PARTY_LIBS or bare_stem in FIRST_PARTY_LIBS:
+
+    archive_suffix = Path(archive_base).suffix
+    archive_stem = archive_base
+    if archive_suffix in (".lib", ".a", ".so", ".dylib", ".dll", ".obj", ".o"):
+        archive_stem = archive_stem[:-len(archive_suffix)]
+    if archive_stem in FIRST_PARTY_LIBS or archive_stem.removeprefix("lib") in FIRST_PARTY_LIBS:
         return True
-    for part in archive_part.split("/"):
-        if part.endswith(".dir") and part[:-4] in FIRST_PARTY_LIBS:
-            return True
-    return False
+    return any(part.endswith(".dir") and part[:-4] in FIRST_PARTY_LIBS
+               for part in archive_part.split("/"))
 
 
 def is_noise_symbol(entry: DeadSymbol) -> bool:
@@ -436,6 +448,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     return emit_results(entries, args)
 
 
+def clang_tidy_sources(paths: list[str]) -> list[str]:
+    sources = []
+    for path_str in paths:
+        path = Path(path_str)
+        if path.is_file():
+            sources.append(str(path))
+        elif path.is_dir():
+            sources.extend(str(source) for source in sorted(path.rglob("*.cpp")))
+    return sources
+
+
 def cmd_static(args: argparse.Namespace) -> int:
     clang_tidy = shutil.which("clang-tidy")
     cppcheck = shutil.which("cppcheck")
@@ -466,13 +489,7 @@ def cmd_static(args: argparse.Namespace) -> int:
             )
         else:
             checks = "-*,misc-unused-using-decls,misc-unused-parameters,clang-analyzer-deadcode.*"
-            sources = []
-            for path_str in args.paths:
-                p = Path(path_str)
-                if p.is_file():
-                    sources.append(str(p))
-                elif p.is_dir():
-                    sources.extend(str(f) for f in sorted(p.rglob("*.cpp")))
+            sources = clang_tidy_sources(args.paths)
             if sources:
                 cmd = [clang_tidy, "-p", str(build_dir), f"-checks={checks}", *sources[:100]]
                 print(f"Running clang-tidy on {min(len(sources), 100)} translation unit(s)...")

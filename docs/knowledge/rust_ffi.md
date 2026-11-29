@@ -4,11 +4,11 @@
 
 | Area | Entry points | Decision |
 |---|---|---|
-| Guest runtime & desktop host | `src/core`, `src/video_core`, `src/input_common`, `src/yuzu_cmd`, `rust/apps/eglantine_gpui` | C++ owns emulator state, the SDL host, and game discovery. GPUI (`eglantine`) owns the desktop shell and its library preferences. ARM assembly supports NCE and Dynarmic, and a C bridge handles macOS Dynarmic exceptions. |
-| Guest shaders | `src/shader_recompiler`, `rust/crates/ampere_spirv` | C++ owns Ampere-to-Maxwell lowering, capture, address maps, and override codecs. Rust owns direct SM86 compute translation to SPIR-V (`EDEN_NX2_DIRECT_SM86`). |
-| NUP archives | `src/core/file_sys/nup_container.cpp`, `src/core/file_sys/nup_writer.cpp` | C++ owns archive parsing, reading, writing, extraction, metadata, and journal recovery. |
+| Guest runtime & desktop host | `src/emulation/nx{1,2}/{core,video_core}`, `src/input_common`, `src/yuzu_cmd`, `rust/apps/eglantine_gpui` | C++ owns emulator state (`nx1` frozen Switch 1, `nx2` active Switch 2), the SDL hosts (`eden-cli` / `eden-nx2`), and game discovery. GPUI (`eglantine`) owns the desktop shell and routes Switch 2 titles to `eden-nx2`. ARM assembly supports NCE and Dynarmic, and a C bridge handles macOS Dynarmic exceptions. |
+| Guest shaders | `src/emulation/nx2/shader_recompiler`, `rust/crates/ampere_spirv` | C++ owns Ampere-to-Maxwell lowering, capture, address maps, and override codecs in `nx2` (`nx1_shader_recompiler` is Maxwell-only without `eglantine_rs`). Rust owns direct SM86 compute translation to SPIR-V (`EDEN_NX2_DIRECT_SM86`), linked into `nx2_shader_recompiler` and `tests-nx2`. |
+| NUP archives | `src/emulation/nx{1,2}/core/file_sys/nup_container.cpp`, `nup_writer.cpp` | C++ owns archive parsing, reading, writing, extraction, metadata, and journal recovery. |
 | Switch 2 input | `src/input_common/helpers/switch2_protocol` | C++ owns packet codecs, USB/BLE transport, and controller lifecycle. |
-| Host shaders & SIMD | `src/video_core/host_shaders`, `dist/post_shaders`, `src/simd_kernels` | Keep GLSL build + post shaders (Slang & ISPC audio retired). Keep 3 ISPC texture kernels until x86-64 + ARM64 throughput/parity gates pass. |
+| Host shaders & SIMD | `src/emulation/nx{1,2}/video_core/host_shaders`, `dist/post_shaders`, `src/simd_kernels` | Keep GLSL build + post shaders (Slang & ISPC audio retired). Keep 3 ISPC texture kernels until x86-64 + ARM64 throughput/parity gates pass. |
 | Android frontend | `src/android/app`, `rust/apps/eglantine_android`, `src/common/android` | SDL3 + Rust (`eglantine_android`) + C++ host; Groovy Gradle packaging (zero Kotlin). |
 | Build, CI, tools | CMake, Gradle, Cargo, `.github/`, `tools/` | Keep declarative build configs, Python release/CI checks, Perl DTrace/filters, and C crash helper. |
 
@@ -42,4 +42,4 @@ Run `cargo test --manifest-path rust/Cargo.toml --locked --offline -p eglantine_
 
 - **ISPC (`src/simd_kernels`, `AddIspcKernel.cmake`):** `ENABLE_ISPC_KERNELS` (`ON` non-Android, `OFF` Android); empty `INTERFACE` fallback when `ispc` is missing. Three kernels (`tex_etc2.ispc`, `tex_astc_scan.ispc`, `tex_swizzle.ispc`) compile multi-ISA (`sse4-i32x4,avx2-i32x8,avx512skx-i32x16` / `neon-i32x4`). Retirement requires 5 interleaved fresh-process runs (`EDEN_NX2_ISPC=0|1`) on x86-64 and ARM64 with bit-exact output and median C++ throughput within 5% (`[.astc_bench]`, `[.etc2_bench]`, `[.native_swizzle_bench]`).
 - **Switches.** `EDEN_NX2_DIRECT_SM86`, `EDEN_NX2_ISPC`, `EDEN_NX2_VK_VIDEO=1`, `EDEN_NX2_DRAW_CACHE`.
-- **Verification:** `cargo test --manifest-path rust/Cargo.toml --locked --offline`; `cargo check --manifest-path rust/Cargo.toml --no-default-features --features ampere-spirv`; Catch2 `[ampere]`, `[nup]`, `[switch2]`, `[textures]`.
+- **Verification:** `cargo test --manifest-path rust/Cargo.toml --locked --offline`; `cargo check --manifest-path rust/Cargo.toml --no-default-features --features ampere-spirv`; Catch2 `./build/bin/tests-nx2 "[ampere]"` and `./build/bin/tests "[nup]","[switch2]","[textures]"`.

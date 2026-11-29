@@ -31,7 +31,7 @@ REPAIRED_SPDX_FILES = [
     "tools/nx2/thread_worker_wake.py",
     "tools/ci/license-header.sh",
     "tools/ci/test_license_header.py",
-    "src/core/hle/service/set/key_code_map.h",
+    "src/emulation/nx1/core/hle/service/set/key_code_map.h",
     "src/tests/core/key_code_map.cpp",
 ]
 
@@ -43,10 +43,10 @@ POLYGLOT_SPDX_GLOBS = [
     "rust/include/*.h",
     "src/simd_kernels/CMakeLists.txt",
     "src/simd_kernels/*.ispc",
-    "src/video_core/host_shaders/*.slang",
-    "src/video_core/renderer_vulkan/vk_temporal_upscaler.h",
-    "src/video_core/renderer_vulkan/vk_xess_upscaler.h",
-    "src/video_core/renderer_vulkan/vk_xess_upscaler.cpp",
+    "src/emulation/nx1/video_core/host_shaders/*.slang",
+    "src/emulation/nx1/video_core/renderer_vulkan/vk_temporal_upscaler.h",
+    "src/emulation/nx1/video_core/renderer_vulkan/vk_xess_upscaler.h",
+    "src/emulation/nx1/video_core/renderer_vulkan/vk_xess_upscaler.cpp",
     "src/tests/video_core/ampere_program.cpp",
     "src/tests/video_core/ampere_direct_spirv.cpp",
 ]
@@ -59,11 +59,28 @@ def comment_prefix(path):
     return "//"
 
 
+def leading_header_lines(lines, begin):
+    in_c_comment = False
+    for idx, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        if idx == 0 and line.startswith("#!"):
+            continue
+        if in_c_comment:
+            if "*/" in line:
+                in_c_comment = False
+            continue
+        if begin == "//" and line.lstrip().startswith("/*"):
+            in_c_comment = "*/" not in line
+            continue
+        if line.strip() and not line.startswith(begin):
+            break
+        yield line
+
+
 def validate_spdx_header(lines, begin, year):
     """Mirror the leading-header SPDX validation contract of license-header.sh."""
     expected_cp = f"{begin} SPDX-FileCopyrightText: Copyright {year} {HOLDER}"
     expected_lic = f"{begin} SPDX-License-Identifier: {LICENSE}"
-    spdx_cp_prefix = f"{begin} SPDX-FileCopyrightText:"
     spdx_lic_prefix = f"{begin} SPDX-License-Identifier:"
 
     stanza_cp = False
@@ -71,7 +88,6 @@ def validate_spdx_header(lines, begin, year):
     stanza_egl_cp = False
     stanza_last_was_lic = False
     has_eglantine_stanza = False
-    in_c_comment = False
 
     def reset_stanza():
         nonlocal stanza_cp, stanza_lic, stanza_egl_cp, stanza_last_was_lic
@@ -82,43 +98,27 @@ def validate_spdx_header(lines, begin, year):
         stanza_egl_cp = False
         stanza_last_was_lic = False
 
-    for idx, raw in enumerate(lines):
-        line = raw.rstrip("\r\n")
-        if idx == 0 and line.startswith("#!"):
-            continue
-        if in_c_comment:
-            if "*/" in line:
-                in_c_comment = False
-            continue
+    for line in leading_header_lines(lines, begin):
         if not line.strip():
             reset_stanza()
             continue
-        if begin == "//" and line.lstrip().startswith("/*"):
-            if "*/" not in line:
-                in_c_comment = True
-            continue
-        if line.startswith(begin):
-            has_inline_cp = ("SPDX-FileCopyrightText:" in line) or ("Copyright" in line)
-            is_spdx_lic = line.startswith(spdx_lic_prefix) or (
-                has_inline_cp and "SPDX-License-Identifier:" in line
-            )
-            if is_spdx_lic:
-                if stanza_last_was_lic and not has_inline_cp:
-                    raise AssertionError(f"Consecutive SPDX-License-Identifier without copyright: {line}")
-                stanza_lic = True
-                stanza_last_was_lic = True
-                if stanza_egl_cp and line == expected_lic:
-                    has_eglantine_stanza = True
-            if line.startswith(spdx_cp_prefix) or has_inline_cp:
-                if line == expected_cp:
-                    stanza_egl_cp = True
-                stanza_cp = True
-                stanza_last_was_lic = False
-            continue
-        reset_stanza()
-        break
-    else:
-        reset_stanza()
+        has_inline_cp = ("SPDX-FileCopyrightText:" in line) or ("Copyright" in line)
+        is_spdx_lic = line.startswith(spdx_lic_prefix) or (
+            has_inline_cp and "SPDX-License-Identifier:" in line
+        )
+        if is_spdx_lic:
+            if stanza_last_was_lic and not has_inline_cp:
+                raise AssertionError(f"Consecutive SPDX-License-Identifier without copyright: {line}")
+            stanza_lic = True
+            stanza_last_was_lic = True
+            if stanza_egl_cp and line == expected_lic:
+                has_eglantine_stanza = True
+        if has_inline_cp:
+            stanza_egl_cp = stanza_egl_cp or line == expected_cp
+            stanza_cp = True
+            stanza_last_was_lic = False
+
+    reset_stanza()
 
     if not has_eglantine_stanza:
         raise AssertionError("Missing valid Eglantine SPDX copyright/license stanza in leading header")

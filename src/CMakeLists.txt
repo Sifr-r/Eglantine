@@ -299,13 +299,12 @@ if(ENABLE_ISPC_KERNELS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/simd_kernels/CMak
     add_subdirectory(simd_kernels)
 endif()
 
-add_subdirectory(core)
+add_subdirectory(emulation/nx1)
+add_subdirectory(emulation/nx2)
 add_subdirectory(audio_core)
-add_subdirectory(video_core)
 add_subdirectory(hid_core)
 add_subdirectory(input_common)
 add_subdirectory(frontend_common)
-add_subdirectory(shader_recompiler)
 
 if (ENABLE_MCP_SERVER)
     add_subdirectory(mcp)

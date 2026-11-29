@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 namespace Common {
@@ -20,7 +21,8 @@ namespace Common {
 /// driver; other platforms are unchanged. `enabled` is the private_driver_shader_cache setting;
 /// EDEN_NX2_PRIVATE_DRIVER_CACHE=0 also turns it off.
 /// Creates no folder: CreateDriverShaderCacheFolder does, after the user data migration.
-void ConfigureDriverShaderCache(bool enabled, unsigned size_gib);
+void ConfigureDriverShaderCache(bool enabled, unsigned size_gib,
+                                const std::filesystem::path& shader_dir = {});
 
 /// Creates the folder ConfigureDriverShaderCache chose, or reverts the environment to the shared
 /// cache when it can't. Call after the user data migration and before the renderer is created.

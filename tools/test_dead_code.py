@@ -3,12 +3,10 @@
 # SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import io
 import json
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -123,6 +121,34 @@ class DeadCodeTests(unittest.TestCase):
         self.assertEqual(entries[0].symbol, "Core::Orphan()")
         self.assertEqual(entries[0].mangled, "_ZN4Core6OrphanEv")
         self.assertEqual(entries[0].kind, "function")
+
+    def test_nx_targets_recognized_as_first_party(self):
+        nx_sources = [
+            "nx1_core.lib(core.cpp.obj)",
+            "nx2_core.lib(core.cpp.obj)",
+            "libnx1_video_core.a(renderer.cpp.o)",
+            "libnx2_video_core.a(renderer.cpp.o)",
+            "nx1_audio_core.lib(sink.cpp.obj)",
+            "nx2_audio_core.lib(sink.cpp.obj)",
+            "nx1_hid_core.lib(hid.cpp.obj)",
+            "nx2_hid_core.lib(hid.cpp.obj)",
+            "nx1_input_common.lib(input.cpp.obj)",
+            "nx2_input_common.lib(input.cpp.obj)",
+            "nx1_frontend_common.lib(config.cpp.obj)",
+            "nx2_frontend_common.lib(config.cpp.obj)",
+            "nx1_shader_recompiler.lib(ir.cpp.obj)",
+            "nx2_shader_recompiler.lib(ampere.cpp.obj)",
+            "nx1_mcp.lib(mcp.cpp.obj)",
+            "nx2_mcp.lib(mcp.cpp.obj)",
+            "gpu_logging.lib(log.cpp.obj)",
+            "nx2_gpu_logging.lib(log.cpp.obj)",
+            "build/CMakeFiles/eden-nx2.dir/yuzu.cpp.obj",
+            "build/CMakeFiles/yuzu-cmd.dir/yuzu.cpp.obj",
+        ]
+        for source in nx_sources:
+            with self.subTest(source=source):
+                self.assertTrue(dead_code.is_first_party_source(source))
+        self.assertFalse(dead_code.is_first_party_source("boost_filesystem.lib(path.obj)"))
 
 
 if __name__ == "__main__":

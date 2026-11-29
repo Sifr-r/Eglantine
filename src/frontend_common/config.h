@@ -44,16 +44,7 @@ public:
 
     virtual ~Config() = default;
 
-    void ClearControlPlayerValues() const;
-
-    [[nodiscard]] const std::string& GetConfigFilePath() const;
-
     [[nodiscard]] bool Exists(const std::string& section, const std::string& key) const;
-
-    /// Reads one global setting from <config dir>/<config_name>.ini, for a setting that must
-    /// apply before the config loads. Leaves it unchanged when the file doesn't set it.
-    static void ReadGlobalSettingEarly(const std::string& config_name,
-                                       Settings::BasicSetting& setting);
 
 protected:
     explicit Config(ConfigType config_type = ConfigType::GlobalConfig);
@@ -98,7 +89,6 @@ protected:
     void ReadMiscellaneousValues();
     void ReadCpuValues();
     void ReadRendererValues();
-    void ReadScreenshotValues();
     void ReadSystemValues();
     void ReadWebServiceValues();
     void ReadNetworkValues();
@@ -130,7 +120,6 @@ protected:
     void SaveMiscellaneousValues();
     void SaveCpuValues();
     void SaveRendererValues();
-    void SaveScreenshotValues();
     void SaveSystemValues();
     void SaveWebServiceValues();
     void SaveLibraryAppletValues();
@@ -175,9 +164,6 @@ protected:
     void WriteBooleanSetting(const std::string& key, const bool& value,
                              const std::optional<bool>& default_value = std::nullopt,
                              const std::optional<bool>& use_global = std::nullopt);
-    void WriteDoubleSetting(const std::string& key, const double& value,
-                            const std::optional<double>& default_value = std::nullopt,
-                            const std::optional<bool>& use_global = std::nullopt);
     void WriteStringSetting(const std::string& key, const std::string& value,
                             const std::optional<std::string>& default_value = std::nullopt,
                             const std::optional<bool>& use_global = std::nullopt);

@@ -70,10 +70,13 @@
 #include "video_core/gpu.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_base.h"
+#ifdef EGLANTINE_CORE_NX2
 #include "video_core/shader_warm/shader_warm_builder.h"
+#endif
 #ifdef EGLANTINE_CLASSIC_RUNTIME
 #include "yuzu_cmd/classic_session.h"
 #endif
+#include "yuzu_cmd/core_dispatch.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3.h"
 #ifdef HAS_OPENGL
 #include "yuzu_cmd/emu_window/emu_window_sdl3_gl.h"
@@ -541,6 +544,7 @@ static bool EditNup(const Core::LaunchParams& lp) {
     }
 }
 
+#ifdef EGLANTINE_CORE_NX2
 /// Hidden test hook (not in --help): builds a game's shader precache file without booting it.
 ///   yuzu-cmd --build-warm <game file> <title id hex> <output dir>
 static bool BuildWarm(Core::System& system, int argc, char** argv, wchar_t** argv_w) {
@@ -616,6 +620,7 @@ static bool BuildWarm(Core::System& system, int argc, char** argv, wchar_t** arg
     std::fflush(stdout);
     return result.ok;
 }
+#endif
 
 enum class GpuiTool { None, Library, Content, SwkbdTest, Controller };
 
@@ -773,68 +778,186 @@ static bool RunGpuiTool(GpuiTool tool, Gpui::Session& session, Core::System& sys
     return session.IsConnected();
 }
 
-extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+static void AttachParentConsoleIfUnredirected() {
 #ifdef _WIN32
-    SetUnhandledExceptionFilter(WriteCrashDump);
-    const char* crash_dump_directory = std::getenv("EDEN_NX2_CRASH_DUMP");
-    const bool local_crash_dump = crash_dump_directory != nullptr && *crash_dump_directory != '\0';
-#else
-    constexpr bool local_crash_dump = false;
-#endif
-    Nx2Sampler::StartFromEnvironment();
-    // SDL calls SDL_AppIterate back to back by default, which kept a host core at 100% polling
-    // input; 240 Hz is plenty for input and the key script.
-    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "240");
-    SdlState* state = new SdlState();
-    *appstate = state;
-    const std::string_view first_option = argc > 1 ? argv[1] : "";
-    const bool gpui_requested = first_option == "--gpui-session";
-    const auto gpui_tool = first_option == "--gpui-library"      ? GpuiTool::Library
-                           : first_option == "--gpui-content"    ? GpuiTool::Content
-                           : first_option == "--gpui-swkbd-test" ? GpuiTool::SwkbdTest
-                           : first_option == "--gpui-controller" ? GpuiTool::Controller
-                                                                 : GpuiTool::None;
-    std::unique_ptr<Gpui::Session> gpui_tool_session;
-    if (gpui_requested || gpui_tool != GpuiTool::None) {
-        auto session = Gpui::Session::Open();
-        if (!session) {
-            std::fputs("GPUI session mode requires inherited stdin, stdout and stderr.\n", stderr);
-            return SDL_APP_FAILURE;
-        }
-        if (gpui_requested) {
-            state->gpui_session = std::move(session);
-        } else {
-            gpui_tool_session = std::move(session);
-        }
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        return;
     }
-    if (gpui_requested) {
-        if (const char* name = std::getenv("EGLANTINE_GPUI_HOME_KEY")) {
-            const auto key = SDL_GetScancodeFromName(name);
-            if (key != SDL_SCANCODE_UNKNOWN) {
-                state->gpui_home_key = key;
-            }
-        }
-        if (const char* name = std::getenv("EGLANTINE_GPUI_HOME_BUTTON")) {
-            const auto button = SDL_GetGamepadButtonFromString(name);
-            if (button != SDL_GAMEPAD_BUTTON_INVALID) {
-                state->gpui_home_button = button;
-            }
-        }
-    }
-
-    const auto fail_session = [state](std::string_view message) {
-        if (state->gpui_session) {
-            state->gpui_session->Error(message);
-            state->gpui_start_error = true;
-        }
-        return SDL_APP_FAILURE;
-    };
-
-#ifdef _WIN32
-    if (!gpui_requested && !gpui_tool_session && AttachConsole(ATTACH_PARENT_PROCESS)) {
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_UNKNOWN) {
         freopen("CONOUT$", "wb", stdout);
+    }
+    if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_UNKNOWN) {
         freopen("CONOUT$", "wb", stderr);
     }
+#endif
+}
+
+struct WideArgv {
+    WideArgv() noexcept {
+#ifdef _WIN32
+        ptr = CommandLineToArgvW(GetCommandLineW(), &count);
+#endif
+    }
+    WideArgv(const WideArgv&) = delete;
+    WideArgv& operator=(const WideArgv&) = delete;
+    ~WideArgv() {
+        Reset();
+    }
+
+    bool IsValid() const noexcept {
+#ifdef _WIN32
+        return ptr != nullptr;
+#else
+        return true;
+#endif
+    }
+
+    wchar_t** Matched([[maybe_unused]] int argc) const noexcept {
+#ifdef _WIN32
+        return (ptr != nullptr && count == argc) ? ptr : nullptr;
+#else
+        return nullptr;
+#endif
+    }
+
+    void Reset() noexcept {
+#ifdef _WIN32
+        if (ptr != nullptr) {
+            LocalFree(ptr);
+            ptr = nullptr;
+        }
+#endif
+    }
+
+#ifdef _WIN32
+    wchar_t** ptr{};
+    int count{};
+#endif
+};
+
+struct GpuiLaunchMode {
+    bool session_requested{};
+    GpuiTool tool{GpuiTool::None};
+
+    bool IsGpui() const noexcept {
+        return session_requested || tool != GpuiTool::None;
+    }
+};
+
+struct BootTargetInfo {
+    bool has_boot_target{};
+    std::string extension;
+    bool is_classic_cartridge{};
+};
+
+static SDL_AppResult FailSession(SdlState& state, std::string_view message) {
+    if (state.gpui_session) {
+        state.gpui_session->Error(message);
+        state.gpui_start_error = true;
+    }
+    return SDL_APP_FAILURE;
+}
+
+static GpuiLaunchMode DetectGpuiLaunchMode(int argc, char** argv) noexcept {
+    const std::string_view first_option = argc > 1 ? argv[1] : "";
+    GpuiLaunchMode mode;
+    mode.session_requested = first_option == "--gpui-session";
+    if (first_option == "--gpui-library") {
+        mode.tool = GpuiTool::Library;
+    } else if (first_option == "--gpui-content") {
+        mode.tool = GpuiTool::Content;
+    } else if (first_option == "--gpui-swkbd-test") {
+        mode.tool = GpuiTool::SwkbdTest;
+    } else if (first_option == "--gpui-controller") {
+        mode.tool = GpuiTool::Controller;
+    }
+    return mode;
+}
+
+#if defined(EGLANTINE_CORE_NX1) && !defined(EGLANTINE_CORE_NX2)
+static SDL_AppResult RunSiblingNx2Dispatch(int argc, char** argv, WideArgv& wide_argv,
+                                           bool is_gpui_mode) {
+    if (!is_gpui_mode) {
+        AttachParentConsoleIfUnredirected();
+    }
+    const auto dispatch = YuzuCmd::SpawnSiblingNx2(argc, argv, wide_argv.Matched(argc));
+    wide_argv.Reset();
+    if (dispatch.launched) {
+        if (dispatch.exit_code == 0) {
+            return SDL_APP_SUCCESS;
+        }
+        SDL_Quit();
+        std::exit(dispatch.exit_code);
+    }
+    if (is_gpui_mode) {
+        if (auto session = Gpui::Session::Open()) {
+            session->Error(dispatch.error);
+            session->SetState(Gpui::SessionState::Stopping);
+            session->SetState(Gpui::SessionState::Stopped);
+        }
+    }
+    std::fprintf(stderr, "%s\n", dispatch.error.c_str());
+    return SDL_APP_FAILURE;
+}
+#endif
+
+static std::optional<SDL_AppResult> TryDispatchExplicitNx2([[maybe_unused]] int argc,
+                                                           [[maybe_unused]] char** argv,
+                                                           [[maybe_unused]] WideArgv& wide_argv,
+                                                           [[maybe_unused]] bool is_gpui_mode) {
+#if defined(EGLANTINE_CORE_NX1) && !defined(EGLANTINE_CORE_NX2)
+    if (YuzuCmd::ScanExplicitCoreArg(argc, argv, wide_argv.Matched(argc)) ==
+        Core::CoreSelection::Nx2) {
+        return RunSiblingNx2Dispatch(argc, argv, wide_argv, is_gpui_mode);
+    }
+#endif
+    return std::nullopt;
+}
+
+static bool InitGpuiSession(const GpuiLaunchMode& mode, SdlState& state,
+                            std::unique_ptr<Gpui::Session>& tool_session) {
+    if (!mode.IsGpui()) {
+        return true;
+    }
+    auto session = Gpui::Session::Open();
+    if (!session) {
+        std::fputs("GPUI session mode requires inherited stdin, stdout and stderr.\n", stderr);
+        return false;
+    }
+    if (!mode.session_requested) {
+        tool_session = std::move(session);
+        return true;
+    }
+    state.gpui_session = std::move(session);
+    if (const char* name = std::getenv("EGLANTINE_GPUI_HOME_KEY")) {
+        const auto key = SDL_GetScancodeFromName(name);
+        if (key != SDL_SCANCODE_UNKNOWN) {
+            state.gpui_home_key = key;
+        }
+    }
+    if (const char* name = std::getenv("EGLANTINE_GPUI_HOME_BUTTON")) {
+        const auto button = SDL_GetGamepadButtonFromString(name);
+        if (button != SDL_GAMEPAD_BUTTON_INVALID) {
+            state.gpui_home_button = button;
+        }
+    }
+    return true;
+}
+
+static std::optional<SDL_AppResult> ValidateWideArgv(SdlState& state, const WideArgv& wide_argv,
+                                                     bool is_gpui_mode) {
+    if (wide_argv.IsValid()) {
+        return std::nullopt;
+    }
+    if (!is_gpui_mode) {
+        AttachParentConsoleIfUnredirected();
+    }
+    std::fputs("Failed to read command line arguments.\n", stderr);
+    return FailSession(state, "Failed to read game launch arguments");
+}
+
+static void RaiseOpenFileLimit() {
+#ifdef _WIN32
     // Raise the CRT's open-file limit like the Qt frontend: loose RomFS folders keep thousands of
     // files open through the VFS cache.
     _setmaxstdio(8192);
@@ -845,151 +968,222 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         setrlimit(RLIMIT_NOFILE, &rl);
     }
 #endif
+}
 
-    if (!local_crash_dump && !gpui_tool_session) {
-        state->crash_reporter.Start(Frontend::SentryFrontend::Sdl);
+static void StartHostDiagnostics(SdlState& state, bool gpui_requested, bool local_crash_dump) {
+    Nx2Sampler::StartFromEnvironment();
+    if (!gpui_requested) {
+        AttachParentConsoleIfUnredirected();
     }
-
-    if (!gpui_tool_session) {
-        Common::Log::Initialize();
-        Common::Log::SetColorConsoleBackendEnabled(true);
-        Common::Log::Start();
+    if (!local_crash_dump) {
+        state.crash_reporter.Start(Frontend::SentryFrontend::Sdl);
     }
+    Common::Log::Initialize();
+    Common::Log::SetColorConsoleBackendEnabled(true);
+    Common::Log::Start();
+}
 
-#ifdef _WIN32
-    int argc_w = 0;
-    auto argv_w = CommandLineToArgvW(GetCommandLineW(), &argc_w);
-    if (argv_w == nullptr) {
-        LOG_CRITICAL(Frontend, "Failed to get command line arguments");
-        return fail_session("Failed to read game launch arguments");
-    }
-    wchar_t** matched_argv_w = argc_w == argc ? argv_w : nullptr;
-#else
-    wchar_t** matched_argv_w = nullptr;
-#endif
-
-    if (gpui_tool_session) {
-        const bool success = RunGpuiTool(gpui_tool, *gpui_tool_session, state->system, argc, argv,
-                                         matched_argv_w);
-#ifdef _WIN32
-        LocalFree(argv_w);
-#endif
-        return success ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
-    }
-
+static void ShiftSessionArgv(int& argc, char**& argv, wchar_t**& matched_argv_w) noexcept {
     // The private switch belongs to SDL only. Preserve both UTF-8 and wide arguments for Core.
-    if (gpui_requested) {
-        argv[1] = argv[0];
-        ++argv;
-        --argc;
-        if (matched_argv_w) {
-            matched_argv_w[1] = matched_argv_w[0];
-            ++matched_argv_w;
-        }
+    argv[1] = argv[0];
+    ++argv;
+    --argc;
+    if (matched_argv_w) {
+        matched_argv_w[1] = matched_argv_w[0];
+        ++matched_argv_w;
     }
+}
 
+static std::optional<SDL_AppResult> TryRunBuildWarm([[maybe_unused]] SdlState& state,
+                                                    [[maybe_unused]] int argc,
+                                                    [[maybe_unused]] char** argv,
+                                                    [[maybe_unused]] wchar_t** matched_argv_w,
+                                                    [[maybe_unused]] bool gpui_requested,
+                                                    [[maybe_unused]] bool local_crash_dump) {
+#ifdef EGLANTINE_CORE_NX2
     if (!gpui_requested && argc > 1 && std::string_view{argv[1]} == "--build-warm") {
-        const bool ok = BuildWarm(state->system, argc, argv, matched_argv_w);
-#ifdef _WIN32
-        LocalFree(argv_w);
-#endif
+        StartHostDiagnostics(state, gpui_requested, local_crash_dump);
+        const bool ok = BuildWarm(state.system, argc, argv, matched_argv_w);
         return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
+#endif
+    return std::nullopt;
+}
 
-    Core::LaunchParams lp = Core::ParseLaunchParams(state->system, argc, argv, matched_argv_w);
-#ifdef _WIN32
-    LocalFree(argv_w);
+static std::optional<SDL_AppResult> ValidateLaunchParams(SdlState& state,
+                                                         const Core::LaunchParams& lp,
+                                                         bool gpui_requested) {
+    if (lp.invalid_core && !lp.print_help && !lp.print_version) {
+        if (!gpui_requested) {
+            AttachParentConsoleIfUnredirected();
+        }
+        const std::string error = lp.invalid_core->empty()
+                                      ? "Invalid --core: expected a value of nx1, nx2 or auto"
+                                      : fmt::format("Invalid --core '{}': expected nx1, nx2 or auto",
+                                                    *lp.invalid_core);
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return FailSession(state, error);
+    }
+#ifdef EGLANTINE_CORE_NX2
+    if (lp.core_selection == Core::CoreSelection::Nx1) {
+        if (!gpui_requested) {
+            AttachParentConsoleIfUnredirected();
+        }
+        const std::string error =
+            "eden-nx2 only supports the nx2 core (--core nx1 is not supported; launch eden-cli instead)";
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return FailSession(state, error);
+    }
 #endif
     if (gpui_requested && (lp.filepath.empty() || lp.print_help || lp.print_version ||
                            lp.pack_nup_source || lp.unpack_nup_source || lp.edit_nup_source)) {
-        return fail_session("A game path is required for a GPUI gameplay session");
+        return FailSession(state, "A game path is required for a GPUI gameplay session");
     }
-    state->owned_config = std::make_unique<SdlConfig>(lp.config_path);
-    state->config = state->owned_config.get();
+    return std::nullopt;
+}
 
-    if (!lp.filepath.empty() && !lp.print_help && !lp.print_version && !lp.pack_nup_source &&
-        !lp.unpack_nup_source && !lp.edit_nup_source) {
-        const std::filesystem::path path{Common::FS::ToU8String(lp.filepath)};
-        auto extension = Common::FS::PathToUTF8String(path.extension());
-        if (!extension.empty()) {
-            extension.erase(0, 1);
-            std::ranges::transform(extension, extension.begin(), [](unsigned char value) {
-                return static_cast<char>(std::tolower(value));
-            });
-        }
-        if (Emulation::Classic::IsClassicCartridgeExtension(extension)) {
-#ifdef EGLANTINE_CLASSIC_RUNTIME
-            Core::ApplyLaunchParams(lp);
-            const auto classic_dir =
-                Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) / "classic";
-            const auto profile_str = std::to_string(Settings::values.current_user.GetValue());
-            const auto save_root = classic_dir / "saves" / profile_str;
-            const auto state_root = classic_dir / "states" / profile_str;
-            SDL_Environment* const sdl_env = SDL_GetEnvironment();
-            std::filesystem::path bios_path = classic_dir / "bios" / "gba_bios.bin";
-            bool bios_explicit = false;
-            if (const char* env_bios =
-                    sdl_env ? SDL_GetEnvironmentVariable(sdl_env, "EGLANTINE_GPUI_GBA_BIOS")
-                            : nullptr;
-                env_bios && env_bios[0] != '\0') {
-                bios_path = std::filesystem::path{Common::FS::ToU8String(env_bios)};
-                bios_explicit = true;
-            }
-            const auto env_flag = [sdl_env](const char* name) {
-                const char* v = sdl_env ? SDL_GetEnvironmentVariable(sdl_env, name) : nullptr;
-                return v && (std::string_view{v} == "1" || std::string_view{v} == "true");
-            };
-            std::vector<std::string> cheats;
-            if (const char* env_cheats =
-                    sdl_env ? SDL_GetEnvironmentVariable(sdl_env, "EGLANTINE_GPUI_GBA_CHEATS")
-                            : nullptr;
-                env_cheats && env_cheats[0] != '\0') {
-                std::string_view sv{env_cheats};
-                while (!sv.empty()) {
-                    const auto sep = sv.find_first_of(";\n");
-                    const auto item = sv.substr(0, sep);
-                    if (!item.empty()) {
-                        cheats.emplace_back(item);
-                    }
-                    if (sep == std::string_view::npos) {
-                        break;
-                    }
-                    sv.remove_prefix(sep + 1);
-                }
-            }
-            std::string error;
-            state->classic_session = DesktopClassic::Session::Open(
-                {.cartridge = path,
-                 .save_root = save_root,
-                 .state_root = state_root,
-                 .bios_path = bios_path,
-                 .bios_explicit = bios_explicit,
-                 .extension = extension,
-                 .fullscreen = lp.fullscreen,
-                 .volume = Settings::values.audio_muted.GetValue()
-                               ? 0.0f
-                               : static_cast<float>(Settings::values.volume.GetValue()) / 100.0f,
-                 .color_correction = env_flag("EGLANTINE_GPUI_GBA_COLOR_CORRECTION"),
-                 .interframe_blending = env_flag("EGLANTINE_GPUI_GBA_INTERFRAME_BLENDING"),
-                 .cheats = std::move(cheats),
-                 .gpui = state->gpui_session.get(),
-                 .home_key = state->gpui_home_key,
-                 .home_button = state->gpui_home_button},
-                error);
-            if (state->classic_session) {
-                return SDL_APP_CONTINUE;
-            }
+static bool HasBootTarget(const Core::LaunchParams& lp) noexcept {
+    return !lp.filepath.empty() && !lp.print_help && !lp.print_version && !lp.pack_nup_source &&
+           !lp.unpack_nup_source && !lp.edit_nup_source;
+}
+
+static std::string ExtractLowercaseExtension(const std::string& filepath) {
+    const std::filesystem::path path{Common::FS::ToU8String(filepath)};
+    std::string extension = Common::FS::PathToUTF8String(path.extension());
+    if (!extension.empty()) {
+        extension.erase(0, 1);
+        std::ranges::transform(extension, extension.begin(), [](unsigned char value) {
+            return static_cast<char>(std::tolower(value));
+        });
+    }
+    return extension;
+}
+
+static BootTargetInfo InspectBootTarget(const Core::LaunchParams& lp) {
+    BootTargetInfo info;
+    info.has_boot_target = HasBootTarget(lp);
+    if (!info.has_boot_target) {
+        return info;
+    }
+    info.extension = ExtractLowercaseExtension(lp.filepath);
+    info.is_classic_cartridge =
+        !info.extension.empty() && Emulation::Classic::IsClassicCartridgeExtension(info.extension);
+    return info;
+}
+
+static std::optional<SDL_AppResult> TryDispatchSwitch2Title(
+    [[maybe_unused]] void** appstate, [[maybe_unused]] SdlState* state, [[maybe_unused]] int argc,
+    [[maybe_unused]] char** argv, [[maybe_unused]] WideArgv& wide_argv,
+    [[maybe_unused]] const Core::LaunchParams& lp, [[maybe_unused]] bool gpui_requested,
+    [[maybe_unused]] const BootTargetInfo& target) {
+#if defined(EGLANTINE_CORE_NX1) && !defined(EGLANTINE_CORE_NX2)
+    if (gpui_requested || !target.has_boot_target || target.is_classic_cartridge ||
+        lp.core_selection == Core::CoreSelection::Nx1) {
+        return std::nullopt;
+    }
+    const auto env_platform = YuzuCmd::ParseCliPlatformOverride(std::getenv("EDEN_NX2_PLATFORM"));
+    const bool dispatch_to_nx2 =
+        env_platform.has_value() ? (*env_platform == Core::PlatformResolution::OverrideSwitch2)
+                                 : YuzuCmd::ProbeSwitch2Platform(state->system, lp.filepath);
+    if (!dispatch_to_nx2) {
+        return std::nullopt;
+    }
+    delete state;
+    *appstate = nullptr;
+    return RunSiblingNx2Dispatch(argc, argv, wide_argv, /*is_gpui_mode=*/false);
 #else
-            const std::string_view error = "Classic cartridge playback is disabled in this build";
+    return std::nullopt;
 #endif
-            LOG_ERROR(Frontend, "{}", error);
-            return fail_session(error);
-        }
-    }
+}
 
+#ifdef EGLANTINE_CLASSIC_RUNTIME
+static std::vector<std::string> ParseClassicCheats(SDL_Environment* sdl_env) {
+    std::vector<std::string> cheats;
+    const char* env_cheats =
+        sdl_env ? SDL_GetEnvironmentVariable(sdl_env, "EGLANTINE_GPUI_GBA_CHEATS") : nullptr;
+    if (!env_cheats || env_cheats[0] == '\0') {
+        return cheats;
+    }
+    std::string_view sv{env_cheats};
+    while (!sv.empty()) {
+        const auto sep = sv.find_first_of(";\n");
+        const auto item = sv.substr(0, sep);
+        if (!item.empty()) {
+            cheats.emplace_back(item);
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        sv.remove_prefix(sep + 1);
+    }
+    return cheats;
+}
+
+static std::filesystem::path ResolveClassicBiosPath(SDL_Environment* sdl_env,
+                                                    const std::filesystem::path& classic_dir,
+                                                    bool& bios_explicit) {
+    const char* env_bios =
+        sdl_env ? SDL_GetEnvironmentVariable(sdl_env, "EGLANTINE_GPUI_GBA_BIOS") : nullptr;
+    if (env_bios && env_bios[0] != '\0') {
+        bios_explicit = true;
+        return std::filesystem::path{Common::FS::ToU8String(env_bios)};
+    }
+    bios_explicit = false;
+    return classic_dir / "bios" / "gba_bios.bin";
+}
+#endif
+
+static SDL_AppResult BootClassicCartridge(SdlState& state, const Core::LaunchParams& lp,
+                                          [[maybe_unused]] const std::string& extension) {
+#ifdef EGLANTINE_CLASSIC_RUNTIME
+    const std::filesystem::path path{Common::FS::ToU8String(lp.filepath)};
+    Core::ApplyLaunchParams(lp);
+    const auto classic_dir = Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) / "classic";
+    const auto profile_str = std::to_string(Settings::values.current_user.GetValue());
+    const auto save_root = classic_dir / "saves" / profile_str;
+    const auto state_root = classic_dir / "states" / profile_str;
+    SDL_Environment* const sdl_env = SDL_GetEnvironment();
+    bool bios_explicit = false;
+    const std::filesystem::path bios_path =
+        ResolveClassicBiosPath(sdl_env, classic_dir, bios_explicit);
+    const auto env_flag = [sdl_env](const char* name) {
+        const char* v = sdl_env ? SDL_GetEnvironmentVariable(sdl_env, name) : nullptr;
+        return v && (std::string_view{v} == "1" || std::string_view{v} == "true");
+    };
+    std::string error;
+    state.classic_session = DesktopClassic::Session::Open(
+        {.cartridge = path,
+         .save_root = save_root,
+         .state_root = state_root,
+         .bios_path = bios_path,
+         .bios_explicit = bios_explicit,
+         .extension = extension,
+         .fullscreen = lp.fullscreen,
+         .volume = Settings::values.audio_muted.GetValue()
+                       ? 0.0f
+                       : static_cast<float>(Settings::values.volume.GetValue()) / 100.0f,
+         .color_correction = env_flag("EGLANTINE_GPUI_GBA_COLOR_CORRECTION"),
+         .interframe_blending = env_flag("EGLANTINE_GPUI_GBA_INTERFRAME_BLENDING"),
+         .cheats = ParseClassicCheats(sdl_env),
+         .gpui = state.gpui_session.get(),
+         .home_key = state.gpui_home_key,
+         .home_button = state.gpui_home_button},
+        error);
+    if (state.classic_session) {
+        return SDL_APP_CONTINUE;
+    }
+#else
+    const std::string_view error = "Classic cartridge playback is disabled in this build";
+#endif
+    LOG_ERROR(Frontend, "{}", error);
+    return FailSession(state, error);
+}
+
+static std::optional<SDL_AppResult> ConfigureAndRunCliCommands(const Core::LaunchParams& lp) {
     // Before anything loads a GPU driver.
     Common::ConfigureDriverShaderCache(Settings::values.private_driver_shader_cache.GetValue(),
-                                       Settings::values.driver_shader_cache_size.GetValue());
+                                       Settings::values.driver_shader_cache_size.GetValue(),
+                                       Common::FS::GetActiveCoreShaderDir());
     Common::CreateDriverShaderCacheFolder();
 
     Core::ApplyLaunchParams(lp);
@@ -999,161 +1193,180 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     if (lp.print_help || lp.print_version) {
         return SDL_APP_SUCCESS;
     }
-
     if (lp.pack_nup_source) {
         return PackNup(*lp.pack_nup_source, lp.filepath) ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
-
     if (lp.unpack_nup_source) {
         return UnpackNup(*lp.unpack_nup_source, lp.filepath) ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
-
     if (lp.edit_nup_source) {
         return EditNup(lp) ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
-
     if (lp.filepath.empty()) {
         LOG_CRITICAL(Frontend, "Failed to load ROM: No ROM specified");
         return SDL_APP_FAILURE;
     }
+    return std::nullopt;
+}
 
-    state->network_initialized = Network::Init();
-    if (!state->network_initialized) {
-        LOG_CRITICAL(Network, "Failed to initialize room networking");
-        return fail_session("Failed to initialize room networking");
-    }
-
-    state->system.Initialize();
-    state->swkbd_controller = std::make_shared<YuzuCmd::SoftwareKeyboardController>();
-    {
-        Service::AM::Frontend::FrontendAppletSet applets{};
-        applets.software_keyboard =
-            std::make_unique<YuzuCmd::HostSoftwareKeyboardApplet>(state->swkbd_controller);
-        state->system.SetFrontendAppletSet(std::move(applets));
-    }
-
-
-    // Apply the command line arguments
-    state->system.ApplySettings();
-
+static bool CreateEmuWindow(SdlState& state, bool fullscreen) {
     switch (Settings::values.renderer_backend.GetValue()) {
 #ifdef HAS_OPENGL
     case Settings::RendererBackend::OpenGL_GLSL:
     case Settings::RendererBackend::OpenGL_GLASM:
     case Settings::RendererBackend::OpenGL_SPIRV:
-        state->emu_window = std::make_unique<EmuWindow_SDL3_GL>(&state->input_subsystem, state->system, lp.fullscreen);
-        break;
+        state.emu_window =
+            std::make_unique<EmuWindow_SDL3_GL>(&state.input_subsystem, state.system, fullscreen);
+        return true;
 #endif
     case Settings::RendererBackend::Vulkan:
-        state->emu_window = std::make_unique<EmuWindow_SDL3_VK>(&state->input_subsystem, state->system, lp.fullscreen);
-        break;
+        state.emu_window =
+            std::make_unique<EmuWindow_SDL3_VK>(&state.input_subsystem, state.system, fullscreen);
+        return true;
     case Settings::RendererBackend::Null:
-        state->emu_window = std::make_unique<EmuWindow_SDL3_Null>(&state->input_subsystem, state->system, lp.fullscreen);
-        break;
+        state.emu_window =
+            std::make_unique<EmuWindow_SDL3_Null>(&state.input_subsystem, state.system, fullscreen);
+        return true;
     default:
         LOG_CRITICAL(Frontend, "Invalid renderer backend");
-        return fail_session("Invalid renderer backend");
+        return false;
+    }
+}
+
+static std::optional<SDL_AppResult> InitializeSystemAndWindow(SdlState& state, bool fullscreen) {
+    state.network_initialized = Network::Init();
+    if (!state.network_initialized) {
+        LOG_CRITICAL(Network, "Failed to initialize room networking");
+        return FailSession(state, "Failed to initialize room networking");
+    }
+
+    state.system.Initialize();
+    state.swkbd_controller = std::make_shared<YuzuCmd::SoftwareKeyboardController>();
+    {
+        Service::AM::Frontend::FrontendAppletSet applets{};
+        applets.software_keyboard =
+            std::make_unique<YuzuCmd::HostSoftwareKeyboardApplet>(state.swkbd_controller);
+        state.system.SetFrontendAppletSet(std::move(applets));
+    }
+
+    // Apply the command line arguments
+    state.system.ApplySettings();
+
+    if (!CreateEmuWindow(state, fullscreen)) {
+        return FailSession(state, "Invalid renderer backend");
     }
 
 #ifdef _WIN32
     Common::Windows::SetCurrentTimerResolutionToMaximum();
-    state->system.CoreTiming().SetTimerResolutionNs(Common::Windows::GetCurrentTimerResolution());
+    state.system.CoreTiming().SetTimerResolutionNs(Common::Windows::GetCurrentTimerResolution());
 #endif
 
-    state->system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
-    state->system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
-    state->system.GetFileSystemController().CreateFactories(*state->system.GetFilesystem());
-    state->system.GetUserChannel().clear();
+    state.system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    state.system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    state.system.GetFileSystemController().CreateFactories(*state.system.GetFilesystem());
+    state.system.GetUserChannel().clear();
+    return std::nullopt;
+}
 
+static std::optional<SDL_AppResult> PrepareLoadParameters(
+    SdlState& state, Service::AM::FrontendAppletParameters& load_parameters, bool& restarted) {
+    const char* const handoff_env = std::getenv("EDEN_CLI_RESTART_HANDOFF");
+    restarted = handoff_env != nullptr && handoff_env[0] != '\0';
+    if (!restarted) {
+        return std::nullopt;
+    }
+    auto handoff = ReadRestartHandoff();
+    if (!handoff) {
+        // Booting as a frontend launch would clear the game's temp storage.
+        LOG_CRITICAL(Frontend, "Restart handoff {} is missing or damaged, not booting",
+                     Common::FS::PathToUTF8String(RestartHandoffPath()));
+        return FailSession(state, "The game restart handoff is missing or damaged");
+    }
+    state.system.GetUserChannel() = std::move(handoff->user_channel);
+    load_parameters.program_id = handoff->program_id;
+    load_parameters.launch_type = Service::AM::LaunchType::ApplicationInitiated;
+    load_parameters.program_index = handoff->program_index;
+    load_parameters.previous_program_index = handoff->previous_program_index;
+    LOG_INFO(Frontend, "Restarted by the game: program index {}, {} user channel entries",
+             handoff->program_index, state.system.GetUserChannel().size());
+    return std::nullopt;
+}
+
+static std::optional<SDL_AppResult> LoadBootTitle(SdlState& state, const Core::LaunchParams& lp) {
     Service::AM::FrontendAppletParameters load_parameters{
         .applet_id = Service::AM::AppletId::Application,
     };
-    const char* const handoff_env = std::getenv("EDEN_CLI_RESTART_HANDOFF");
-    const bool restarted = handoff_env != nullptr && handoff_env[0] != '\0';
-    if (restarted) {
-        auto handoff = ReadRestartHandoff();
-        if (!handoff) {
-            // Booting as a frontend launch would clear the game's temp storage.
-            LOG_CRITICAL(Frontend, "Restart handoff {} is missing or damaged, not booting",
-                         Common::FS::PathToUTF8String(RestartHandoffPath()));
-            return fail_session("The game restart handoff is missing or damaged");
-        }
-        state->system.GetUserChannel() = std::move(handoff->user_channel);
-        load_parameters.program_id = handoff->program_id;
-        load_parameters.launch_type = Service::AM::LaunchType::ApplicationInitiated;
-        load_parameters.program_index = handoff->program_index;
-        load_parameters.previous_program_index = handoff->previous_program_index;
-        LOG_INFO(Frontend, "Restarted by the game: program index {}, {} user channel entries",
-                 handoff->program_index, state->system.GetUserChannel().size());
+    bool restarted = false;
+    if (const auto result = PrepareLoadParameters(state, load_parameters, restarted)) {
+        return *result;
     }
-    const Core::SystemResultStatus load_result = state->system.Load(*state->emu_window, lp.filepath, load_parameters);
+
+    const Core::SystemResultStatus load_result =
+        state.system.Load(*state.emu_window, lp.filepath, load_parameters);
     switch (load_result) {
     case Core::SystemResultStatus::Success:
         if (restarted) {
             std::error_code ec;
             std::filesystem::remove(RestartHandoffPath(), ec);
         }
-        break; // Expected case
+        return std::nullopt;
     case Core::SystemResultStatus::ErrorGetLoader:
         LOG_CRITICAL(Frontend, "Failed to obtain loader for {}!", lp.filepath);
-        return fail_session("The game format was not recognized or the file could not be read");
+        return FailSession(state,
+                           "The game format was not recognized or the file could not be read");
     case Core::SystemResultStatus::ErrorLoader:
         LOG_CRITICAL(Frontend, "Failed to load ROM!");
-        return fail_session("Failed to load the game");
+        return FailSession(state, "Failed to load the game");
     case Core::SystemResultStatus::ErrorNotInitialized:
         LOG_CRITICAL(Frontend, "CPUCore not initialized");
-        return fail_session("The emulator CPU was not initialized");
+        return FailSession(state, "The emulator CPU was not initialized");
     case Core::SystemResultStatus::ErrorVideoCore:
         LOG_CRITICAL(Frontend, "Failed to initialize VideoCore!");
-        return fail_session("Failed to initialize the game renderer");
-    default:
+        return FailSession(state, "Failed to initialize the game renderer");
+    default: {
         const u16 loader_id = u16(Core::SystemResultStatus::ErrorLoader);
         const u16 error_id = u16(load_result) - loader_id;
         LOG_CRITICAL(Frontend,
-            "While attempting to load the ROM requested, an error occurred. Please "
-            "refer to the Eden wiki for more information or the Eden discord for "
-            "additional help.\n\nError Code: {:04X}-{:04X}\nError Description: {}",
-            loader_id, error_id, Loader::ResultStatus(error_id));
-        return fail_session(fmt::format("Game load failed ({:04X}-{:04X}): {}", loader_id,
-                                        error_id, Loader::ResultStatus(error_id)));
+                     "While attempting to load the ROM requested, an error occurred. Please "
+                     "refer to the Eden wiki for more information or the Eden discord for "
+                     "additional help.\n\nError Code: {:04X}-{:04X}\nError Description: {}",
+                     loader_id, error_id, Loader::ResultStatus(error_id));
+        return FailSession(state, fmt::format("Game load failed ({:04X}-{:04X}): {}", loader_id,
+                                              error_id, Loader::ResultStatus(error_id)));
     }
-
-    if (lp.use_multiplayer) {
-        if (auto member = Network::GetRoomMember().lock()) {
-            member->BindOnChatMessageReceived(OnMessageReceived);
-            member->BindOnStatusMessageReceived(OnStatusMessageReceived);
-            member->BindOnStateChanged(OnStateChanged);
-            member->BindOnError(OnNetworkError);
-            LOG_DEBUG(Network, "Start connection to {}:{} with nickname {}", lp.address, lp.port, lp.nickname);
-            member->Join(lp.nickname, lp.address.c_str(), lp.port, 0, Network::NoPreferredIP, lp.password);
-        } else {
-            LOG_ERROR(Network, "Could not access RoomMember");
-            return SDL_APP_FAILURE;
-        }
     }
+}
 
-    // Core is loaded, start the GPU (makes the GPU contexts current to this thread)
-    state->system.GPU().Start();
-    state->system.GetCpuManager().OnGpuReady();
-
-    if (Settings::values.use_disk_shader_cache.GetValue()) {
-        VideoCommon::ShaderWarm::RefreshWarmFiles(
-            state->system, state->system.GetApplicationProcessProgramID(), {});
-        state->system.Renderer().ReadRasterizer()->LoadDiskResources(
-            state->system.GetApplicationProcessProgramID(), std::stop_token{},
-            [](VideoCore::LoadCallbackStage, size_t value, size_t total) {});
+static bool ConnectMultiplayerIfRequested(const Core::LaunchParams& lp) {
+    if (!lp.use_multiplayer) {
+        return true;
     }
+    auto member = Network::GetRoomMember().lock();
+    if (!member) {
+        LOG_ERROR(Network, "Could not access RoomMember");
+        return false;
+    }
+    member->BindOnChatMessageReceived(OnMessageReceived);
+    member->BindOnStatusMessageReceived(OnStatusMessageReceived);
+    member->BindOnStateChanged(OnStateChanged);
+    member->BindOnError(OnNetworkError);
+    LOG_DEBUG(Network, "Start connection to {}:{} with nickname {}", lp.address, lp.port,
+              lp.nickname);
+    member->Join(lp.nickname, lp.address.c_str(), lp.port, 0, Network::NoPreferredIP, lp.password);
+    return true;
+}
 
-    state->system.RegisterExitCallback([state, gpui_requested] {
+static void RegisterSystemCallbacks(SdlState& state, bool gpui_requested) {
+    state.system.RegisterExitCallback([&state, gpui_requested] {
         if (gpui_requested) {
-            state->gpui_game_exit = true;
+            state.gpui_game_exit = true;
         }
     });
 
     // A game executing a program (e.g. restarting after a settings change) writes its launch state
     // to the restart handoff and quits with kRestartExitCode; the launcher boots the same file again
     // with EDEN_CLI_RESTART_HANDOFF set. Mirrors MainWindow::OnExecuteProgram.
-    state->system.RegisterExecuteProgramCallback([system = &state->system](std::size_t program_index) {
+    state.system.RegisterExecuteProgramCallback([system = &state.system](std::size_t program_index) {
         RestartHandoff handoff{
             .program_index = static_cast<s32>(program_index),
             .user_channel = system->GetUserChannel(),
@@ -1177,7 +1390,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 
     // QLaunch launched applications (should) now reload shader cache.
     static std::mutex shader_cache_reload_mutex;
-    state->system.RegisterApplicationChangedCallback([state](u64 changed_program_id) {
+    state.system.RegisterApplicationChangedCallback([&state](u64 changed_program_id) {
         if (!Settings::values.use_disk_shader_cache.GetValue()) {
             return;
         }
@@ -1186,49 +1399,161 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 
         LOG_INFO(Frontend, "Reloading disk shader cache for {:016X}", changed_program_id);
 
-        state->system.Pause();
-        state->system.GPU().WaitForIdle();
-        state->system.GPU().ObtainContext();
+        state.system.Pause();
+        state.system.GPU().WaitForIdle();
+        state.system.GPU().ObtainContext();
 
-        state->system.Renderer().ReadRasterizer()->LoadDiskResources(
+        state.system.Renderer().ReadRasterizer()->LoadDiskResources(
             changed_program_id, std::stop_token{},
             [](VideoCore::LoadCallbackStage, size_t, size_t) {});
 
-        state->system.GPU().ReleaseContext();
-        state->system.Run();
+        state.system.GPU().ReleaseContext();
+        state.system.Run();
     });
+}
 
-    if (state->gpui_session) {
-        for (std::size_t index = 0; index < Settings::values.players.GetValue().size(); ++index) {
-            state->system.HIDCore().GetEmulatedControllerByIndex(index)->SetHomeButtonEnabled(false);
-        }
-    }
-    void(state->system.Run());
-    if (state->system.DebuggerEnabled())
-        state->system.InitializeDebugger();
-
+static void StartMcpServerIfRequested([[maybe_unused]] SdlState& state,
+                                      [[maybe_unused]] const Core::LaunchParams& lp) {
 #ifdef YUZU_ENABLE_MCP
     // eden-cli starts the MCP server only when asked (--mcp), so unattended runs never collide
     // with a desktop emulator holding the port.
-    if (lp.mcp_enable) {
-        Mcp::ServerConfig mcp_config;
-        mcp_config.port = lp.mcp_port.value_or(Settings::values.mcp_port.GetValue());
-        mcp_config.allow_writes = lp.mcp_allow_writes || Settings::values.mcp_allow_writes.GetValue();
-        mcp_config.bearer_token = Settings::values.mcp_token.GetValue();
-        state->mcp_host = std::make_unique<CliMcpHost>(state->system, state->input_subsystem);
-        state->mcp_server =
-            std::make_unique<Mcp::Server>(state->system, *state->mcp_host, std::move(mcp_config));
-        if (const std::string error = state->mcp_server->Start(); !error.empty()) {
-            LOG_ERROR(Frontend, "MCP server: {}", error);
-            state->mcp_server.reset();
-        }
+    if (!lp.mcp_enable) {
+        return;
+    }
+    Mcp::ServerConfig mcp_config;
+    mcp_config.port = lp.mcp_port.value_or(Settings::values.mcp_port.GetValue());
+    mcp_config.allow_writes = lp.mcp_allow_writes || Settings::values.mcp_allow_writes.GetValue();
+    mcp_config.bearer_token = Settings::values.mcp_token.GetValue();
+    state.mcp_host = std::make_unique<CliMcpHost>(state.system, state.input_subsystem);
+    state.mcp_server =
+        std::make_unique<Mcp::Server>(state.system, *state.mcp_host, std::move(mcp_config));
+    if (const std::string error = state.mcp_server->Start(); !error.empty()) {
+        LOG_ERROR(Frontend, "MCP server: {}", error);
+        state.mcp_server.reset();
     }
 #endif
-    if (state->gpui_session) {
-        state->gpui_session->SetState(Gpui::SessionState::Running);
+}
+
+static void StartBootedSession(SdlState& state, const Core::LaunchParams& lp, bool gpui_requested) {
+    // Core is loaded, start the GPU (makes the GPU contexts current to this thread)
+    state.system.GPU().Start();
+    state.system.GetCpuManager().OnGpuReady();
+
+    if (Settings::values.use_disk_shader_cache.GetValue()) {
+#ifdef EGLANTINE_CORE_NX2
+        VideoCommon::ShaderWarm::RefreshWarmFiles(
+            state.system, state.system.GetApplicationProcessProgramID(), {});
+#endif
+        state.system.Renderer().ReadRasterizer()->LoadDiskResources(
+            state.system.GetApplicationProcessProgramID(), std::stop_token{},
+            [](VideoCore::LoadCallbackStage, size_t value, size_t total) {});
     }
+
+    RegisterSystemCallbacks(state, gpui_requested);
+
+    if (state.gpui_session) {
+        for (std::size_t index = 0; index < Settings::values.players.GetValue().size(); ++index) {
+            state.system.HIDCore().GetEmulatedControllerByIndex(index)->SetHomeButtonEnabled(false);
+        }
+    }
+    void(state.system.Run());
+    if (state.system.DebuggerEnabled()) {
+        state.system.InitializeDebugger();
+    }
+
+    StartMcpServerIfRequested(state, lp);
+
+    if (state.gpui_session) {
+        state.gpui_session->SetState(Gpui::SessionState::Running);
+    }
+}
+
+extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(WriteCrashDump);
+    const char* crash_dump_directory = std::getenv("EDEN_NX2_CRASH_DUMP");
+    const bool local_crash_dump = crash_dump_directory != nullptr && *crash_dump_directory != '\0';
+#else
+    constexpr bool local_crash_dump = false;
+#endif
+    YuzuCmd::NormalizePlatformEnv();
+
+    WideArgv wide_argv;
+    wchar_t** matched_argv_w = wide_argv.Matched(argc);
+    const GpuiLaunchMode gpui_mode = DetectGpuiLaunchMode(argc, argv);
+
+    if (const auto result =
+            TryDispatchExplicitNx2(argc, argv, wide_argv, gpui_mode.IsGpui())) {
+        return *result;
+    }
+
+    // SDL calls SDL_AppIterate back to back by default, which kept a host core at 100% polling
+    // input; 240 Hz is plenty for input and the key script.
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "240");
+    SdlState* state = new SdlState();
+    *appstate = state;
+
+    std::unique_ptr<Gpui::Session> gpui_tool_session;
+    if (!InitGpuiSession(gpui_mode, *state, gpui_tool_session)) {
+        return SDL_APP_FAILURE;
+    }
+    if (const auto result = ValidateWideArgv(*state, wide_argv, gpui_mode.IsGpui())) {
+        return *result;
+    }
+    RaiseOpenFileLimit();
+
+    if (gpui_tool_session) {
+        const bool success = RunGpuiTool(gpui_mode.tool, *gpui_tool_session, state->system, argc,
+                                         argv, matched_argv_w);
+        return success ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
+    }
+
+    if (gpui_mode.session_requested) {
+        ShiftSessionArgv(argc, argv, matched_argv_w);
+    }
+
+    if (const auto result = TryRunBuildWarm(*state, argc, argv, matched_argv_w,
+                                            gpui_mode.session_requested, local_crash_dump)) {
+        return *result;
+    }
+
+    const Core::LaunchParams lp = Core::ParseLaunchParams(state->system, argc, argv, matched_argv_w);
+    if (const auto result = ValidateLaunchParams(*state, lp, gpui_mode.session_requested)) {
+        return *result;
+    }
+    state->owned_config = std::make_unique<SdlConfig>(lp.config_path);
+    state->config = state->owned_config.get();
+
+    const BootTargetInfo target = InspectBootTarget(lp);
+    if (const auto result = TryDispatchSwitch2Title(
+            appstate, state, argc, argv, wide_argv, lp, gpui_mode.session_requested, target)) {
+        return *result;
+    }
+
+    wide_argv.Reset();
+    StartHostDiagnostics(*state, gpui_mode.session_requested, local_crash_dump);
+
+    if (target.has_boot_target && target.is_classic_cartridge) {
+        return BootClassicCartridge(*state, lp, target.extension);
+    }
+
+    if (const auto result = ConfigureAndRunCliCommands(lp)) {
+        return *result;
+    }
+    if (const auto result = InitializeSystemAndWindow(*state, lp.fullscreen)) {
+        return *result;
+    }
+    if (const auto result = LoadBootTitle(*state, lp)) {
+        return *result;
+    }
+    if (!ConnectMultiplayerIfRequested(lp)) {
+        return SDL_APP_FAILURE;
+    }
+
+    StartBootedSession(*state, lp, gpui_mode.session_requested);
     return SDL_APP_CONTINUE;
 }
+
 // EDEN_NX2_KEY_SCRIPT="seconds:code,seconds:-code,..." (or "@<file>"): press (code) or release (-code) keyboard
 // keys, by SDL scancode, that many seconds after start. Lets hidden test runs drive menus.
 double Nx2KeyClockSeconds(); // emu_window_sdl3.cpp
@@ -1332,7 +1657,11 @@ static void RunKeyScript(InputCommon::InputSubsystem& input_subsystem, Core::Sys
     }();
     static size_t next = 0;
     const double elapsed = Nx2KeyClockSeconds();
+#ifdef EGLANTINE_CORE_NX2
     const u64 frame = Core::g_nx2_present_count.load();
+#else
+    const u64 frame = 0;
+#endif
     while (next < script.size() && (script[next].frame != 0 ? script[next].frame <= frame
                                                             : script[next].seconds <= elapsed)) {
         const int code = script[next].code;
@@ -1689,6 +2018,7 @@ extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     if (gpui_session) {
         gpui_session->SetState(Gpui::SessionState::Stopped);
     }
+    Common::Log::Stop();
     if (restart_requested) {
         // SDL3 maps SDL_APP_SUCCESS to exit code 0; quit SDL ourselves to return the restart code.
         SDL_Quit();

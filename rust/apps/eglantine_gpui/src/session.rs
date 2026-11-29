@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use serde::Deserialize;
-use crate::emulator_config::EmulatorConfig;
+use crate::emulator_config::{CoreBackend, EmulatorConfig};
+use crate::host_tool;
+use crate::library::parse_system_console;
 use crate::software_keyboard::{SwkbdShowRequest, SwkbdTextCheckKind};
+use eglantine_library::ConsoleId;
+use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -122,6 +125,7 @@ pub struct GbaLaunchConfig {
 
 struct Launch {
     game: PathBuf,
+    core: CoreBackend,
     fullscreen: bool,
     config: Option<PathBuf>,
     home_key: String,
@@ -145,6 +149,26 @@ struct Host {
     reported_error: bool,
     desired_viewport: Option<ViewportRect>,
     sent_viewport: Option<ViewportRect>,
+}
+
+pub fn resolve_core(
+    console: Option<ConsoleId>,
+    system: Option<&str>,
+    override_backend: CoreBackend,
+) -> CoreBackend {
+    match override_backend {
+        CoreBackend::Nx1 => CoreBackend::Nx1,
+        CoreBackend::Nx2 => CoreBackend::Nx2,
+        CoreBackend::Auto => {
+            if console == Some(ConsoleId::Switch2)
+                || parse_system_console(system) == Some(ConsoleId::Switch2)
+            {
+                CoreBackend::Nx2
+            } else {
+                CoreBackend::Nx1
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -181,8 +205,21 @@ impl SessionClient {
         gba: GbaLaunchConfig,
         embed: Option<EmbedTarget>,
     ) -> Result<(), String> {
+        self.launch_with_embed_for_console(game, None, fullscreen, config, gba, embed)
+    }
+
+    pub fn launch_with_embed_for_console(
+        &mut self,
+        game: &Path,
+        console: Option<ConsoleId>,
+        fullscreen: bool,
+        config: Option<&Path>,
+        gba: GbaLaunchConfig,
+        embed: Option<EmbedTarget>,
+    ) -> Result<(), String> {
         self.launch_with_config(Launch {
             game: game.into(),
+            core: resolve_core(console, None, CoreBackend::Auto),
             fullscreen,
             config: config.map(Path::to_path_buf),
             home_key: "F10".into(),
@@ -224,14 +261,28 @@ impl SessionClient {
         gba: GbaLaunchConfig,
         embed: Option<EmbedTarget>,
     ) -> Result<(), String> {
+        self.launch_game_for_console(game, config, None, user_profile_override, gba, embed)
+    }
+
+    pub fn launch_game_for_console(
+        &mut self,
+        game: &Path,
+        config: &EmulatorConfig,
+        console: Option<ConsoleId>,
+        user_profile_override: Option<u8>,
+        gba: GbaLaunchConfig,
+        embed: Option<EmbedTarget>,
+    ) -> Result<(), String> {
         let (fullscreen, override_file) = config.session_file(game)?;
         let path = override_file.as_deref().unwrap_or(config.path()).to_path_buf();
         let user_profile = user_profile_override.or_else(|| {
             let profile = config.user_profile();
             (profile != 0).then_some(profile)
         });
+        let core = resolve_core(console, None, config.game_core_backend(game)?);
         self.launch_with_config(Launch {
             game: game.into(),
+            core,
             fullscreen,
             config: Some(path),
             home_key: config.home_key().to_owned(),
@@ -257,61 +308,7 @@ impl SessionClient {
     }
 
     fn start(&mut self, launch: Launch) -> Result<(), String> {
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?
-            .with_file_name(format!("eden-cli{}", std::env::consts::EXE_SUFFIX));
-        let mut command = Command::new(&executable);
-        command.arg("--gpui-session").arg("-g").arg(&launch.game);
-        command.env_remove("EDEN_CLI_RESTART_HANDOFF");
-        command.env("EGLANTINE_GPUI_HOME_KEY", &launch.home_key);
-        command.env("EGLANTINE_GPUI_HOME_BUTTON", &launch.home_button);
-        if let Some(bios) = &launch.gba.bios_path {
-            command.env("EGLANTINE_GPUI_GBA_BIOS", bios);
-        } else {
-            command.env_remove("EGLANTINE_GPUI_GBA_BIOS");
-        }
-        command.env(
-            "EGLANTINE_GPUI_GBA_COLOR_CORRECTION",
-            if launch.gba.color_correction { "1" } else { "0" },
-        );
-        command.env(
-            "EGLANTINE_GPUI_GBA_INTERFRAME_BLENDING",
-            if launch.gba.interframe_blending { "1" } else { "0" },
-        );
-        if !launch.gba.cheats.is_empty() {
-            command.env("EGLANTINE_GPUI_GBA_CHEATS", launch.gba.cheats.join(";"));
-        } else {
-            command.env_remove("EGLANTINE_GPUI_GBA_CHEATS");
-        }
-        if launch.handoff {
-            command.env("EDEN_CLI_RESTART_HANDOFF", "1");
-        }
-        if let Some(handoff) = &launch.ble_handoff {
-            command.env("EGLANTINE_SWITCH2_BLE_HANDOFF", handoff);
-        } else {
-            command.env_remove("EGLANTINE_SWITCH2_BLE_HANDOFF");
-        }
-        if let Some(embed) = launch.embed {
-            command.env("EGLANTINE_GPUI_PARENT_HWND", embed.parent_window.to_string());
-            command.env(
-                "EGLANTINE_GPUI_VIEWPORT",
-                format!(
-                    "{},{},{},{}",
-                    embed.viewport.x, embed.viewport.y, embed.viewport.width, embed.viewport.height
-                ),
-            );
-        } else {
-            command.env_remove("EGLANTINE_GPUI_PARENT_HWND");
-            command.env_remove("EGLANTINE_GPUI_VIEWPORT");
-            if launch.fullscreen {
-                command.arg("-f");
-            }
-        }
-        if let Some(profile) = launch.user_profile {
-            command.arg("-u").arg(profile.to_string());
-        }
-        if let Some(config) = &launch.config {
-            command.arg("-c").arg(config);
-        }
+        let (executable, mut command) = build_command(&launch, None)?;
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
             .map_err(|error| format!("Could not start {}: {error}", executable.display()))?;
         let stdout = child.stdout.take().expect("piped host stdout");
@@ -477,8 +474,8 @@ impl SessionClient {
                         .filter(|viewport| host.sent_viewport != Some(*viewport))
                 })
                 .flatten();
-                if let Some(viewport) = pending_viewport {
-                    if self
+                if let Some(viewport) = pending_viewport
+                    && self
                         .send_fields(
                             "set_viewport",
                             None,
@@ -490,10 +487,9 @@ impl SessionClient {
                             }),
                         )
                         .is_ok()
-                        && let Some(host) = &mut self.host
-                    {
-                        host.sent_viewport = Some(viewport);
-                    }
+                    && let Some(host) = &mut self.host
+                {
+                    host.sent_viewport = Some(viewport);
                 }
                 return events;
             }
@@ -624,6 +620,67 @@ impl Drop for SessionClient {
     }
 }
 
+fn build_command(launch: &Launch, current_exe: Option<&Path>) -> Result<(PathBuf, Command), String> {
+    let executable = match current_exe {
+        Some(path) => host_tool::executable_for_core_from(path, launch.core),
+        None => host_tool::executable_for_core(launch.core)?,
+    };
+    let mut command = Command::new(&executable);
+    command.arg("--gpui-session").arg("-g").arg(&launch.game);
+    command.env_remove("EDEN_CLI_RESTART_HANDOFF");
+    command.env("EGLANTINE_GPUI_HOME_KEY", &launch.home_key);
+    command.env("EGLANTINE_GPUI_HOME_BUTTON", &launch.home_button);
+    if let Some(bios) = &launch.gba.bios_path {
+        command.env("EGLANTINE_GPUI_GBA_BIOS", bios);
+    } else {
+        command.env_remove("EGLANTINE_GPUI_GBA_BIOS");
+    }
+    command.env(
+        "EGLANTINE_GPUI_GBA_COLOR_CORRECTION",
+        if launch.gba.color_correction { "1" } else { "0" },
+    );
+    command.env(
+        "EGLANTINE_GPUI_GBA_INTERFRAME_BLENDING",
+        if launch.gba.interframe_blending { "1" } else { "0" },
+    );
+    if !launch.gba.cheats.is_empty() {
+        command.env("EGLANTINE_GPUI_GBA_CHEATS", launch.gba.cheats.join(";"));
+    } else {
+        command.env_remove("EGLANTINE_GPUI_GBA_CHEATS");
+    }
+    if launch.handoff {
+        command.env("EDEN_CLI_RESTART_HANDOFF", "1");
+    }
+    if let Some(handoff) = &launch.ble_handoff {
+        command.env("EGLANTINE_SWITCH2_BLE_HANDOFF", handoff);
+    } else {
+        command.env_remove("EGLANTINE_SWITCH2_BLE_HANDOFF");
+    }
+    if let Some(embed) = launch.embed {
+        command.env("EGLANTINE_GPUI_PARENT_HWND", embed.parent_window.to_string());
+        command.env(
+            "EGLANTINE_GPUI_VIEWPORT",
+            format!(
+                "{},{},{},{}",
+                embed.viewport.x, embed.viewport.y, embed.viewport.width, embed.viewport.height
+            ),
+        );
+    } else {
+        command.env_remove("EGLANTINE_GPUI_PARENT_HWND");
+        command.env_remove("EGLANTINE_GPUI_VIEWPORT");
+        if launch.fullscreen {
+            command.arg("-f");
+        }
+    }
+    if let Some(profile) = launch.user_profile {
+        command.arg("-u").arg(profile.to_string());
+    }
+    if let Some(config) = &launch.config {
+        command.arg("-c").arg(config);
+    }
+    Ok((executable, command))
+}
+
 fn build_command_line(id: u64, command: &str, mut extra: serde_json::Value) -> Result<String, String> {
     let obj = extra.as_object_mut().ok_or("Session command payload must be an object")?;
     obj.insert("version".into(), serde_json::json!(PROTOCOL));
@@ -740,5 +797,87 @@ mod tests {
         let decoded_cancel: serde_json::Value = serde_json::from_str(&cancel).unwrap();
         assert_eq!(decoded_cancel["command"], "swkbd_cancel");
         assert_eq!(decoded_cancel["request_id"], 3);
+    }
+
+    #[test]
+    fn routes_confirmed_switch2_and_respects_core_overrides() {
+        assert_eq!(
+            resolve_core(Some(ConsoleId::Switch2), None, CoreBackend::Auto),
+            CoreBackend::Nx2
+        );
+        assert_eq!(
+            resolve_core(None, Some("Switch 2"), CoreBackend::Auto),
+            CoreBackend::Nx2
+        );
+        assert_eq!(
+            resolve_core(None, Some("switch-2"), CoreBackend::Auto),
+            CoreBackend::Nx2
+        );
+        assert_eq!(
+            resolve_core(Some(ConsoleId::Switch), None, CoreBackend::Auto),
+            CoreBackend::Nx1
+        );
+        assert_eq!(
+            resolve_core(Some(ConsoleId::GameBoyAdvance), None, CoreBackend::Auto),
+            CoreBackend::Nx1
+        );
+        assert_eq!(
+            resolve_core(None, None, CoreBackend::Auto),
+            CoreBackend::Nx1
+        );
+
+        assert_eq!(
+            resolve_core(Some(ConsoleId::Switch2), Some("Switch 2"), CoreBackend::Nx1),
+            CoreBackend::Nx1
+        );
+        assert_eq!(
+            resolve_core(Some(ConsoleId::Switch), None, CoreBackend::Nx2),
+            CoreBackend::Nx2
+        );
+        assert_eq!(
+            resolve_core(None, None, CoreBackend::Nx2),
+            CoreBackend::Nx2
+        );
+    }
+
+    #[test]
+    fn builds_session_command_for_resolved_core() {
+        let current = Path::new("/opt/eglantine/bin")
+            .join(format!("eglantine{}", std::env::consts::EXE_SUFFIX));
+        let make_launch = |core| Launch {
+            game: PathBuf::from("games/demo.nsp"),
+            core,
+            fullscreen: false,
+            config: None,
+            home_key: "F10".into(),
+            home_button: "guide".into(),
+            user_profile: None,
+            handoff: false,
+            gba: GbaLaunchConfig::default(),
+            embed: None,
+            ble_handoff: None,
+            _override_file: None,
+        };
+
+        let (nx2_exe, nx2_cmd) =
+            build_command(&make_launch(CoreBackend::Nx2), Some(&current)).unwrap();
+        assert_eq!(
+            nx2_exe.file_name().unwrap().to_string_lossy(),
+            format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
+        );
+        assert_eq!(nx2_cmd.get_program(), nx2_exe.as_os_str());
+        let args: Vec<_> = nx2_cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["--gpui-session", "-g", "games/demo.nsp"]);
+
+        let (nx1_exe, nx1_cmd) =
+            build_command(&make_launch(CoreBackend::Nx1), Some(&current)).unwrap();
+        assert_eq!(
+            nx1_exe.file_name().unwrap().to_string_lossy(),
+            format!("eden-cli{}", std::env::consts::EXE_SUFFIX)
+        );
+        assert_eq!(nx1_cmd.get_program(), nx1_exe.as_os_str());
     }
 }

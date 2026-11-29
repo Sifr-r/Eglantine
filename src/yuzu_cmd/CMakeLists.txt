@@ -27,7 +27,9 @@ else()
     set(OPENGL_SOURCES "")
 endif()
 
-add_executable(yuzu-cmd
+set(YUZU_CMD_HOST_SOURCES
+    core_dispatch.cpp
+    core_dispatch.h
     emu_window/embedded_window.cpp
     emu_window/embedded_window.h
     emu_window/emu_window_sdl3.cpp
@@ -53,8 +55,69 @@ add_executable(yuzu-cmd
     ${OPENGL_SOURCES}
 )
 
-target_link_libraries(yuzu-cmd PRIVATE classic_cartridge common core input_common frontend_common video_core
-    nlohmann_json::nlohmann_json)
+create_resource("../../dist/eden.bmp" "yuzu_cmd/yuzu_icon.h" "yuzu_icon")
+
+function(configure_sdl_host_target target_name core_target video_core_target frontend_common_target input_common_target hid_core_target mcp_target)
+    target_link_libraries(${target_name} PRIVATE
+        classic_cartridge
+        common
+        ${core_target}
+        ${input_common_target}
+        ${frontend_common_target}
+        ${video_core_target}
+        nlohmann_json::nlohmann_json
+    )
+
+    if (ENABLE_MCP_SERVER)
+        target_sources(${target_name} PRIVATE mcp_host_cli.cpp mcp_host_cli.h)
+        target_link_libraries(${target_name} PRIVATE ${mcp_target} ${hid_core_target})
+        target_compile_definitions(${target_name} PRIVATE YUZU_ENABLE_MCP)
+    endif()
+    if (ENABLE_OPENGL)
+        target_link_libraries(${target_name} PRIVATE glad)
+    endif()
+    target_link_libraries(${target_name} PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads SDL3::SDL3)
+    target_include_directories(${target_name} PRIVATE ${RESOURCES_DIR})
+
+    add_custom_command(TARGET ${target_name} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/dist/nx2_switches.txt" "$<TARGET_FILE_DIR:${target_name}>/nx2_switches.txt"
+        VERBATIM)
+
+    if(UNIX AND NOT APPLE)
+        install(TARGETS ${target_name})
+    endif()
+
+    if(WIN32)
+        # compile as a win32 gui application instead of a console application
+        if(MSVC)
+            # SDL's main implementation provides wmain when UNICODE is defined, which src/CMakeLists.txt
+            # does for cl.exe but not for clang-cl; forcing mainCRTStartup failed to link with cl.exe.
+            if(CXX_CLANG)
+                set(YUZU_CMD_ENTRY mainCRTStartup)
+            else()
+                set(YUZU_CMD_ENTRY wmainCRTStartup)
+            endif()
+            set_target_properties(${target_name} PROPERTIES LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:${YUZU_CMD_ENTRY}")
+        elseif(MINGW)
+            set_target_properties(${target_name} PROPERTIES LINK_FLAGS_RELEASE "-Wl,--subsystem,windows")
+        endif()
+    endif()
+
+    create_target_directory_groups(${target_name})
+
+    # needed for vma
+    if (NOT MSVC)
+        target_compile_options(${target_name} PRIVATE
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-conversion>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-variable>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
+    endif()
+endfunction()
+
+add_executable(yuzu-cmd ${YUZU_CMD_HOST_SOURCES})
+configure_sdl_host_target(yuzu-cmd nx1_core nx1_video_core nx1_frontend_common nx1_input_common nx1_hid_core nx1_mcp)
 
 if(TARGET classic_runtime)
     target_sources(yuzu-cmd PRIVATE classic_session.cpp classic_session.h)
@@ -68,53 +131,7 @@ if(TARGET classic_runtime)
     install(DIRECTORY "${PROJECT_BINARY_DIR}/classic-notices/" DESTINATION "share/licenses/eglantine/classic")
 endif()
 
-if (ENABLE_MCP_SERVER)
-    target_sources(yuzu-cmd PRIVATE mcp_host_cli.cpp mcp_host_cli.h)
-    target_link_libraries(yuzu-cmd PRIVATE mcp hid_core)
-    target_compile_definitions(yuzu-cmd PRIVATE YUZU_ENABLE_MCP)
-endif()
-if (ENABLE_OPENGL)
-    target_link_libraries(yuzu-cmd PRIVATE glad)
-endif()
-target_link_libraries(yuzu-cmd PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads)
-
-create_resource("../../dist/eden.bmp" "yuzu_cmd/yuzu_icon.h" "yuzu_icon")
-target_include_directories(yuzu-cmd PRIVATE ${RESOURCES_DIR})
-
-target_link_libraries(yuzu-cmd PRIVATE SDL3::SDL3)
-
-add_custom_command(TARGET yuzu-cmd POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/dist/nx2_switches.txt" "$<TARGET_FILE_DIR:yuzu-cmd>/nx2_switches.txt"
-    VERBATIM)
-
-if(UNIX AND NOT APPLE)
-    install(TARGETS yuzu-cmd)
-endif()
-
-if(WIN32)
-    # compile as a win32 gui application instead of a console application
-    if(MSVC)
-        # SDL's main implementation provides wmain when UNICODE is defined, which src/CMakeLists.txt
-        # does for cl.exe but not for clang-cl; forcing mainCRTStartup failed to link with cl.exe.
-        if(CXX_CLANG)
-            set(YUZU_CMD_ENTRY mainCRTStartup)
-        else()
-            set(YUZU_CMD_ENTRY wmainCRTStartup)
-        endif()
-        set_target_properties(yuzu-cmd PROPERTIES LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:${YUZU_CMD_ENTRY}")
-    elseif(MINGW)
-        set_target_properties(yuzu-cmd PROPERTIES LINK_FLAGS_RELEASE "-Wl,--subsystem,windows")
-    endif()
-endif()
-
-create_target_directory_groups(yuzu-cmd)
-
-# needed for vma
-if (NOT MSVC)
-    target_compile_options(yuzu-cmd PRIVATE
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-conversion>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-variable>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
+if(TARGET nx2_core)
+    add_executable(eden-nx2 ${YUZU_CMD_HOST_SOURCES})
+    configure_sdl_host_target(eden-nx2 nx2_core nx2_video_core nx2_frontend_common nx2_input_common nx2_hid_core nx2_mcp)
 endif()

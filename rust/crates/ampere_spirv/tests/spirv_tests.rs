@@ -815,8 +815,7 @@ mod regression_tests {
         }
     }
 
-    #[test]
-    fn decoded_half_u_imm_i2f_f2i_hfma2_and_uldc_indexed_ops() {
+    fn assert_hfma2_half_forms() {
         // F0082: HFMA2 (0x431, form=2) has !wide+upper on b and wide+imm on c;
         // HFMA2 (0x831, form=4) has wide+imm on b and !wide+upper on c.
         let w1_lit = 0xbc00_bc00;
@@ -853,7 +852,9 @@ mod regression_tests {
         assert!(matches!(decode_insn(0, &hfma_relu).op, DecodedOp::Hfma2 { relu: true, .. }));
         let relu_code = [hfma_relu, exit_insn(7, false)];
         assert!(compile_shader(&default_compute_input(&relu_code)).fallback.is_some());
+    }
 
+    fn assert_uimad_and_ushf_form2() {
         // F0198: 0x4a4 UIMAD (form == 2) reads b from bits(64, 8), not words[1] & 0xff.
         let uimad = sm86(0x4a4 | (7 << 12) | (2 << 16) | (1 << 24), 0x1234_5609, 6, 0);
         match decode_insn(0, &uimad).op {
@@ -875,7 +876,9 @@ mod regression_tests {
             }
             other => panic!("unexpected USHF decode: {other:?}"),
         }
+    }
 
+    fn assert_i2f_and_f2i_variants() {
         // F0052: I2F destination/source formats and 0x906 immediate modifier suppression.
         let i2f_u8 = sm86(0x306 | (7 << 12) | (1 << 16), 2, 0x1000, 0);
         let i2f_u16 = sm86(0x306 | (7 << 12) | (1 << 16), 2, 0x0010_1000, 0);
@@ -909,7 +912,9 @@ mod regression_tests {
         ];
         let f2i_ssa = lower_to_ssa(&default_compute_input(&f2i_code)).expect("F2I SSA");
         assert!(f2i_ssa.blocks[0].insns.iter().any(|i| matches!(i.op, SsaOp::F32ConvertToS(_))));
+    }
 
+    fn assert_uldc_indexed_read() {
         // F0216: Indexed ULDC (0xabb) extracts index_reg and marks indirect cbuf read of 0x10_000 bytes.
         let uldc_idx = sm86(
             0xabb | (7 << 12) | (4 << 16) | (2 << 24),
@@ -933,6 +938,14 @@ mod regression_tests {
         assert!(uldc_ssa.info.uses_cbuf_indirect);
         assert!(uldc_ssa.info.constant_buffer_used_sizes[0] >= 0x10_000);
         assert!(uldc_ssa.blocks[0].insns.iter().any(|i| matches!(i.op, SsaOp::ReadCbufDynamic { bank: 0, .. })));
+    }
+
+    #[test]
+    fn decoded_half_u_imm_i2f_f2i_hfma2_and_uldc_indexed_ops() {
+        assert_hfma2_half_forms();
+        assert_uimad_and_ushf_form2();
+        assert_i2f_and_f2i_variants();
+        assert_uldc_indexed_read();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 // Runs the Ampere -> Maxwell lowering over raw native shader dumps and lists the rejected ones.
 //
 // build (header-only, run from the repository root):
-//   g++ -std=c++20 -O1 -w -I src -o lower_dump tools/nx2/lower_dump.cpp
+//   g++ -std=c++20 -O1 -w -I src -I src/emulation/nx2 -o lower_dump tools/nx2/lower_dump.cpp
 // usage:
 //   ./lower_dump <dump>.bin [<dump>.bin ...]
 //   ./lower_dump /path/to/shaderdumps/*.bin

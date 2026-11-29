@@ -74,6 +74,7 @@ impl Shell {
             return;
         }
         self.store_tab();
+        self.hovered_game = None;
         self.console = console;
         self.overlay = Overlay::None;
         self.searching = false;

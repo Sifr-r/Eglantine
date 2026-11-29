@@ -345,6 +345,14 @@ fs::path GetVulkanPipelineCacheDir(const fs::path& shader_dir, u64 title_id) {
     return dir;
 }
 
+fs::path GetCoreShaderDir(std::string_view core_subdir) {
+    const auto& shader_dir = GetEdenPath(EdenPath::ShaderDir);
+    if (core_subdir.empty()) {
+        return shader_dir;
+    }
+    return shader_dir / core_subdir;
+}
+
 void SetEdenPath(EdenPath eden_path, const fs::path& new_path) {
     auto& instance = PathManagerImpl::GetInstance();
     if (FS::IsDir(new_path)) {

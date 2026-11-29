@@ -4,7 +4,8 @@
 # SPDX-FileCopyrightText: 2018 yuzu Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-add_library(audio_core STATIC
+function(add_audio_core_variant target_name core_target)
+add_library(${target_name} STATIC
     adsp/adsp.cpp
     adsp/adsp.h
     adsp/mailbox.h
@@ -213,7 +214,7 @@ add_library(audio_core STATIC
 )
 
 if (MSVC)
-    target_compile_options(audio_core PRIVATE
+    target_compile_options(${target_name} PRIVATE
         /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
         /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
         /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
@@ -221,32 +222,39 @@ if (MSVC)
         /we4800 # Implicit conversion from 'type' to bool. Possible information loss
     )
 else()
-    target_compile_options(audio_core PRIVATE
+    target_compile_options(${target_name} PRIVATE
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>)
 endif()
 
-target_include_directories(audio_core PRIVATE ${OPUS_INCLUDE_DIRS})
-target_link_libraries(audio_core PUBLIC common core Opus::opus)
+target_include_directories(${target_name} PRIVATE ${OPUS_INCLUDE_DIRS})
+target_link_libraries(${target_name} PUBLIC common ${core_target} Opus::opus)
 
 if (ENABLE_CUBEB)
-    target_sources(audio_core PRIVATE
+    target_sources(${target_name} PRIVATE
         sink/cubeb_sink.cpp
         sink/cubeb_sink.h)
 
-    target_link_libraries(audio_core PRIVATE cubeb::cubeb)
-    target_compile_definitions(audio_core PRIVATE HAVE_CUBEB=1)
+    target_link_libraries(${target_name} PRIVATE cubeb::cubeb)
+    target_compile_definitions(${target_name} PRIVATE HAVE_CUBEB=1)
 endif()
 
-target_sources(audio_core PRIVATE
+target_sources(${target_name} PRIVATE
     sink/sdl3_sink.cpp
     sink/sdl3_sink.h)
 
 if(ANDROID)
-    target_link_libraries(audio_core PRIVATE eglantine-android-sdl)
+    target_link_libraries(${target_name} PRIVATE eglantine-android-sdl)
 else()
-    target_link_libraries(audio_core PRIVATE SDL3::SDL3)
+    target_link_libraries(${target_name} PRIVATE SDL3::SDL3)
 endif()
-target_compile_definitions(audio_core PRIVATE HAVE_SDL3)
+target_compile_definitions(${target_name} PRIVATE HAVE_SDL3)
 
-create_target_directory_groups(audio_core)
+create_target_directory_groups(${target_name})
+endfunction()
+
+add_audio_core_variant(nx1_audio_core nx1_core)
+add_library(audio_core ALIAS nx1_audio_core)
+if (TARGET nx2_core)
+    add_audio_core_variant(nx2_audio_core nx2_core)
+endif()

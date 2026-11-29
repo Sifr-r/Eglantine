@@ -9,20 +9,13 @@
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/hle/service/filesystem/filesystem.h"
-#include <algorithm>
-#include <array>
 #include <core/hle/service/am/frontend/applet_mii_edit.h>
-#include <string>
 
 #include "core/hle/result.h"
 #include "core/hle/service/set/settings_types.h"
 #include "core/hle/service/set/system_settings_server.h"
 
 namespace FirmwareManager {
-
-static constexpr std::array<u64, 1> FIRMWARE_REQUIRED_GAMES = {
-    0x0100152000022000ULL, // MK8DX
-};
 
 enum KeyInstallResult {
     Success,
@@ -31,26 +24,6 @@ enum KeyInstallResult {
     ErrorWrongFilename,
     ErrorFailedInit,
 };
-
-/**
- * @brief Installs any arbitrary set of keys for the emulator.
- * @param location Where the keys are located.
- * @param expected_extension What extension the file should have.
- * @return A result code for the operation.
- */
-KeyInstallResult InstallKeys(const std::string& location, const std::string& expected_extension);
-
-/**
- * \brief Check if the specified program requires firmware to run properly.
- * It is the responsibility of the frontend to properly expose this to the user.
- * \param program_id The program ID to check.
- * \return Whether or not the program requires firmware to run properly.
- */
-inline constexpr bool GameRequiresFirmware(u64 program_id)
-{
-    return std::find(FIRMWARE_REQUIRED_GAMES.begin(), FIRMWARE_REQUIRED_GAMES.end(), program_id)
-           != FIRMWARE_REQUIRED_GAMES.end();
-}
 
 enum FirmwareCheckResult {
     FirmwareGood,

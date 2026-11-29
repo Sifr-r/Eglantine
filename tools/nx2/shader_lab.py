@@ -23,6 +23,8 @@ tools/nx2/catalog/<program id>.json merged with a local copy that carries over b
 `catalog.py merge` bring them into the repo copy before a commit.
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import importlib.util
@@ -251,8 +253,7 @@ class Lab:
         self.disassembly[key] = text
         return text
 
-    def latest_frame(self):
-        """The most recently written frame capture as PNG bytes (needs ImageMagick), or None."""
+    def find_latest_frame(self) -> tuple[os.stat_result, str] | None:
         newest = None
         # The screenshots of "Capture frame" (capture-<n>.tga, in the diag folder) and, if the
         # emulator also ran with EDEN_NX2_FRAME_CAPTURE, its periodic frames.
@@ -268,6 +269,11 @@ class Lab:
                                 newest = (stamp, entry.path)
             except OSError:
                 continue
+        return newest
+
+    def latest_frame(self):
+        """The most recently written frame capture as PNG bytes (needs ImageMagick), or None."""
+        newest = self.find_latest_frame()
         if newest is None:
             return None
         stamp, source = newest
@@ -417,15 +423,36 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send("not found", "text/plain", 404)
 
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
+    def read_post_data(self) -> tuple[dict[str, object], list[str]]:
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            return self.send("bad json", "text/plain", 400)
-        keys = [key for key in ([body.get("key")] + list(body.get("keys") or [])) if key]
-        if any(not isinstance(key, str) or not KEY.match(key) for key in keys):
-            return self.send("bad key", "text/plain", 400)
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= sys.maxsize:
+                raise ValueError("Content-Length out of range")
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ValueError("incomplete body")
+            body = json.loads(data or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("body must be a JSON object")
+        except ValueError as error:
+            raise ValueError("bad json") from error
+
+        bulk_keys = body.get("keys")
+        if bulk_keys is None:
+            bulk_keys = []
+        if not isinstance(bulk_keys, list):
+            raise ValueError("bad key")
+        key = body.get("key")
+        keys = bulk_keys if key in (None, "") else [key, *bulk_keys]
+        if any(not isinstance(key, str) or not KEY.fullmatch(key) for key in keys):
+            raise ValueError("bad key")
+        return body, keys
+
+    def do_POST(self):
+        try:
+            body, keys = self.read_post_data()
+        except ValueError as error:
+            return self.send(str(error), "text/plain", 400)
         if self.path == "/api/ablate":
             self.lab.set_keys("ablate.txt", keys, bool(body.get("on")), "key ")
         elif self.path == "/api/inspect":

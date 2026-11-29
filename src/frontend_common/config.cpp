@@ -38,35 +38,6 @@ namespace FS = Common::FS;
 Config::Config(const ConfigType config_type)
     : type(config_type), global{config_type == ConfigType::GlobalConfig} {}
 
-void Config::ReadGlobalSettingEarly(const std::string& config_name,
-                                    Settings::BasicSetting& setting) {
-    const auto path = FS::GetEdenPath(FS::EdenPath::ConfigDir) / fmt::format("{}.ini", config_name);
-    FILE* fp = nullptr;
-#ifdef _WIN32
-    _wfopen_s(&fp, path.c_str(), L"rb, ccs=UTF-8");
-#else
-    fp = fopen(path.c_str(), "rb");
-#endif
-    if (fp == nullptr) {
-        return;
-    }
-    CSimpleIniA ini;
-    ini.SetUnicode(true);
-    const SI_Error rc = ini.LoadFile(fp);
-    fclose(fp);
-    if (rc < 0) {
-        return;
-    }
-    const char* const section = Settings::TranslateCategory(setting.GetCategory());
-    const std::string key = AdjustKey(setting.GetLabel());
-    if (ini.GetBoolValue(section, std::string(key).append("\\default").c_str(), true)) {
-        return;
-    }
-    if (const char* const value = ini.GetValue(section, key.c_str())) {
-        setting.LoadString(value);
-    }
-}
-
 void Config::Initialize(const std::string& config_name) {
     const std::filesystem::path fs_config_loc = FS::GetEdenPath(FS::EdenPath::ConfigDir);
     const auto config_file = fmt::format("{}.ini", config_name);
@@ -480,16 +451,6 @@ void Config::ReadRendererValues() {
     EndGroup();
 }
 
-void Config::ReadScreenshotValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Screenshots));
-
-    ReadCategory(Settings::Category::Screenshots);
-    FS::SetEdenPath(FS::EdenPath::ScreenshotsDir,
-                    ReadStringSetting(std::string("screenshot_path")));
-
-    EndGroup();
-}
-
 void Config::ReadSystemValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::System));
 
@@ -786,16 +747,6 @@ void Config::SaveRendererValues() {
     EndGroup();
 }
 
-void Config::SaveScreenshotValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Screenshots));
-
-    WriteStringSetting(std::string("screenshot_path"),
-                       FS::GetEdenPathString(FS::EdenPath::ScreenshotsDir));
-    WriteCategory(Settings::Category::Screenshots);
-
-    EndGroup();
-}
-
 void Config::SaveSystemValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::System));
 
@@ -941,16 +892,6 @@ void Config::WriteBooleanSetting(const std::string& key, const bool& value,
     WritePreparedSetting(key, AdjustOutputString(ToString(value)), string_default, use_global);
 }
 
-void Config::WriteDoubleSetting(const std::string& key, const double& value,
-                                const std::optional<double>& default_value,
-                                const std::optional<bool>& use_global) {
-    std::optional<std::string> string_default = std::nullopt;
-    if (default_value.has_value()) {
-        string_default = std::make_optional(ToString(default_value.value()));
-    }
-    WritePreparedSetting(key, AdjustOutputString(ToString(value)), string_default, use_global);
-}
-
 void Config::WriteStringSetting(const std::string& key, const std::string& value,
                                 const std::optional<std::string>& default_value,
                                 const std::optional<bool>& use_global) {
@@ -991,16 +932,6 @@ void Config::Reload() {
     ReadValues();
     // To apply default value changes
     SaveValues();
-}
-
-void Config::ClearControlPlayerValues() const {
-    // Removes the entire [Controls] section
-    const char* section = Settings::TranslateCategory(Settings::Category::Controls);
-    config->Delete(section, nullptr, true);
-}
-
-const std::string& Config::GetConfigFilePath() const {
-    return config_loc;
 }
 
 void Config::ReadCategory(const Settings::Category category) {

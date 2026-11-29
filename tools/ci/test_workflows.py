@@ -112,6 +112,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("tools/ci/test_check_docs_layout.py", py_step["run"])
         self.assertIn("tools/test_dead_code.py", py_step["run"])
         self.assertIn("tools/nx2/test_catalog.py", py_step["run"])
+        self.assertIn("tools/nx2/test_lab_ctl.py", py_step["run"])
         self.assertIn("tools/ci/license-header.sh", sc_step["run"])
 
         catch2_steps = tl["jobs"]["catch2"]["steps"]
@@ -178,8 +179,36 @@ class WorkflowConfigurationTests(unittest.TestCase):
         line = macos_lines[0]
         self.assertIn("\\`xattr -dr com.apple.quarantine eglantine.app\\`", line)
         self.assertIn("\\`eden-cli\\`", line)
+        self.assertIn("\\`eden-nx2\\`", line)
         self.assertIn("\\`Contents/MacOS\\`", line)
         self.assertIsNone(re.search(r"(?<!\\)`", line.split('"', 1)[1]))
+
+    def test_workflows_build_test_and_bundle_nx2_targets(self):
+        tl = self.workflows["test-linux.yml"]
+        build_step = next(
+            s for s in tl["jobs"]["catch2"]["steps"] if s.get("name") == "Build test executable"
+        )
+        self.assertIn("tests-nx2", build_step["run"])
+
+        bl = self.workflows["build-linux.yml"]["jobs"]["build"]["steps"]
+        for step_name in ("Build", "Package tar.gz", "Package AppImage"):
+            step = next(s for s in bl if s.get("name") == step_name)
+            self.assertIn("eden-nx2", step["run"], step_name)
+
+        bw = self.workflows["build-windows.yml"]["jobs"]
+        for job_name, step_names in (
+            ("msvc", ("Build", "Package Windows binary")),
+            ("mingw-pgo", ("Build", "Package MinGW binary")),
+        ):
+            steps = bw[job_name]["steps"]
+            for step_name in step_names:
+                step = next(s for s in steps if s.get("name") == step_name)
+                self.assertIn("eden-nx2", step["run"], f"{job_name}:{step_name}")
+
+        bm = self.workflows["build-macos.yml"]["jobs"]["build"]["steps"]
+        for step_name in ("Build", "Package macOS app"):
+            step = next(s for s in bm if s.get("name") == step_name)
+            self.assertIn("eden-nx2", step["run"], step_name)
 
 
 if __name__ == "__main__":

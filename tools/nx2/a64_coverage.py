@@ -5,6 +5,9 @@
 # Report which AArch64 encodings in NSO .text segments are not decoded by dynarmic.
 # Usage: a64_coverage.py <a64.inc> <nso> [<nso> ...]
 # The NSO files are only read.
+
+from __future__ import annotations
+
 import struct
 import sys
 from collections import Counter
@@ -12,21 +15,25 @@ from collections import Counter
 import numpy as np
 
 
-def lz4_block_decompress(src, out_size):
+def lz4_extended_length(src: bytes, offset: int, length: int) -> tuple[int, int]:
+    if length == 15:
+        while True:
+            extra = src[offset]
+            offset += 1
+            length += extra
+            if extra != 255:
+                break
+    return length, offset
+
+
+def lz4_block_decompress(src: bytes, out_size: int) -> bytes:
     dst = bytearray(out_size)
     si = di = 0
     n = len(src)
     while si < n:
         tok = src[si]
         si += 1
-        lit = tok >> 4
-        if lit == 15:
-            while True:
-                b = src[si]
-                si += 1
-                lit += b
-                if b != 255:
-                    break
+        lit, si = lz4_extended_length(src, si, tok >> 4)
         dst[di:di + lit] = src[si:si + lit]
         si += lit
         di += lit
@@ -34,14 +41,7 @@ def lz4_block_decompress(src, out_size):
             break
         off = src[si] | (src[si + 1] << 8)
         si += 2
-        ml = tok & 15
-        if ml == 15:
-            while True:
-                b = src[si]
-                si += 1
-                ml += b
-                if b != 255:
-                    break
+        ml, si = lz4_extended_length(src, si, tok & 15)
         ml += 4
         start = di - off
         if off >= ml:

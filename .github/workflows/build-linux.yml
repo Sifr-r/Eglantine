@@ -214,10 +214,10 @@ jobs:
         shell: bash
         run: |
           ccache --zero-stats
-          cmake --build build/release --target eglantine yuzu-cmd --parallel
+          cmake --build build/release --target eglantine yuzu-cmd eden-nx2 --parallel
           ccache --show-stats -vv
 
-      # Plain tar.gz with the two programs. GitHub artifacts drop the executable bit, so a tar is
+      # Plain tar.gz with the three programs. GitHub artifacts drop the executable bit, so a tar is
       # what keeps it.
       - name: Package tar.gz
         shell: bash
@@ -225,14 +225,15 @@ jobs:
           set -euo pipefail
           test -x build/release/bin/eglantine
           test -x build/release/bin/eden-cli
-          strip build/release/bin/eglantine build/release/bin/eden-cli
-          entries=(eglantine eden-cli)
+          test -x build/release/bin/eden-nx2
+          strip build/release/bin/eglantine build/release/bin/eden-cli build/release/bin/eden-nx2
+          entries=(eglantine eden-cli eden-nx2)
           if [ -d build/release/bin/licenses/classic ]; then entries+=(licenses/classic); fi
           tar -czf "eglantine-${SHA}-${PLATFORM}.tar.gz" \
             -C build/release/bin "${entries[@]}"
           ls -la "eglantine-${SHA}-${PLATFORM}.tar.gz"
 
-      # A self-contained AppImage: linuxdeploy bundles every library the two programs need except
+      # A self-contained AppImage: linuxdeploy bundles every library the programs need except
       # the base system ones (glibc, X11/Wayland client libraries, the GPU driver and Vulkan loader).
       # Runs on glibc 2.39+ systems.
       - name: Package AppImage
@@ -243,6 +244,7 @@ jobs:
           set -euo pipefail
           test -x build/release/bin/eglantine
           test -x build/release/bin/eden-cli
+          test -x build/release/bin/eden-nx2
           tools="$RUNNER_TEMP/linuxdeploy"
           mkdir -p "$tools"
           arch=$(uname -m)   # aarch64 or x86_64
@@ -280,6 +282,7 @@ jobs:
           "$tools/linuxdeploy-$arch.AppImage" --appdir AppDir \
             --executable build/release/bin/eglantine \
             --executable build/release/bin/eden-cli \
+            --executable build/release/bin/eden-nx2 \
             --desktop-file dist/dev.eglantine.eglantine.desktop \
             --icon-file "$icon" \
             --output appimage

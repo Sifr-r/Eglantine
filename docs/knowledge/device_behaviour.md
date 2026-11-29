@@ -66,7 +66,7 @@ Most-starred projects, in order: `totk-pc-recomp` (8.1K), `D2R Mobile` (5.4K),
 entry points (files, time, audio, input, movies, fonts, applets, accounts, network)"
 under the heading "what the console provided, re-implemented". `ACNHRecomp` says the
 same thing in prose: "the system services the game calls are reimplemented". This is the
-artefact to diff against `src/core/hle/service/`.
+artefact to diff against `src/emulation/nx{1,2}/core/hle/service/`.
 
 **Decompilations expose the call sites, but only partially.** `zeldaret/botw` is a
 source-level reimplementation with ~8,150 files under `src/Game/`, and it does contain
@@ -85,8 +85,8 @@ without online services, how it stores saves, which applet it opens.
 plus two headers); `ssbu-recomp` ships the same surface split as `runtime/nn*.c` (25 C
 modules plus three generated `.inc` tables and `nnpad.h`). Both line up one-to-one with
 the Switch service names, which makes them a ready-made parity table against
-`src/core/hle/service/`. Eglantine paths in the third column are relative to
-`src/core/hle/service/` unless they start with `src/`.
+`src/emulation/nx2/core/hle/service/`. Eglantine paths in the third column are relative to
+`src/emulation/nx2/core/hle/service/` unless they start with `src/`.
 
 | Recomp module | Switch service | Eglantine | State in Eglantine |
 | --- | --- | --- | --- |
@@ -150,7 +150,7 @@ through `Settings::values.use_docked_mode` (`src/common/settings.h:837`, default
 applies the update and the DLC. On Eglantine's side the Switch 2 catalogue service
 `ngc` leaves `ConfigureAutoUpdateSetting` (100) and `RequestResourceUpdateCheck` (101)
 unwired, `bcat` is 10 stubbed paths, and NUP content is recognised but **not mounted**
-(`src/core/loader/nup.h:25`).
+(`src/emulation/nx{1,2}/core/loader/nup.h:25`).
 
 **Save mounting and versioning.** `ssbu-recomp` lays its save out as a `save_data`
 folder holding `system_data.bin`, `mii`, `spirits` and `stage`, and imports from JKSV,
@@ -176,8 +176,8 @@ QLaunch, the running application and the overlay), but the HOME applet itself is
 finished — `am/service/home_menu_functions.cpp:32-33` leaves `LaunchSystemApplet` (50)
 and `LaunchStarter` (51) unwired. The default frontend applets are
 not interactive: the software keyboard submits the literal string `"Eden"`
-(`src/core/frontend/applets/software_keyboard.cpp:77,120`) and the amiibo cabinet fails
-immediately (`src/core/frontend/applets/cabinet.cpp:21-22`). Only Android installs real
+(`src/emulation/nx1/core/frontend/applets/software_keyboard.cpp:77,120`) and the amiibo cabinet fails
+immediately (`src/emulation/nx1/core/frontend/applets/cabinet.cpp:21-22`). Only Android installs real
 applet implementations; `eden-cli` always launches `AppletId::Application`
 (`src/yuzu_cmd/yuzu.cpp:849-851`), so the SDL host has no HOME menu, no keyboard UI and
 no applet UI at all, and the GPUI shell has no applet code.
@@ -238,7 +238,7 @@ truth. The efficient loop is:
    the project list with repos.
 2. For a project, list `runtime/` (the GitHub trees API answers
    `GET /repos/{owner}/{repo}/git/trees/HEAD?recursive=1` in one request) and diff the
-   module list against `src/core/hle/service/`.
+   module list against `src/emulation/nx{1,2}/core/hle/service/`.
 3. Read the project's `docs/` — ACNHRecomp's `docs/STATUS.md` is a service-by-service
    feature matrix, and `swsh-recomp` keeps runtime audits under `docs/engineering/`.
 4. Release notes and READMEs are where behavioural surprises surface in plain language

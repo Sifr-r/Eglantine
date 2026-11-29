@@ -4,7 +4,8 @@
 # SPDX-FileCopyrightText: 2018 yuzu Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-add_library(input_common STATIC
+function(add_input_common_variant target_name hid_target)
+add_library(${target_name} STATIC
     drivers/camera.cpp
     drivers/camera.h
     drivers/keyboard.cpp
@@ -38,19 +39,19 @@ add_library(input_common STATIC
 )
 
 if (MSVC)
-    target_compile_options(input_common PRIVATE
+    target_compile_options(${target_name} PRIVATE
         /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
         /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
         /we4800 # Implicit conversion from 'type' to bool. Possible information loss
     )
 else()
-    target_compile_options(input_common PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>)
+    target_compile_options(${target_name} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>)
 endif()
 
 if (ANDROID)
-    target_link_libraries(input_common PRIVATE android)
+    target_link_libraries(${target_name} PRIVATE android)
 else()
-    target_sources(input_common PRIVATE
+    target_sources(${target_name} PRIVATE
         drivers/joycon.cpp
         drivers/joycon.h
         drivers/sdl_driver.cpp
@@ -86,22 +87,29 @@ else()
         helpers/switch2_protocol/switch2_types.h
         helpers/switch2_protocol/switch2_usb.cpp)
 
-    target_link_libraries(input_common PRIVATE SDL3::SDL3)
-    target_compile_definitions(input_common PRIVATE HAVE_SDL3)
+    target_link_libraries(${target_name} PRIVATE SDL3::SDL3)
+    target_compile_definitions(${target_name} PRIVATE HAVE_SDL3)
 
     if (WIN32)
-        target_link_libraries(input_common PRIVATE windowsapp)
+        target_link_libraries(${target_name} PRIVATE windowsapp)
     endif()
 endif()
 
 if (ENABLE_LIBUSB)
-    target_sources(input_common PRIVATE
+    target_sources(${target_name} PRIVATE
         drivers/gc_adapter.cpp
         drivers/gc_adapter.h)
 
-    target_link_libraries(input_common PRIVATE libusb::usb)
-    target_compile_definitions(input_common PRIVATE ENABLE_LIBUSB)
+    target_link_libraries(${target_name} PRIVATE libusb::usb)
+    target_compile_definitions(${target_name} PRIVATE ENABLE_LIBUSB)
 endif()
 
-create_target_directory_groups(input_common)
-target_link_libraries(input_common PUBLIC hid_core PRIVATE common Boost::headers)
+create_target_directory_groups(${target_name})
+target_link_libraries(${target_name} PUBLIC ${hid_target} PRIVATE common Boost::headers)
+endfunction()
+
+add_input_common_variant(nx1_input_common nx1_hid_core)
+add_library(input_common ALIAS nx1_input_common)
+if (TARGET nx2_hid_core)
+    add_input_common_variant(nx2_input_common nx2_hid_core)
+endif()

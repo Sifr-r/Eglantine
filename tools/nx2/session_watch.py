@@ -9,7 +9,7 @@ a trigger fires (crash event, burst of unmapped guest accesses, host fault, devi
 writes a post-mortem when the server goes away. Significant events print one line each, so the
 output can be followed by a person or an agent.
 
-    python3 -I tools/nx2/session_watch.py --out DIR [--binary build/bin/eglantine] [--no-pause]
+    python3 -I tools/nx2/session_watch.py --out DIR [--binary build/bin/eden-nx2] [--no-pause]
 
 Read-only except for two opt-outs: pausing on guest corruption (--no-pause) and IPC tracing
 (--ipc-prefix, off by default). Nothing is written to the emulator otherwise.
@@ -333,7 +333,7 @@ class Watcher:
                 r = subprocess.run([journalctl, "--since", f"@{int(self.started)}", "--no-pager"],
                                    capture_output=True, text=True, timeout=30)
                 hits = [x for x in r.stdout.splitlines()
-                        if re.search(r"eglantine.*(segfault|trap)|\(eglantine\).*terminated abnormally", x)]
+                        if re.search(r"(?:eglantine|eden-nx2|eden-cli).*(segfault|trap)|\((?:eglantine|eden-nx2|eden-cli)\).*terminated abnormally", x)]
                 if r.returncode != 0 and not hits:
                     journal_lines = [f"journalctl exited with {r.returncode}"]
                 else:

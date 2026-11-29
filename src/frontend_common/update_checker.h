@@ -146,6 +146,4 @@ std::optional<Common::Net::Release> SelectUpdate(
 // Queries the releases of the running build's repository.
 CheckResult Check(Channel channel);
 
-std::optional<Common::Net::Release> GetUpdate();
-
 } // namespace UpdateChecker

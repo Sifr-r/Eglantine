@@ -357,32 +357,20 @@ impl Appearance {
     pub fn activate(&mut self, action: ThemeAction, dir: &Path, window: &Window, cx: &mut Context<Shell>) {
         self.edit = None;
         self.message = None;
-        if action == ThemeAction::PreviewScreen {
-            self.preview_screen = self.preview_screen.next();
+        if self.activate_preview_navigation(action) {
             return;
         }
-        if action == ThemeAction::ConsoleScope {
-            self.preview_screen = self::PreviewScreen::Console;
-            const SCOPES: [Option<ConsoleId>; 8] = [
-                None, Some(ConsoleId::GameBoy), Some(ConsoleId::GameBoyColor),
-                Some(ConsoleId::GameBoyAdvance), Some(ConsoleId::Ds), Some(ConsoleId::Nintendo3Ds),
-                Some(ConsoleId::Switch), Some(ConsoleId::Switch2),
-            ];
-            let index = SCOPES.iter().position(|scope| *scope == self.console_scope).unwrap_or(0);
-            self.console_scope = SCOPES[(index + 1) % SCOPES.len()];
-            return;
-        }
-        if action == ThemeAction::ConsoleComponent {
-            self.preview_screen = self::PreviewScreen::Console;
-            let parts = ThemeComponent::ALL;
-            let index = parts.iter().position(|part| *part == self.console_component).unwrap_or(0);
-            self.console_component = parts[(index + 1) % parts.len()];
-            return;
-        }
-        if matches!(action, ThemeAction::ComponentBackground | ThemeAction::ComponentText
-            | ThemeAction::ComponentFocus | ThemeAction::ComponentSelected | ThemeAction::ComponentPadding
-            | ThemeAction::ComponentCorners | ThemeAction::ResetComponent | ThemeAction::ConsoleLayoutPreset)
-        {
+        if matches!(
+            action,
+            ThemeAction::ComponentBackground
+                | ThemeAction::ComponentText
+                | ThemeAction::ComponentFocus
+                | ThemeAction::ComponentSelected
+                | ThemeAction::ComponentPadding
+                | ThemeAction::ComponentCorners
+                | ThemeAction::ResetComponent
+                | ThemeAction::ConsoleLayoutPreset
+        ) {
             self.preview_screen = self::PreviewScreen::Console;
         }
         self.begin();
@@ -390,59 +378,65 @@ impl Appearance {
             self.pick(action, window, cx);
             return;
         }
-        let draft = self.draft.as_mut().expect("begin creates a draft");
-        use ThemeAction::*;
-        let layout = &mut draft.theme.layout;
+        if self.apply_draft_action(action, dir, cx) && self.message.is_none() && !self.draft_usable {
+            self.check_preview();
+        }
+    }
+
+    fn activate_preview_navigation(&mut self, action: ThemeAction) -> bool {
         match action {
-            ConsoleLayoutPreset => {
-                if let Some(console) = self.console_scope.filter(|console| console.layout() != LibraryLayout::Existing) {
-                    let key = console.as_str();
-                    let next = match draft.theme.console_layouts.get(key) {
-                        None => Some(ConsoleLayout::List),
-                        Some(ConsoleLayout::List) => Some(ConsoleLayout::Grid),
-                        Some(ConsoleLayout::Grid) => Some(ConsoleLayout::SplitPreview),
-                        Some(ConsoleLayout::SplitPreview) => None,
-                    };
-                    if let Some(next) = next {
-                        draft.theme.console_layouts.insert(key.into(), next);
-                    } else {
-                        draft.theme.console_layouts.remove(key);
-                    }
-                    draft.theme.version = if draft.theme.has_console_overrides() { 2 } else { 1 };
-                    self.check_preview();
-                }
+            ThemeAction::PreviewScreen => {
+                self.preview_screen = self.preview_screen.next();
+                true
             }
-            ResetComponent => {
-                if let Some(console) = self.console_scope {
-                    if let Some(parts) = draft.theme.consoles.get_mut(console.as_str()) {
-                        parts.remove(&self.console_component);
-                        if parts.is_empty() {
-                            draft.theme.consoles.remove(console.as_str());
-                        }
-                    }
-                } else {
-                    draft.theme.components.remove(&self.console_component);
-                }
-                draft.theme.version = if draft.theme.has_console_overrides() { 2 } else { 1 };
-                self.check_preview();
+            ThemeAction::ConsoleScope => {
+                self.preview_screen = self::PreviewScreen::Console;
+                const SCOPES: [Option<ConsoleId>; 8] = [
+                    None, Some(ConsoleId::GameBoy), Some(ConsoleId::GameBoyColor),
+                    Some(ConsoleId::GameBoyAdvance), Some(ConsoleId::Ds), Some(ConsoleId::Nintendo3Ds),
+                    Some(ConsoleId::Switch), Some(ConsoleId::Switch2),
+                ];
+                let index = SCOPES.iter().position(|scope| *scope == self.console_scope).unwrap_or(0);
+                self.console_scope = SCOPES[(index + 1) % SCOPES.len()];
+                true
             }
+            ThemeAction::ConsoleComponent => {
+                self.preview_screen = self::PreviewScreen::Console;
+                let parts = ThemeComponent::ALL;
+                let index = parts.iter().position(|part| *part == self.console_component).unwrap_or(0);
+                self.console_component = parts[(index + 1) % parts.len()];
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_draft_action(&mut self, action: ThemeAction, dir: &Path, cx: &mut Context<Shell>) -> bool {
+        use ThemeAction::*;
+        match action {
+            ConsoleLayoutPreset => self.cycle_console_layout(),
+            ResetComponent => self.reset_console_component(),
             Duplicate => {
+                let draft = self.draft.as_mut().expect("begin creates a draft");
                 draft.theme = draft.theme.duplicate();
                 let name = draft.theme.name.clone();
                 self.check_preview();
                 if self.message.is_none() {
                     self.message = Some(format!("Duplicated as \"{name}\"."));
                 }
-                return;
+                return false;
             }
-            Apply => match draft.save_active(dir) {
-                Ok(()) => {
-                    self.active = self.draft.take().expect("saved the draft");
-                    self.draft_usable = true;
-                    self.message = Some("Theme applied.".into());
+            Apply => {
+                let result = self.draft.as_ref().expect("begin creates a draft").save_active(dir);
+                match result {
+                    Ok(()) => {
+                        self.active = self.draft.take().expect("saved the draft");
+                        self.draft_usable = true;
+                        self.message = Some("Theme applied.".into());
+                    }
+                    Err(error) => self.message = Some(error.to_string()),
                 }
-                Err(error) => self.message = Some(error.to_string()),
-            },
+            }
             Default => match ThemePackage::restore_default(dir) {
                 Ok(()) => {
                     self.active = ThemePackage::default();
@@ -454,40 +448,111 @@ impl Appearance {
                 Err(error) => self.message = Some(error.to_string()),
             },
             Discard => self.discard(cx),
-            ClearBackground | ClearFont | ClearIcon => {
-                let style = &mut draft.theme.style;
-                let id = match action {
-                    ClearBackground => style.background_asset.take(),
-                    ClearFont => {
-                        style.font_family = ThemePackage::default().theme.style.font_family;
-                        style.font_asset.take()
-                    }
-                    ClearIcon => style.icons.remove(&self.icon_target),
-                    _ => unreachable!(),
-                };
-                if let Some(id) = id {
-                    let still_in_use = style.background_asset.as_deref() == Some(&id)
-                        || style.font_asset.as_deref() == Some(&id) || style.icons.values().any(|asset| asset == &id);
-                    if !still_in_use {
-                        draft.remove_asset(&id);
-                    }
-                }
-                self.check_preview();
-                self.load_assets(cx);
+            ClearBackground | ClearFont | ClearIcon => self.clear_theme_asset(action, cx),
+            HomeMode | Shortcuts | LibraryMode | SettingsSide | PauseSide => {
+                self.apply_layout_toggle(action);
             }
-            HomeMode => layout.home_mode = match layout.home_mode {
+            MoveShortcutEarlier | MoveShortcutLater | ToggleShortcut | IconTarget => {
+                self.apply_shortcut_action(action);
+            }
+            _ => {
+                self.edit = Some((action, String::new()));
+                self.message = Some("Type a value, then press Enter. Esc cancels.".into());
+            }
+        }
+        true
+    }
+
+    fn cycle_console_layout(&mut self) {
+        let Some(console) = self.console_scope.filter(|console| console.layout() != LibraryLayout::Existing) else {
+            return;
+        };
+        let draft = self.draft.as_mut().expect("begin creates a draft");
+        let key = console.as_str();
+        let next = match draft.theme.console_layouts.get(key) {
+            None => Some(ConsoleLayout::List),
+            Some(ConsoleLayout::List) => Some(ConsoleLayout::Grid),
+            Some(ConsoleLayout::Grid) => Some(ConsoleLayout::SplitPreview),
+            Some(ConsoleLayout::SplitPreview) => None,
+        };
+        if let Some(next) = next {
+            draft.theme.console_layouts.insert(key.into(), next);
+        } else {
+            draft.theme.console_layouts.remove(key);
+        }
+        draft.theme.version = if draft.theme.has_console_overrides() { 2 } else { 1 };
+        self.check_preview();
+    }
+
+    fn reset_console_component(&mut self) {
+        let draft = self.draft.as_mut().expect("begin creates a draft");
+        if let Some(console) = self.console_scope {
+            if let Some(parts) = draft.theme.consoles.get_mut(console.as_str()) {
+                parts.remove(&self.console_component);
+                if parts.is_empty() {
+                    draft.theme.consoles.remove(console.as_str());
+                }
+            }
+        } else {
+            draft.theme.components.remove(&self.console_component);
+        }
+        draft.theme.version = if draft.theme.has_console_overrides() { 2 } else { 1 };
+        self.check_preview();
+    }
+
+    fn clear_theme_asset(&mut self, action: ThemeAction, cx: &mut Context<Shell>) {
+        let draft = self.draft.as_mut().expect("begin creates a draft");
+        let style = &mut draft.theme.style;
+        let id = match action {
+            ThemeAction::ClearBackground => style.background_asset.take(),
+            ThemeAction::ClearFont => {
+                style.font_family = ThemePackage::default().theme.style.font_family;
+                style.font_asset.take()
+            }
+            ThemeAction::ClearIcon => style.icons.remove(&self.icon_target),
+            _ => unreachable!(),
+        };
+        if let Some(id) = id {
+            let still_in_use = style.background_asset.as_deref() == Some(&id)
+                || style.font_asset.as_deref() == Some(&id)
+                || style.icons.values().any(|asset| asset == &id);
+            if !still_in_use {
+                draft.remove_asset(&id);
+            }
+        }
+        self.check_preview();
+        self.load_assets(cx);
+    }
+
+    fn apply_layout_toggle(&mut self, action: ThemeAction) {
+        let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
+        match action {
+            ThemeAction::HomeMode => layout.home_mode = match layout.home_mode {
                 eglantine_gpui::theme::HomeMode::Shelf => eglantine_gpui::theme::HomeMode::Grid,
                 eglantine_gpui::theme::HomeMode::Grid => eglantine_gpui::theme::HomeMode::Shelf,
             },
-            Shortcuts => layout.home_navigation = match layout.home_navigation {
+            ThemeAction::Shortcuts => layout.home_navigation = match layout.home_navigation {
                 Placement::Below => Placement::Left,
                 Placement::Left => Placement::Right,
                 Placement::Right => Placement::Below,
             },
-            MoveShortcutEarlier | MoveShortcutLater => {
+            ThemeAction::LibraryMode => layout.library_mode = match layout.library_mode {
+                eglantine_gpui::theme::LibraryMode::List => eglantine_gpui::theme::LibraryMode::Grid,
+                eglantine_gpui::theme::LibraryMode::Grid => eglantine_gpui::theme::LibraryMode::List,
+            },
+            ThemeAction::SettingsSide => layout.settings_side = opposite(layout.settings_side),
+            ThemeAction::PauseSide => layout.pause_side = opposite(layout.pause_side),
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply_shortcut_action(&mut self, action: ThemeAction) {
+        let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
+        match action {
+            ThemeAction::MoveShortcutEarlier | ThemeAction::MoveShortcutLater => {
                 let shortcuts = &mut layout.home_shortcuts;
                 if let Some(index) = shortcuts.iter().position(|item| *item == self.icon_target) {
-                    let destination = if action == MoveShortcutEarlier {
+                    let destination = if action == ThemeAction::MoveShortcutEarlier {
                         index.saturating_sub(1)
                     } else {
                         (index + 1).min(shortcuts.len() - 1)
@@ -495,7 +560,7 @@ impl Appearance {
                     shortcuts.swap(index, destination);
                 }
             }
-            ToggleShortcut => {
+            ThemeAction::ToggleShortcut => {
                 if self.icon_target == ComponentId::Settings {
                     self.message = Some("Settings stays on Home so every theme can be edited.".into());
                 } else if let Some(index) = layout.home_shortcuts.iter().position(|item| *item == self.icon_target) {
@@ -504,24 +569,12 @@ impl Appearance {
                     layout.home_shortcuts.push(self.icon_target);
                 }
             }
-            LibraryMode => layout.library_mode = match layout.library_mode {
-                eglantine_gpui::theme::LibraryMode::List => eglantine_gpui::theme::LibraryMode::Grid,
-                eglantine_gpui::theme::LibraryMode::Grid => eglantine_gpui::theme::LibraryMode::List,
-            },
-            SettingsSide => layout.settings_side = opposite(layout.settings_side),
-            PauseSide => layout.pause_side = opposite(layout.pause_side),
-            IconTarget => {
+            ThemeAction::IconTarget => {
                 let options = ThemePackage::default().theme.layout.home_shortcuts;
                 self.icon_target = options.iter().position(|item| *item == self.icon_target)
                     .and_then(|index| options.get(index + 1)).copied().unwrap_or(options[0]);
             }
-            _ => {
-                self.edit = Some((action, String::new()));
-                self.message = Some("Type a value, then press Enter. Esc cancels.".into());
-            }
-        }
-        if self.message.is_none() && !self.draft_usable {
-            self.check_preview();
+            _ => unreachable!(),
         }
     }
 

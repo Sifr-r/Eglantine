@@ -18,37 +18,51 @@ constexpr u64 current_frame = 10;
 
 } // namespace
 
-TEST_CASE("ImageBase: a target written this frame is redrawn", "[nx2_memory]") {
-    ImageBase image{NullImageParams{}};
-    image.first_written_frame = current_frame;
-    image.last_written_frame = current_frame;
-    REQUIRE(image.RedrawnEveryFrame(current_frame));
-}
-
 TEST_CASE("ImageBase: a target written last frame is redrawn", "[nx2_memory]") {
     ImageBase image{NullImageParams{}};
-    image.first_written_frame = current_frame - 1;
-    image.last_written_frame = current_frame - 1;
+    image.RecordGpuWrite(current_frame - 1);
+    REQUIRE(image.RedrawnEveryFrame(current_frame));
+    image.RecordGpuWrite(current_frame);
     REQUIRE(image.RedrawnEveryFrame(current_frame));
 }
 
-TEST_CASE("ImageBase: a target not written for two frames is not redrawn", "[nx2_memory]") {
+TEST_CASE("ImageBase: double- and triple-buffered targets are redrawn", "[nx2_memory]") {
     ImageBase image{NullImageParams{}};
-    image.first_written_frame = 1;
-    image.last_written_frame = current_frame - 2;
+    image.RecordGpuWrite(current_frame - 2);
+    REQUIRE(image.RedrawnEveryFrame(current_frame));
+    image.RecordGpuWrite(current_frame);
+    REQUIRE(image.RedrawnEveryFrame(current_frame));
+
+    ImageBase triple{NullImageParams{}};
+    triple.RecordGpuWrite(current_frame - 3);
+    REQUIRE(triple.RedrawnEveryFrame(current_frame));
+    triple.RecordGpuWrite(current_frame);
+    REQUIRE(triple.RedrawnEveryFrame(current_frame));
+}
+
+TEST_CASE("ImageBase: a target not written for four frames is not redrawn", "[nx2_memory]") {
+    ImageBase image{NullImageParams{}};
+    image.RecordGpuWrite(1);
+    REQUIRE_FALSE(image.RedrawnEveryFrame(current_frame));
+    image.RecordGpuWrite(current_frame);
     REQUIRE_FALSE(image.RedrawnEveryFrame(current_frame));
 }
 
-TEST_CASE("ImageBase: a target cleared this frame is not redrawn", "[nx2_memory]") {
+TEST_CASE("ImageBase: a target cleared this frame remains redrawn if written recently",
+          "[nx2_memory]") {
     ImageBase image{NullImageParams{}};
-    image.first_written_frame = current_frame - 1;
-    image.last_written_frame = current_frame - 1;
+    image.RecordGpuWrite(current_frame - 1);
     image.cleared_frame = current_frame;
-    REQUIRE_FALSE(image.RedrawnEveryFrame(current_frame));
+    REQUIRE(image.RedrawnEveryFrame(current_frame));
+    image.RecordGpuWrite(current_frame);
+    REQUIRE(image.RedrawnEveryFrame(current_frame));
 }
 
-TEST_CASE("ImageBase: a target never written is not redrawn", "[nx2_memory]") {
+TEST_CASE("ImageBase: a target written for the first time this frame is not redrawn",
+          "[nx2_memory]") {
     ImageBase image{NullImageParams{}};
+    REQUIRE_FALSE(image.RedrawnEveryFrame(current_frame));
+    image.RecordGpuWrite(current_frame);
     REQUIRE_FALSE(image.RedrawnEveryFrame(current_frame));
 }
 

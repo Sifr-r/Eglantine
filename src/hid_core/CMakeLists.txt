@@ -4,7 +4,8 @@
 # SPDX-FileCopyrightText: 2018 yuzu Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-add_library(hid_core STATIC
+function(add_hid_core_variant target_name core_target)
+add_library(${target_name} STATIC
     frontend/emulated_console.cpp
     frontend/emulated_console.h
     frontend/emulated_controller.cpp
@@ -142,7 +143,7 @@ add_library(hid_core STATIC
 )
 
 if (MSVC)
-    target_compile_options(hid_core PRIVATE
+    target_compile_options(${target_name} PRIVATE
         /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
         /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
         /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
@@ -150,12 +151,19 @@ if (MSVC)
         /we4800 # Implicit conversion from 'type' to bool. Possible information loss
     )
 else()
-    target_compile_options(hid_core PRIVATE
+    target_compile_options(${target_name} PRIVATE
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type>
         $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
 endif()
 
-create_target_directory_groups(hid_core)
-target_link_libraries(hid_core PUBLIC core)
+create_target_directory_groups(${target_name})
+target_link_libraries(${target_name} PUBLIC ${core_target})
+endfunction()
+
+add_hid_core_variant(nx1_hid_core nx1_core)
+add_library(hid_core ALIAS nx1_hid_core)
+if (TARGET nx2_core)
+    add_hid_core_variant(nx2_hid_core nx2_core)
+endif()

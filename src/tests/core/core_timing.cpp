@@ -178,6 +178,7 @@ TEST_CASE("CoreTiming leaves overdue callbacks queued when paused", "[core][core
     REQUIRE(follow_up_result.wait_for(2s) == std::future_status::ready);
 }
 
+#ifdef EGLANTINE_CORE_NX2
 TEST_CASE("CoreTiming keeps the Switch 2 guest counter independent of CPU clock",
           "[core][guest_counter]") {
     struct RestoreSettings {
@@ -211,3 +212,4 @@ TEST_CASE("CoreTiming keeps the Switch 2 guest counter independent of CPU clock"
         }
     }
 }
+#endif
