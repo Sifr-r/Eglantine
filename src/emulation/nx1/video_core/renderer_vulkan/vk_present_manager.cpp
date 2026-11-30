@@ -138,6 +138,9 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , blit_supported{CanBlitToSwapchain(device.GetPhysical(), swapchain.GetImageViewFormat())}
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
     , use_present_thread{Settings::values.async_presentation.GetValue()}
+#ifdef __ANDROID__
+    , current_render_surface{render_window.GetWindowInfo().render_surface}
+#endif
 {
     SetImageCount();
 
@@ -549,25 +552,62 @@ void PresentManager::DiscardFrame(Frame* frame) {
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
     bool requires_recreation = false;
+#ifdef __ANDROID__
+    const auto initial_window_info = render_window.GetWindowInfo();
+    if (initial_window_info.render_surface == nullptr) {
+        surface_recreation_needed = true;
+        DiscardFrame(frame);
+        return;
+    }
+    if (initial_window_info.render_surface != current_render_surface) {
+        surface_recreation_needed = true;
+    }
+    requires_recreation = surface_recreation_needed;
+#endif
 
     for (u32 attempt = 0; attempt < MAX_PRESENT_ATTEMPTS; ++attempt) {
         try {
             // Recreate surface and swapchain if needed.
             if (requires_recreation) {
 #ifdef __ANDROID__
-                surface = CreateSurface(instance, render_window.GetWindowInfo());
-#endif
+                const auto window_info = render_window.GetWindowInfo();
+                if (window_info.render_surface == nullptr) {
+                    surface_recreation_needed = true;
+                    break;
+                }
+                auto new_surface = CreateSurface(instance, window_info);
+                swapchain.Create(*new_surface, frame->width, frame->height);
+                SetImageCount();
+                surface = std::move(new_surface);
+                current_render_surface = window_info.render_surface;
+                surface_recreation_needed = false;
+#else
                 RecreateSwapchain(frame);
+#endif
             }
 
             // Draw to swapchain.
             return CopyToSwapchainImpl(frame);
         } catch (const vk::Exception& except) {
+#ifdef __ANDROID__
+            if (except.GetResult() == VK_ERROR_SURFACE_LOST_KHR) {
+                surface_recreation_needed = true;
+                requires_recreation = true;
+                continue;
+            }
+            if (except.GetResult() == VK_ERROR_INITIALIZATION_FAILED ||
+                except.GetResult() == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+                surface_recreation_needed = true;
+                break;
+            }
+            throw;
+#else
             if (except.GetResult() != VK_ERROR_SURFACE_LOST_KHR) {
                 throw;
             }
 
             requires_recreation = true;
+#endif
         }
     }
 

@@ -112,7 +112,7 @@ function analyser in the medium-term future.
 Dynarmic's intermediate representation is typed. Each microinstruction may take zero or more arguments and may
 return zero or more arguments. A subset of the microinstructions available is documented below.
 
-A complete list of microinstructions can be found in [src/dynarmic/ir/opcodes.inc](../../src/dynarmic/src/dynarmic/ir/opcodes.inc).
+A complete list of microinstructions can be found in [opcodes.inc](../../../src/dynarmic/src/dynarmic/ir/opcodes.inc).
 
 The below lists some commonly used microinstructions.
 

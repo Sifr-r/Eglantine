@@ -261,6 +261,15 @@ struct SettingInfo {
     default: usize,
 }
 
+impl SettingInfo {
+    fn choice_code(&self, index: usize) -> Result<&'static str, String> {
+        self.choices
+            .get(index)
+            .map(|(code, _)| *code)
+            .ok_or_else(|| format!("Invalid choice {index} for {}.", self.label))
+    }
+}
+
 const BOOL_CHOICES: &[Choice] = &[("false", "Off"), ("true", "On")];
 const CORE_BACKEND_CHOICES: &[Choice] = &[
     (CoreBackend::Auto.as_str(), CoreBackend::Auto.label()),
@@ -489,6 +498,10 @@ impl EmulatorSetting {
 
     pub fn label(self) -> &'static str {
         self.info().label
+    }
+
+    pub fn choice_labels(self) -> impl ExactSizeIterator<Item = &'static str> {
+        self.info().choices.iter().map(|(_, label)| *label)
     }
 
     fn info(self) -> SettingInfo {
@@ -1394,12 +1407,25 @@ impl EmulatorConfig {
             return Ok(());
         }
         // SDL may have written settings since construction. Preserve every unedited value.
-        let mut ini = read_optional(&self.path)?.unwrap_or_default();
+        let ini = read_optional(&self.path)?.unwrap_or_default();
         let info = setting.info();
         let index = value_index(&ini, &info).unwrap_or(info.default) as i32;
         let next = (index + direction.signum()).rem_euclid(info.choices.len() as i32) as usize;
-        ini.set_setting(&info, info.choices[next].0);
-        replace(&self.path, ini.as_string().as_bytes())?;
+        self.write_setting(ini, &info, info.choices[next].0)
+    }
+
+    pub fn set_choice(&mut self, setting: EmulatorSetting, index: usize) -> Result<(), String> {
+        let info = setting.info();
+        let code = info.choice_code(index)?;
+        let ini = read_optional(&self.path)?.unwrap_or_default();
+        self.write_setting(ini, &info, code)
+    }
+
+    fn write_setting(&mut self, mut ini: Ini, info: &SettingInfo, code: &str) -> Result<(), String> {
+        if ini.setting(info) != Some(code) {
+            ini.set_setting(info, code);
+            replace(&self.path, ini.as_string().as_bytes())?;
+        }
         self.ini = ini;
         Ok(())
     }
@@ -1487,17 +1513,41 @@ impl EmulatorConfig {
         if direction == 0 {
             return Ok(());
         }
-        let mut overrides = self.read_overrides()?;
-        let settings = overrides.entry(game.to_owned()).or_default();
+        let overrides = self.read_overrides()?;
         let info = setting.info();
-        let current = settings
-            .get(&setting)
+        let current = overrides
+            .get(game)
+            .and_then(|settings| settings.get(&setting))
             .and_then(|value| info.choices.iter().position(|(code, _)| code == value))
             .or_else(|| self.value_index(setting))
             .unwrap_or(info.default);
         let selected =
             (current as i32 + direction.signum()).rem_euclid(info.choices.len() as i32) as usize;
-        settings.insert(setting, info.choices[selected].0.into());
+        self.write_override(overrides, game, setting, info.choices[selected].0)
+    }
+
+    pub fn set_game_choice(
+        &self,
+        game: &Path,
+        setting: EmulatorSetting,
+        index: usize,
+    ) -> Result<(), String> {
+        let code = setting.info().choice_code(index)?;
+        self.write_override(self.read_overrides()?, game, setting, code)
+    }
+
+    fn write_override(
+        &self,
+        mut overrides: Overrides,
+        game: &Path,
+        setting: EmulatorSetting,
+        code: &str,
+    ) -> Result<(), String> {
+        let settings = overrides.entry(game.to_owned()).or_default();
+        if settings.get(&setting).is_some_and(|current| current == code) {
+            return Ok(());
+        }
+        settings.insert(setting, code.into());
         self.save_overrides(&overrides)
     }
 
@@ -1725,6 +1775,44 @@ mod tests {
             config.game_value(game, EmulatorSetting::Vsync).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn direct_choice_preserves_other_values_and_rejects_invalid_indices() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+        let setting = EmulatorSetting::Vsync;
+        let choices: Vec<_> = setting.choice_labels().collect();
+        let selected = choices.iter().position(|label| *label == "Mailbox").unwrap();
+        let mut ini = fs::read_to_string(config.path()).unwrap();
+        ini.push_str("\n[Unknown]\nvalue=preserved\n");
+        fs::write(config.path(), &ini).unwrap();
+
+        assert!(config.set_choice(setting, choices.len()).is_err());
+        assert_eq!(fs::read_to_string(config.path()).unwrap(), ini);
+        config.set_choice(setting, selected).unwrap();
+        assert_eq!(config.value(setting), "Mailbox");
+        assert_eq!(EmulatorConfig::load(scratch.path()).unwrap().value(setting), "Mailbox");
+        assert!(fs::read_to_string(config.path()).unwrap().contains("value=preserved"));
+    }
+
+    #[test]
+    fn direct_game_choice_can_use_automatic_routing_instead_of_the_global_core() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+        let game = Path::new("synthetic.nro");
+        let setting = EmulatorSetting::CoreBackend;
+        config.set_choice(setting, 1).unwrap();
+        assert!(config.set_game_choice(game, setting, 3).is_err());
+        assert!(!config.override_path().exists());
+
+        config.set_game_choice(game, EmulatorSetting::Vsync, 0).unwrap();
+        config.set_game_choice(game, setting, 0).unwrap();
+        assert_eq!(config.game_core_backend(game).unwrap(), CoreBackend::Auto);
+        assert_eq!(config.core_backend(), CoreBackend::Nx1);
+        assert!(config.game_value(game, EmulatorSetting::Vsync).unwrap().is_some());
+        config.clear_game(game, setting).unwrap();
+        assert_eq!(config.game_core_backend(game).unwrap(), CoreBackend::Nx1);
     }
 
     #[test]

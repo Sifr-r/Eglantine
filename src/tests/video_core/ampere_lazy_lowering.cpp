@@ -22,6 +22,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
 #include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/program_header.h"
@@ -442,8 +443,10 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
     fs_env.EnsureLoweredNative();
     CHECK(LowerToMaxwellInvocationCount() == 2);
 
-    // Disabling direct SM86 dynamically forces lazy lowering even on eligible compute stages.
+    // Disabling direct SM86 and native IR dynamically forces lazy lowering even on eligible compute stages.
     Vulkan::SetDirectSm86EnabledOverride(false);
+    Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
+    SCOPE_EXIT { Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt); };
     ComputeEnvironment disabled_direct_env{fix.compute, fix.memory,
                                            fix.MappedBase + fix.DirectComputeOffset, 0};
     CHECK(LowerToMaxwellInvocationCount() == 2);
@@ -556,6 +559,8 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
     REQUIRE(fallback_warm_envs.size() == 1);
 
     Vulkan::SetDirectSm86EnabledOverride(false);
+    Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
+    SCOPE_EXIT { Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt); };
     ResetLowerToMaxwellInvocationCount();
     pools.ReleaseContents();
     const auto warm_fallback = Vulkan::CompileComputeStageWithLazyFallback(

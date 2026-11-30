@@ -227,11 +227,10 @@ CPMUtil will create three lists of dependencies where `AddPackage` or similar wa
   - If the package was included as a system package, `(system)` is appended thereafter
   - Packages whose versions can't be deduced will be left as `unknown`.
 
-For an example of how this might be implemented in an application, see Eden's implementation:
+Eglantine generates a dependency metadata header from these lists.
 
 - [`dep_hashes.h.in`](../../src/dep_hashes.h.in)
 - [`GenerateDepHashes.cmake`](../../CMakeModules/GenerateDepHashes.cmake)
-- [`deps_dialog.cpp`](../../src/yuzu/deps_dialog.cpp)
 
 ## Addendum: Notes for Packagers
 

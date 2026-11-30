@@ -789,7 +789,7 @@ def main():
     call_64 = emit_call(BIT_64, names, SUFFIX_NAMES[BIT_64])
     enum_decls = build_enum_declarations()
 
-    with open("src/emulation/nx1/core/hle/kernel/svc.h", "w") as f:
+    with open("src/emulation/nx_shared/core/hle/kernel/svc.h", "w") as f:
         f.write(COPYRIGHT)
         f.write(PROLOGUE_H)
         f.write("\n".join(svc_fw_declarations))

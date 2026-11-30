@@ -278,6 +278,13 @@ constexpr size_t NUM_USER_REGS = 255;
 // of 256 (R256-R767). Only native register copies (a MOV form Maxwell code never uses) reach them.
 constexpr size_t NUM_REGS = 768;
 
+constexpr size_t UNIFORM_REG_BASE = 256;
+constexpr size_t NUM_UNIFORM_REGS = 63;
+
+[[nodiscard]] constexpr Reg UniformReg(u32 index) noexcept {
+    return index >= NUM_UNIFORM_REGS ? Reg::RZ : static_cast<Reg>(UNIFORM_REG_BASE + index);
+}
+
 [[nodiscard]] constexpr Reg operator+(Reg reg, int num) {
     if (reg == Reg::RZ) {
         // Adding or subtracting registers from RZ yields RZ

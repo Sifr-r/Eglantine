@@ -117,6 +117,7 @@ const OP_BIT_COUNT: u16 = 205;
 const OP_CONTROL_BARRIER: u16 = 224;
 const OP_MEMORY_BARRIER: u16 = 225;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
+const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_I_ADD: u16 = 234;
 const OP_ATOMIC_S_MIN: u16 = 236;
 const OP_ATOMIC_U_MIN: u16 = 237;
@@ -948,6 +949,7 @@ fn emit_ssa_insn(m: &mut SpirvModule, program: &SsaProgram, insn: &SsaInsn, ctx:
         | SsaOp::LoadSharedWord { .. }
         | SsaOp::StoreSharedWord { .. }
         | SsaOp::AtomicSharedWord { .. }
+        | SsaOp::AtomicSharedCas { .. }
         | SsaOp::LoadLocalWord { .. }
         | SsaOp::StoreLocalWord { .. } => emit_mem_and_atomic_op(m, insn, res_ty, res_id, ctx),
         SsaOp::SubgroupShuffle { .. }
@@ -1140,6 +1142,18 @@ fn emit_mem_and_atomic_op(m: &mut SpirvModule, insn: &SsaInsn, res_ty: u32, res_
             let scope = m.c_u32(SCOPE_WORKGROUP);
             let sem = m.c_u32(SEM_NONE);
             push_inst(&mut m.fn_body, atomic_spv_op(*op, false), &[res_ty, res_id, ptr, scope, sem, v[data]]);
+        }
+        SsaOp::AtomicSharedCas { word_idx, comparator, value } => {
+            let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
+            let ptr = m.alloc();
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
+            let scope = m.c_u32(SCOPE_WORKGROUP);
+            let sem = m.c_u32(SEM_NONE);
+            push_inst(
+                &mut m.fn_body,
+                OP_ATOMIC_COMPARE_EXCHANGE,
+                &[res_ty, res_id, ptr, scope, sem, sem, v[value], v[comparator]],
+            );
         }
         SsaOp::LoadLocalWord { word_idx } => {
             let (var, ptr_ty) = m.local_var.expect("local_var declared when local_bytes > 0");

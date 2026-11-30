@@ -29,7 +29,7 @@ Entry points: `CMakeLists.txt`, `tools/README.md`, `.github/workflows/source-che
 | `tools/ci/test_workflows.py` | Validates `.github/workflows` & `.github/actions` triggers, timeouts, cache wiring, and hygiene. |
 | `.github/workflows/test-linux.yml` | Reusable headless Linux Catch2 (`tests` + `tests-nx2`) + Python/script (`test_lab_ctl.py`, CI tests) workflow (`ccache` + `.cache/cpm`). |
 | `.github/workflows/source-checks.yml` | Runs tree scan, documentation-layout check, `license-header.sh` on PRs, and `test-linux.yml` on `push` (`nx2`, `nx2-experimental`) / `pull_request`. |
-| `.github/workflows/build-android.yml` | Android Gradle build (`arm64-v8a` with `adrenotools`, `nx1` via CMake aliases, + `eglantine_rs` via NDK Clang). |
+| `.github/workflows/build-android.yml` | Android Gradle build for `arm64-v8a`. The native host links `adrenotools`, NX1 through CMake aliases, and the Rust `eglantine_android` frontend. |
 | `.github/workflows/release.yml` | Trusted-checkout scan of build commit + ZIP/TAR.GZ/AppImage/macOS bundle (`build-{linux,windows,macos}.yml` ship `eden-nx2` alongside `eglantine` and `eden-cli`, plus `dist/eglantine.icns` + licenses/asset record). |
 | `.github/workflows/obsolete-on-release.yml` | Marks unpinned/unassigned/unmilestoned open issues obsolete post-release. |
 

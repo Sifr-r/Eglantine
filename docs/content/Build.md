@@ -40,13 +40,10 @@ If the configure phase fails, see the `Troubleshooting` section below. Usually, 
 
 ### Option A: Qt Creator
 
-This is the recommended GUI method for Linux, macOS, and Windows.
+Qt Creator can configure and build Eglantine as a CMake project.
 
 <details>
 <summary>Click to Open</summary>
-
-> [!WARNING]
-> On MSYS2, to use Qt Creator you are recommended to *also* install Qt from the online installer, ensuring to select the "MinGW" version.
 
 Open the CMakeLists.txt file in your cloned directory via File -> Open File or Project (Ctrl+O), if you didn't clone Eglantine via the project import tool.
 
@@ -189,11 +186,7 @@ If you are using the `UNIX Makefiles` or `Visual Studio 17 2022` as `<GENERATOR>
 cmake --build build
 ```
 
-Your compiled executable will be in:
-
-- `build/bin/eglantine.exe` for Windows,
-- `build/bin/Eglantine.app/Contents/MacOS/eglantine` for macOS,
-- and `build/bin/eglantine` for others.
+The desktop build places `eglantine` (GPUI), `eden-cli` (Switch 1 and classic SDL host), and `eden-nx2` (Switch 2 SDL host) in `build/bin/`. On Windows, each executable has an `.exe` suffix. The macOS release workflow bundles all three executables in `eglantine.app/Contents/MacOS/`.
 
 ## Scripts
 

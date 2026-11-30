@@ -4,11 +4,13 @@
 #include "yuzu_cmd/gpui_library.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "common/fs/fs_util.h"
 #include "common/hex_util.h"
@@ -42,6 +44,14 @@ std::string LowercaseExtension(const std::filesystem::path& path) {
         });
     }
     return extension;
+}
+
+bool IsExternalNintendoGameCandidate(std::string_view extension) {
+    constexpr std::array<std::string_view, 13> extensions{
+        "iso", "gcm", "rvz", "wia", "wbfs", "gcz", "ciso", "dol", "wud", "wux", "rpx", "wua",
+        "wuhb",
+    };
+    return std::ranges::find(extensions, extension) != extensions.end();
 }
 
 void ReportClassicGame(Session& session, const FileSys::VfsFile& file,
@@ -95,6 +105,7 @@ bool ScanLibrary(Session& session, Core::System& system, const std::filesystem::
         [&](const auto& path) {
             const auto extension = LowercaseExtension(path);
             return Emulation::Classic::IsClassicCartridgeExtension(extension) ||
+                   IsExternalNintendoGameCandidate(extension) ||
                    std::ranges::find(extensions, extension) != extensions.end();
         },
         [] { return false; });
@@ -115,11 +126,16 @@ bool ScanLibrary(Session& session, Core::System& system, const std::filesystem::
             continue;
         }
         const auto name = Common::FS::PathToUTF8String(canonical);
+        const auto extension = LowercaseExtension(path);
+        if (IsExternalNintendoGameCandidate(extension)) {
+            const auto title = Common::FS::PathToUTF8String(path.stem());
+            session.Game(name, title, extension, std::nullopt, {}, "nintendo-external-candidate");
+            continue;
+        }
         const auto file = filesystem->OpenFile(name, FileSys::OpenMode::Read);
         if (!file) {
             continue;
         }
-        const auto extension = LowercaseExtension(path);
         if (Emulation::Classic::IsClassicCartridgeExtension(extension)) {
             ReportClassicGame(session, *file, path, name, extension);
             continue;

@@ -83,6 +83,10 @@ bool StageCache::Recorder::IsNativeProgram() const {
     return inner.IsNativeProgram();
 }
 
+std::span<const Shader::Ampere::Instruction> StageCache::Recorder::NativeInstructions() const {
+    return inner.NativeInstructions();
+}
+
 bool StageCache::Recorder::IsCbufStorageBufferPointer(u32 index, u32 offset) {
     return Log(StoragePointer, index, offset, 0, inner.IsCbufStorageBufferPointer(index, offset)) != 0;
 }

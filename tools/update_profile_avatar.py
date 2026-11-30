@@ -6,17 +6,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Regenerate the built-in user avatar JPEG from dist/eden_profile.jpg.
 
-The default user avatar is compiled in, not loaded from disk: the JPEG bytes live in
-Core::Constants::ACCOUNT_BACKUP_JPEG in src/core/constants.cpp, with the length in
-src/core/constants.h. Editing dist/eden_profile.jpg and rebuilding does nothing until this
-script has pasted the new bytes into the array.
+Both emulation cores compile the default user avatar into
+Core::Constants::ACCOUNT_BACKUP_JPEG in their core/constants.cpp files, with the length in
+core/constants.h.
 
-    python3 -I tools/update_profile_avatar.py           # rewrite the array from the jpg
-    python3 -I tools/update_profile_avatar.py --check    # exit 1 if the array is out of sync
+    python3 -I tools/update_profile_avatar.py           # synchronize both cores
+    python3 -I tools/update_profile_avatar.py --check    # exit 1 if either core is out of sync
 
 Constraints the image must satisfy:
 
-  * valid JPEG - the array is handed to the Qt frontend and to the guest as-is.
+  * valid JPEG - the guest can receive the array as-is.
   * at most 0x20000 bytes - acc.cpp's LoadImage fallback writes the array to the guest without
     running it through SanitizeJPEGImageSize, so an oversized avatar is rejected in-game.
   * 256x256 - the size the guest profile expects; other sizes are rescaled by the guest path
@@ -30,17 +29,16 @@ import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 JPEG_PATH = REPO_ROOT / "dist" / "eden_profile.jpg"
-CPP_PATH = REPO_ROOT / "src" / "core" / "constants.cpp"
-HEADER_PATH = REPO_ROOT / "src" / "core" / "constants.h"
+CORE_DIRS = tuple(REPO_ROOT / "src" / "emulation" / core / "core" for core in ("nx1", "nx2"))
 
 MAX_JPEG_SIZE = 0x20000
 PROFILE_DIMENSIONS = 256
 BYTES_PER_LINE = 16
 
 CPP_ARRAY_RE = re.compile(
-    r"const std::array<u8, \d+> ACCOUNT_BACKUP_JPEG\{.*?\n        \}\};", re.DOTALL
+    r"const std::array<u8, (\d+)> ACCOUNT_BACKUP_JPEG\{.*?\r?\n        \}\};", re.DOTALL
 )
-HEADER_SIZE_RE = re.compile(r"extern const std::array<u8, \d+> ACCOUNT_BACKUP_JPEG;")
+HEADER_SIZE_RE = re.compile(r"extern const std::array<u8, (\d+)> ACCOUNT_BACKUP_JPEG;")
 JPEG_SOI = b"\xff\xd8"
 JPEG_SOF_MARKERS = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 
@@ -77,13 +75,8 @@ def array_literal(data: bytes) -> str:
     )
 
 
-def embedded_bytes() -> bytes:
-    """The bytes currently pasted into constants.cpp."""
-    text = CPP_PATH.read_text()
-    match = CPP_ARRAY_RE.search(text)
-    if match is None:
-        sys.exit(f"{CPP_PATH}: ACCOUNT_BACKUP_JPEG array not found")
-    return bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", match.group(0)))
+def embedded_bytes(array: str) -> bytes:
+    return bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", array))
 
 
 def main() -> int:
@@ -111,40 +104,50 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    current = embedded_bytes()
-    if args.check:
-        if current == data:
-            print(f"{CPP_PATH.name} matches {JPEG_PATH.name} ({len(data)} bytes)")
-            return 0
-        print(
-            f"{CPP_PATH.name} is out of sync with {JPEG_PATH.name}: embedded {len(current)} "
-            f"bytes, jpg {len(data)} bytes. Run tools/update_profile_avatar.py",
-            file=sys.stderr,
-        )
+    literal = array_literal(data)
+    if CPP_ARRAY_RE.fullmatch(literal) is None or embedded_bytes(literal) != data:
+        sys.exit("generated ACCOUNT_BACKUP_JPEG array failed the round-trip check")
+    declaration = f"extern const std::array<u8, {len(data)}> ACCOUNT_BACKUP_JPEG;"
+
+    updates: list[tuple[pathlib.Path, str]] = []
+    for core in CORE_DIRS:
+        cpp_path = core / "constants.cpp"
+        header_path = core / "constants.h"
+        cpp_text = cpp_path.read_bytes().decode("utf-8")
+        header_text = header_path.read_bytes().decode("utf-8")
+        array = CPP_ARRAY_RE.search(cpp_text)
+        size = HEADER_SIZE_RE.search(header_text)
+        if array is None:
+            sys.exit(f"{cpp_path}: ACCOUNT_BACKUP_JPEG array not found")
+        if size is None:
+            sys.exit(f"{header_path}: ACCOUNT_BACKUP_JPEG declaration not found")
+
+        if int(array.group(1)) != len(data) or embedded_bytes(array.group(0)) != data:
+            replacement = literal.replace("\n", "\r\n") if "\r\n" in array.group(0) else literal
+            updated_cpp = cpp_text[:array.start()] + replacement + cpp_text[array.end():]
+            updates.append((cpp_path, updated_cpp))
+        if int(size.group(1)) != len(data):
+            updated_header = header_text[:size.start()] + declaration + header_text[size.end():]
+            updates.append((header_path, updated_header))
+
+    if args.check and updates:
+        for path, _ in updates:
+            print(
+                f"{path.relative_to(REPO_ROOT)} is out of sync with {JPEG_PATH.name}. "
+                "Run tools/update_profile_avatar.py",
+                file=sys.stderr,
+            )
         return 1
 
-    cpp_text = CPP_PATH.read_text()
-    if CPP_ARRAY_RE.search(cpp_text) is None:
-        sys.exit(f"{CPP_PATH}: ACCOUNT_BACKUP_JPEG array not found")
-    new_cpp_text = CPP_ARRAY_RE.sub(lambda _: array_literal(data), cpp_text, count=1)
-    if CPP_ARRAY_RE.search(new_cpp_text) is None:
-        sys.exit("generated array does not parse back; refusing to write it")
-    CPP_PATH.write_text(new_cpp_text)
-
-    header_text = HEADER_PATH.read_text()
-    if HEADER_SIZE_RE.search(header_text) is None:
-        sys.exit(f"{HEADER_PATH}: ACCOUNT_BACKUP_JPEG declaration not found")
-    HEADER_PATH.write_text(
-        HEADER_SIZE_RE.sub(
-            f"extern const std::array<u8, {len(data)}> ACCOUNT_BACKUP_JPEG;", header_text, count=1
-        )
-    )
-
-    if embedded_bytes() != data:
-        sys.exit("round-trip check failed: constants.cpp does not hold the jpg bytes")
-    print(f"pasted {len(data)} bytes of {JPEG_PATH.name} into {CPP_PATH.relative_to(REPO_ROOT)}")
+    for path, content in updates:
+        path.write_bytes(content.encode("utf-8"))
+        print(f"updated {path.relative_to(REPO_ROOT)}")
+    print(f"Both cores match {JPEG_PATH.name} ({len(data)} bytes)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        sys.exit(f"Could not synchronize the profile avatar: {error}")

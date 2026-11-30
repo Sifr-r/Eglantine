@@ -47,10 +47,6 @@ u32 BasicSetting::Specialization() const {
     return specialization;
 }
 
-BasicSetting* BasicSetting::PairedSetting() const {
-    return other_setting;
-}
-
 const std::string& BasicSetting::GetLabel() const {
     return label;
 }

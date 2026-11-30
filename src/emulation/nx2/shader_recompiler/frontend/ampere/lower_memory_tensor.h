@@ -105,6 +105,35 @@ inline StepOutcome LowerAtoms(LoweringState& s) {
     return StepOutcome::Continue;
 }
 
+inline StepOutcome LowerAtomsCas(LoweringState& s) {
+    const u32 stride = s.insn.Bits(78, 2);
+    const u32 offset = s.insn.Bits(40, 24);
+    const u32 operation = s.insn.Bits(87, 4);
+    if ((s.insn.words[2] & ~0x0180c0ffU) || (operation != 0 && operation != 3) || (offset & 3)) {
+        return s.Fail("native shared compare-and-swap mode");
+    }
+    u32 address = s.insn.Bits(24, 8);
+    if (stride && address != 255) {
+        s.Emit(0x3848000000000000ULL | s.predicate | 252 | (u64{address} << 8) |
+               (u64{stride + 1} << 20));
+        address = 252;
+    }
+    s.MovPred(250, s.insn.Bits(32, 8));
+    s.MovPred(251, s.insn.Bits(64, 8));
+    const bool spin = operation == 3;
+    s.Emit(0xee40000000000000ULL | s.predicate | (spin ? 252 : s.dest) | (u64{address} << 8) |
+           (u64{250} << 20) | (u64{offset >> 2} << 30));
+    if (spin && s.dest != 255) {
+        s.Emit(0x5c40000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{250} << 20) |
+               (u64{2} << 41) | (u64{7} << 48));
+        s.Emit(0x3820000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{1} << 20) |
+               (u64{7} << 39));
+        s.Emit(0x0400000000000000ULL | s.predicate | s.dest | (u64{252} << 8) | (u64{1} << 20) |
+               (u64{2} << 53));
+    }
+    return StepOutcome::Continue;
+}
+
 inline StepOutcome LowerAtomg(LoweringState& s) {
     const s32 offset = static_cast<s32>(s.insn.Bits(40, 24) << 8) >> 8;
     u32 address{};
@@ -498,6 +527,8 @@ inline std::optional<StepOutcome> TryLowerMemoryOrTensorOp(LoweringState& s) {
         return LowerGlobalRed(s);
     case 0xf8c: case 0x38c:
         return LowerAtoms(s);
+    case 0x38d:
+        return LowerAtomsCas(s);
     case 0x3a8: case 0x9a8:
         return LowerAtomg(s);
     case 0x388: case 0x984: case 0x988:

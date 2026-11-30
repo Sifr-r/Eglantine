@@ -76,6 +76,20 @@ pub fn executable_for_core(core: CoreBackend) -> Result<PathBuf, String> {
         .map(|current| executable_for_core_from(&current, core))
 }
 
+pub fn executable_name_for_dolphin() -> String {
+    format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
+}
+
+pub fn executable_for_dolphin_from(current_exe: &Path) -> PathBuf {
+    current_exe.with_file_name(executable_name_for_dolphin())
+}
+
+pub fn executable_for_dolphin() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .map(|current| executable_for_dolphin_from(&current))
+}
+
 pub(crate) fn executable() -> Result<PathBuf, String> {
     executable_for_core(CoreBackend::Nx1)
 }
@@ -185,6 +199,13 @@ mod tests {
         assert_eq!(
             live_nx2.file_name().unwrap().to_string_lossy(),
             format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
+        );
+
+        let dolphin = executable_for_dolphin_from(&current);
+        assert_eq!(dolphin.parent(), current.parent());
+        assert_eq!(
+            dolphin.file_name().unwrap().to_string_lossy(),
+            format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
         );
     }
 

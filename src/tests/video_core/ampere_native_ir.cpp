@@ -1,0 +1,368 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <array>
+#include <cstdlib>
+#include <map>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <spirv/unified1/spirv.hpp11>
+
+#include "common/common_types.h"
+#include "shader_recompiler/backend/bindings.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/environment.h"
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/native_translate.h"
+#include "shader_recompiler/frontend/ir/basic_block.h"
+#include "shader_recompiler/frontend/ir/program.h"
+#include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/object_pool.h"
+#include "shader_recompiler/profile.h"
+#include "shader_recompiler/runtime_info.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/shader_environment.h"
+
+namespace {
+
+using Shader::Ampere::Instruction;
+
+constexpr Instruction MakeSm86(u32 w0, u32 w1, u32 w2, u32 w3 = 0U) {
+    return Instruction{{w0, w1, w2, w3}};
+}
+
+constexpr Instruction Sm86Exit() {
+    return MakeSm86(0x0000794dU, 0U, 0x03800000U);
+}
+
+constexpr Instruction Sm86MovImm(u32 dst, u32 imm) {
+    return MakeSm86(0x802U | (7U << 12) | ((dst & 0xffU) << 16), imm, 0U);
+}
+
+constexpr Instruction Sm86UldcU64(u32 dst_ur, u32 bank, u32 byte_off) {
+    return MakeSm86(0xab9U | (7U << 12) | ((dst_ur & 0x3fU) << 16), (bank << 22) | (byte_off << 6),
+                    5U << 9);
+}
+
+constexpr Instruction Sm86Uiadd3Imm(u32 dst_ur, u32 a_ur, u32 imm) {
+    // 0x890: UIADD3 dst_ur, a_ur, imm, URZ
+    return MakeSm86(0x890U | (7U << 12) | ((dst_ur & 0x3fU) << 16) | ((a_ur & 0x3fU) << 24), imm,
+                    63U | (7U << 17) | (7U << 20));
+}
+
+constexpr Instruction Sm86Ald(u32 dst, u32 byte_addr, u32 comps_minus_1) {
+    return MakeSm86(0x321U | (7U << 12) | ((dst & 0xffU) << 16) | (255U << 24),
+                    255U | ((byte_addr & 0x3ffU) << 8), comps_minus_1 << 10);
+}
+
+constexpr Instruction Sm86Ast(u32 src, u32 byte_addr, u32 comps_minus_1) {
+    return MakeSm86(0x322U | (7U << 12) | (255U << 24), src | ((byte_addr & 0x3ffU) << 8),
+                    255U | (comps_minus_1 << 10));
+}
+
+constexpr Instruction Sm86Ipa(u32 dst, u32 attr_index) {
+    return MakeSm86(0x326U | (7U << 12) | ((dst & 0xffU) << 16) | (255U << 24), 255U,
+                    (attr_index & 0xffU) | (7U << 17));
+}
+
+constexpr Instruction Sm86Kill(u32 pred_bits) {
+    return MakeSm86(0x95bU | ((pred_bits & 0xfU) << 12), 0U, 0U);
+}
+
+constexpr Instruction Sm86LdgUr(u32 dst, u32 base_reg, u32 ur, u32 imm_off = 0U) {
+    return MakeSm86(0x981U | (7U << 12) | ((dst & 0xffU) << 16) | ((base_reg & 0xffU) << 24),
+                    (imm_off & 0xff'ffffU) << 8, 0x081e8100U | ur | (4U << 9));
+}
+
+constexpr Instruction Sm86StgUr(u32 src_reg, u32 base_reg, u32 ur, u32 imm_off = 0U) {
+    return MakeSm86(0x986U | (7U << 12) | ((base_reg & 0xffU) << 24),
+                    src_reg | ((imm_off & 0xff'ffffU) << 8), 0x0810a100U | ur | (4U << 9));
+}
+
+constexpr Instruction Sm86StsB32(u32 src_reg, u32 base_reg, u32 imm_off = 0U) {
+    return MakeSm86(0x388U | (7U << 12) | ((base_reg & 0xffU) << 24),
+                    src_reg | ((imm_off & 0xff'ffffU) << 8), 4U << 9);
+}
+
+constexpr Instruction Sm86AtomsCas(u32 dst, u32 base_reg, u32 cmp_reg, u32 new_reg, u32 op = 0U) {
+    return MakeSm86(0x38dU | (7U << 12) | ((dst & 0xffU) << 16) | ((base_reg & 0xffU) << 24),
+                    cmp_reg, new_reg | (op << 23));
+}
+
+constexpr Instruction Sm86BarSync() {
+    return MakeSm86(0xb1dU | (7U << 12), 0U, 0U);
+}
+
+constexpr Instruction Sm86IsetpReg(u32 dst_p, u32 a, u32 b, u32 cmp, bool is_signed = false) {
+    // ISETP dst_p, PT, a, b, PT
+    return MakeSm86(0x20cU | (7U << 12) | ((a & 0xffU) << 24), b,
+                    ((is_signed ? 1U : 0U) << 9) | ((cmp & 7U) << 12) | ((dst_p & 7U) << 17) |
+                        (7U << 20) | (7U << 23));
+}
+
+constexpr Instruction Sm86Bra(u32 pred_bits, s32 rel_insns) {
+    const s64 rel_bytes = static_cast<s64>(rel_insns) * 16;
+    const u32 low = static_cast<u32>(rel_bytes) & ~3U;
+    const u32 hi = static_cast<u32>(static_cast<u64>(rel_bytes) >> 32) & 0x3ffffU;
+    return MakeSm86(0x947U | ((pred_bits & 0xfU) << 12), low, hi | (7U << 23));
+}
+
+class NativeTestEnv final : public Shader::Environment {
+public:
+    explicit NativeTestEnv(Shader::Stage stage_, std::vector<Instruction> code_)
+        : native_code{std::move(code_)} {
+        stage = stage_;
+        is_proprietary_driver = true;
+    }
+
+    bool IsNativeProgram() const override {
+        return true;
+    }
+
+    std::span<const Instruction> NativeInstructions() const override {
+        return native_code;
+    }
+
+    Shader::ProgramHeader& MutableSph() noexcept {
+        return sph;
+    }
+
+    bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {
+        return index == 0 && offset == 0x160;
+    }
+
+    u64 ReadInstruction(u32) override {
+        throw std::logic_error("Unexpected Maxwell instruction read");
+    }
+
+    u32 ReadCbufValue(u32 index, u32 offset) override {
+        const auto it = cbufs.find({index, offset});
+        return it != cbufs.end() ? it->second : 0U;
+    }
+
+    Shader::TextureType ReadTextureType(u32) override {
+        return Shader::TextureType::Color2D;
+    }
+
+    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
+        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+    }
+
+    bool IsTexturePixelFormatInteger(u32) override {
+        return false;
+    }
+
+    u32 ReadViewportTransformState() override {
+        return 1U;
+    }
+
+    u32 TextureBoundBuffer() const override {
+        return 0U;
+    }
+
+    u32 LocalMemorySize() const override {
+        return 0U;
+    }
+
+    u32 SharedMemorySize() const override {
+        return shared_size;
+    }
+
+    std::array<u32, 3> WorkgroupSize() const override {
+        return {32U, 1U, 1U};
+    }
+
+    bool HasHLEMacroState() const override {
+        return false;
+    }
+
+    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+
+    void Dump(u64, u64) override {}
+
+    std::vector<Instruction> native_code;
+    std::map<std::pair<u32, u32>, u32> cbufs;
+    u32 shared_size{64U};
+};
+
+Shader::Profile MakeTestProfile() {
+    Shader::Profile p;
+    p.supported_spirv = 0x00010600U;
+    p.unified_descriptor_binding = true;
+    p.support_int8 = true;
+    p.support_int16 = true;
+    p.support_int64 = true;
+    p.support_vote = true;
+    p.support_demote_to_helper_invocation = true;
+    p.support_explicit_workgroup_layout = true;
+    return p;
+}
+
+Shader::HostTranslateInfo MakeHostInfo() {
+    Shader::HostTranslateInfo h;
+    h.support_float16 = true;
+    h.support_int64 = true;
+    h.support_conditional_barrier = true;
+    return h;
+}
+
+bool SpirvHasOpcode(const std::vector<u32>& words, spv::Op target) {
+    for (size_t i = 5; i < words.size();) {
+        const u32 wc = words[i] >> 16;
+        const auto op = static_cast<spv::Op>(words[i] & 0xffffU);
+        if (wc == 0) {
+            break;
+        }
+        if (op == target) {
+            return true;
+        }
+        i += wc;
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerToMaxwell",
+          "[video_core][ampere][ampere-native-ir]") {
+    VideoCommon::ResetLowerToMaxwellInvocationCount();
+    const Shader::Profile profile = MakeTestProfile();
+    const Shader::HostTranslateInfo host_info = MakeHostInfo();
+
+    SECTION("Vertex shader ALD -> FADD -> AST translates directly to SPIR-V") {
+        // ALD R4..R7, [a[0x80]] (Generic0X..W), FADD R4, R4, R4, AST [a[0x70]] (PositionX..W), EXIT
+        const std::vector<Instruction> code{
+            Sm86Ald(4U, 0x80U, 3U),
+            MakeSm86(0x221U | (7U << 12) | (4U << 16) | (4U << 24), 4U, 0U), // FADD R4, R4, R4
+            Sm86Ast(4U, 0x70U, 3U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::VertexB, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpEntryPoint));
+    }
+
+    SECTION("Fragment shader IPA -> predicated KILL -> FragColor0 translates directly to SPIR-V") {
+        const std::vector<Instruction> code{
+            Sm86Ipa(0U, 0x20U), // Generic0X -> R0
+            Sm86MovImm(3U, 0U),
+            Sm86IsetpReg(0U, 0U, 3U, 2U), // P0 = (R0 == 0)
+            Sm86Kill(0U),                  // @P0 KILL
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Fragment, code};
+        env.MutableSph().ps.omap.target = 0x1U;
+        env.MutableSph().ps.imap_generic_vector[0].x.Assign(Shader::PixelImap::Perspective);
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpDemoteToHelperInvocation));
+    }
+
+    SECTION("Compute shader with UR/ULDC/UIADD3, LDG/STG, STS, ATOMS.CAS, and BAR.SYNC") {
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86Uiadd3Imm(6U, 4U, 0U),
+            Sm86Uiadd3Imm(7U, 5U, 0U),
+            Sm86MovImm(2U, 0U),
+            Sm86LdgUr(8U, 2U, 6U, 0U),
+            Sm86StsB32(8U, 2U, 0U),
+            Sm86BarSync(),
+            Sm86MovImm(9U, 1U),
+            Sm86AtomsCas(10U, 2U, 8U, 9U, 0U),
+            Sm86StgUr(10U, 2U, 6U, 4U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
+        CHECK_FALSE(res.program->info.storage_buffers_descriptors.empty());
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicCompareExchange));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpControlBarrier));
+    }
+
+    SECTION("Structured If and natural Loop via BRA/ISETP") {
+        // R2 = 0; R3 = 4; Loop: R2 += 1; ISETP P0, R2 < R3; @P0 BRA -3; EXIT
+        const std::vector<Instruction> code{
+            Sm86MovImm(2U, 0U),
+            Sm86MovImm(3U, 4U),
+            MakeSm86(0x810U | (7U << 12) | (2U << 16) | (2U << 24), 1U, 255U | (7U << 17) | (7U << 20)),
+            Sm86IsetpReg(0U, 2U, 3U, 1U, false),
+            Sm86Bra(0U, -3),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpLoopMerge));
+    }
+
+    SECTION("Unsupported SM86 opcode cleanly reports fallback reason") {
+        const std::vector<Instruction> code{
+            MakeSm86(0xdeadU & 0xfffU | (7U << 12), 0U, 0U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        CHECK_FALSE(res.program.has_value());
+        CHECK(res.fallback_offset == 0U);
+        CHECK(res.fallback_opcode == (0xdeadU & 0xfffU));
+        CHECK_FALSE(res.fallback_reason.empty());
+    }
+
+    SECTION("Default-on switches for Direct SM86 and Native Ampere IR") {
+        Vulkan::SetDirectSm86EnabledOverride(std::nullopt);
+        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
+        if (std::getenv("EDEN_NX2_NATIVE_IR") == nullptr) {
+            CHECK(Shader::Ampere::IsNativeAmpereIrEnabled());
+        }
+#ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
+        if (std::getenv("EDEN_NX2_DIRECT_SM86") == nullptr) {
+            CHECK(Vulkan::IsDirectSm86Enabled());
+        }
+#endif
+    }
+}

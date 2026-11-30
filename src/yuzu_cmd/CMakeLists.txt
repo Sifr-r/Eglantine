@@ -119,6 +119,19 @@ endfunction()
 add_executable(yuzu-cmd ${YUZU_CMD_HOST_SOURCES})
 configure_sdl_host_target(yuzu-cmd nx1_core nx1_video_core nx1_frontend_common nx1_input_common nx1_hid_core nx1_mcp)
 
+if(ENABLE_GPUI AND ENABLE_OPENGL)
+    target_sources(yuzu-cmd PRIVATE
+        ../emulation/libretro/core.cpp
+        ../emulation/libretro/core.h
+        libretro_output.cpp
+        libretro_output.h
+        libretro_session.cpp
+        libretro_session.h
+    )
+    target_include_directories(yuzu-cmd SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/externals/libretro/include")
+    target_compile_definitions(yuzu-cmd PRIVATE EGLANTINE_LIBRETRO_RUNTIME)
+endif()
+
 if(TARGET classic_runtime)
     target_sources(yuzu-cmd PRIVATE classic_session.cpp classic_session.h)
     target_link_libraries(yuzu-cmd PRIVATE classic_runtime OpenSSL::Crypto)

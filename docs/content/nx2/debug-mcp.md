@@ -1,7 +1,7 @@
 
 ## Frame dump
 
-`src/video_core/renderer_vulkan/vk_frame_dump.cpp` reads back one whole frame: the color targets of
+The [NX2 Vulkan frame dumper](../../../src/emulation/nx2/video_core/renderer_vulkan/vk_frame_dump.cpp) reads back one whole frame: the color targets of
 every pass, the storage images written by every compute dispatch and the presented image, as
 `.raw.zst` plus PNG previews (float targets encoded to sRGB, NaN and Inf in magenta) and a
 `manifest.jsonl` with draw and dispatch indices, shader hashes, formats, sizes, GPU addresses and

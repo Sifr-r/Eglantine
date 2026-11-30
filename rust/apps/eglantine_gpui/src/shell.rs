@@ -40,6 +40,12 @@ pub enum Target {
     Refresh,
     RefreshMetadata,
     ToggleAutoMetadata,
+    CoverArt,
+    CoverArtGame(usize),
+    EditCoverQuery,
+    PullSelectedCover,
+    PickCoverFile,
+    PullAllCovers,
     Search,
     Catalog,
     CatalogSearch,
@@ -52,6 +58,7 @@ pub enum Target {
     GameDetails,
     Category(Category),
     Setting(EmulatorSetting),
+    SettingChoice(usize),
     Theme(ThemeAction),
     OpenNand,
     OpenMods,
@@ -123,12 +130,12 @@ impl Category {
             Self::System => "System",
             Self::Cpu => "CPU",
             Self::Graphics => "Graphics",
-            Self::GraphicsAdvanced => "Graphics (Adv)",
+            Self::GraphicsAdvanced => "Advanced graphics",
             Self::Audio => "Audio",
             Self::Applets => "Applets",
             Self::Controllers => "Controllers",
             Self::Debug => "Debug",
-            Self::Paths => "Paths",
+            Self::Paths => "Files & library",
             Self::Appearance => "Appearance",
         }
     }
@@ -350,6 +357,7 @@ pub enum Overlay {
     Consoles,
     Alphabet,
     GameDetails,
+    CoverArt,
     Pause,
     SoftwareKeyboard,
     Confirm(Target),
@@ -384,6 +392,12 @@ pub(super) enum PendingGbaAction {
     ResetGame,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SettingsMenu {
+    pub(super) target: Target,
+    pub(super) index: usize,
+}
+
 pub struct Shell {
     pub(crate) dir: PathBuf,
     pub(crate) focus: FocusHandle,
@@ -395,6 +409,9 @@ pub struct Shell {
     pub(crate) screen: Screen,
     pub(crate) overlay: Overlay,
     pub(crate) category: Category,
+    pub(super) settings_menu: Option<SettingsMenu>,
+    pub(super) settings_menu_scroll: gpui::ScrollHandle,
+    pub(super) settings_category_scroll: gpui::ScrollHandle,
     pub(crate) game_options: Option<PathBuf>,
     pub(crate) session: Session,
     pub(crate) session_path: Option<PathBuf>,
@@ -418,6 +435,10 @@ pub struct Shell {
     pub(crate) compact_rail: bool,
     pub(crate) content_busy: bool,
     pub(crate) metadata_busy: bool,
+    pub(crate) cover_art_busy: bool,
+    pub(crate) cover_art_game: Option<PathBuf>,
+    pub(crate) cover_art_query: String,
+    pub(crate) editing_cover_query: bool,
     pub(crate) auto_extract_metadata: bool,
     metadata_request: u64,
     pending_library_selection: Option<PathBuf>,
@@ -505,6 +526,9 @@ impl Shell {
             } else { Screen::Home },
             overlay: Overlay::None,
             category: Category::Graphics,
+            settings_menu: None,
+            settings_menu_scroll: Default::default(),
+            settings_category_scroll: Default::default(),
             game_options: None,
             session: Session::Idle,
             session_path: None,
@@ -528,6 +552,10 @@ impl Shell {
             compact_rail: false,
             content_busy: false,
             metadata_busy: false,
+            cover_art_busy: false,
+            cover_art_game: None,
+            cover_art_query: String::new(),
+            editing_cover_query: false,
             auto_extract_metadata: preferences.auto_extract_metadata,
             metadata_request: 0,
             pending_library_selection: preferences.selected,
@@ -562,6 +590,26 @@ impl Shell {
             .then(|| self.entries().get(self.selected))
             .flatten()
             .and_then(|entry| entry.program_id.as_deref())
+    }
+
+    pub(crate) fn missing_cover_indices(&self) -> Vec<usize> {
+        (0..self.entries().len())
+            .filter(|&index| self.entries()[index].cover.is_none())
+            .collect()
+    }
+
+    pub(crate) fn has_games_without_cover(&self) -> bool {
+        self.entries().iter().any(|entry| entry.cover.is_none())
+    }
+
+    pub(crate) fn selected_cover_art_index(&self) -> Option<usize> {
+        let missing = self.missing_cover_indices();
+        if let Some(path) = &self.cover_art_game
+            && let Some(&index) = missing.iter().find(|&&index| &self.entries()[index].path == path)
+        {
+            return Some(index);
+        }
+        missing.first().copied()
     }
 
     pub(crate) fn entries(&self) -> &[library::LibraryEntry] {
@@ -612,7 +660,7 @@ impl Shell {
         }
     }
 
-    fn settings_targets(&self) -> Vec<Target> {
+    pub(super) fn settings_targets(&self) -> Vec<Target> {
         let mut targets: Vec<Target> = match self.category {
             Category::Appearance => ThemeAction::ALL.into_iter().map(Target::Theme).collect(),
             Category::Paths => {
@@ -659,6 +707,48 @@ impl Shell {
         targets
     }
 
+    pub(super) fn settings_choices(&self, target: Target) -> Vec<&'static str> {
+        match target {
+            Target::Setting(setting) if self.settings.is_some() => {
+                let mut choices: Vec<_> = setting.choice_labels().collect();
+                if self.game_options.is_some() {
+                    choices.push("Use global setting");
+                }
+                choices
+            }
+            Target::ToggleAutoMetadata | Target::ToggleGbaSettingColor | Target::ToggleGbaSettingBlend => {
+                vec!["Off", "On"]
+            }
+            Target::Theme(action) => self.appearance.choice_labels(action),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn current_settings_choice(&self, target: Target) -> Option<usize> {
+        match target {
+            Target::Setting(setting) => {
+                let config = self.settings.as_ref()?;
+                let value = if let Some(path) = &self.game_options {
+                    match config.game_value(path, setting).ok()? {
+                        Some(value) => value,
+                        None => return Some(setting.choice_labels().len()),
+                    }
+                } else {
+                    config.value(setting)
+                };
+                setting.choice_labels().position(|label| label == value)
+            }
+            Target::ToggleAutoMetadata => Some(usize::from(self.auto_extract_metadata)),
+            Target::ToggleGbaSettingColor => Some(usize::from(self.gba_color_correction)),
+            Target::ToggleGbaSettingBlend => Some(usize::from(self.gba_interframe_blending)),
+            Target::Theme(action) => {
+                let current = self.appearance.value(action);
+                self.appearance.choice_labels(action).iter().position(|label| *label == current)
+            }
+            _ => None,
+        }
+    }
+
     fn focus_rows(&self) -> Vec<Vec<Target>> {
         match self.overlay {
             Overlay::Settings => {
@@ -692,6 +782,18 @@ impl Shell {
             } else {
                 vec![vec![Target::RefreshMetadata], vec![Target::Back]]
             },
+            Overlay::CoverArt => {
+                let missing = self.missing_cover_indices();
+                if missing.is_empty() {
+                    return vec![vec![Target::Back]];
+                }
+                let mut rows = vec![vec![Target::PullAllCovers]];
+                rows.extend(missing.into_iter().map(|index| vec![Target::CoverArtGame(index)]));
+                rows.push(vec![Target::EditCoverQuery]);
+                rows.push(vec![Target::PullSelectedCover, Target::PickCoverFile]);
+                rows.push(vec![Target::Back]);
+                return rows;
+            }
             Overlay::Pause => return if self.session_is_gba() {
                 vec![
                     vec![Target::Resume],
@@ -725,34 +827,58 @@ impl Shell {
         let theme = &self.appearance.package().theme;
         match self.screen {
             Screen::Home => {
-                let mut shortcuts: Vec<_> = theme.layout.home_shortcuts.iter().copied()
-                    .map(Target::Shortcut).collect();
-                if self.hidden_shortcuts().next().is_some() {
-                    shortcuts.push(Target::More);
-                }
-                let games = if games.is_empty() { vec![Target::AddFolder] } else { games };
-                let mut rows = vec![vec![Target::Fullscreen], self.rail_targets()];
-                let columns = if theme.layout.home_mode == HomeMode::Shelf {
-                    games.len()
+                let switch_below =
+                    self.switch_hardware().is_some() && theme.layout.home_navigation == Placement::Below;
+                let shortcuts: Vec<_> = if switch_below {
+                    self.switch_dock_targets()
                 } else {
-                    self.grid_columns
+                    let mut items: Vec<_> = theme.layout.home_shortcuts.iter().copied()
+                        .map(Target::Shortcut).collect();
+                    if self.hidden_shortcuts().next().is_some() {
+                        items.push(Target::More);
+                    }
+                    items
                 };
-                if theme.layout.home_navigation == Placement::Below {
-                    rows.extend(games.chunks(columns).map(<[_]>::to_vec));
+                let mut header_row = Vec::new();
+                if self.has_games_without_cover() {
+                    header_row.push(Target::CoverArt);
+                }
+                header_row.push(Target::Fullscreen);
+                let mut rows = vec![header_row, self.rail_targets()];
+                if switch_below {
+                    if !games.is_empty() {
+                        let columns = if theme.layout.home_mode == HomeMode::Shelf {
+                            games.len()
+                        } else {
+                            self.grid_columns
+                        };
+                        rows.extend(games.chunks(columns).map(<[_]>::to_vec));
+                    }
                     rows.push(shortcuts);
                 } else {
-                    for (index, chunk) in games.chunks(columns).enumerate() {
-                        let mut row = chunk.to_vec();
-                        if let Some(&shortcut) = shortcuts.get(index) {
-                            if theme.layout.home_navigation == Placement::Left {
-                                row.insert(0, shortcut);
-                            } else {
-                                row.push(shortcut);
+                    let games = if games.is_empty() { vec![Target::AddFolder] } else { games };
+                    let columns = if theme.layout.home_mode == HomeMode::Shelf {
+                        games.len()
+                    } else {
+                        self.grid_columns
+                    };
+                    if theme.layout.home_navigation == Placement::Below {
+                        rows.extend(games.chunks(columns).map(<[_]>::to_vec));
+                        rows.push(shortcuts);
+                    } else {
+                        for (index, chunk) in games.chunks(columns).enumerate() {
+                            let mut row = chunk.to_vec();
+                            if let Some(&shortcut) = shortcuts.get(index) {
+                                if theme.layout.home_navigation == Placement::Left {
+                                    row.insert(0, shortcut);
+                                } else {
+                                    row.push(shortcut);
+                                }
                             }
+                            rows.push(row);
                         }
-                        rows.push(row);
+                        rows.extend(shortcuts[games.len().div_ceil(columns).min(shortcuts.len())..].iter().map(|item| vec![*item]));
                     }
-                    rows.extend(shortcuts[games.len().div_ceil(columns).min(shortcuts.len())..].iter().map(|item| vec![*item]));
                 }
                 rows
             }
@@ -795,6 +921,11 @@ impl Shell {
         }
         if self.editing_gba_cheat {
             self.on_cheat_key(event);
+            cx.notify();
+            return;
+        }
+        if self.editing_cover_query {
+            self.on_cover_query_key(event);
             cx.notify();
             return;
         }
@@ -876,6 +1007,23 @@ impl Shell {
         }
     }
 
+    fn on_cover_query_key(&mut self, event: &KeyDownEvent) {
+        match event.keystroke.key.as_str() {
+            "enter" | "escape" => self.editing_cover_query = false,
+            "backspace" => {
+                self.cover_art_query.pop();
+            }
+            _ => {
+                if let Some(character) = &event.keystroke.key_char
+                    && self.cover_art_query.len() < 512
+                    && !character.chars().any(char::is_control)
+                {
+                    self.cover_art_query.push_str(character);
+                }
+            }
+        }
+    }
+
     fn on_search_key(&mut self, event: &KeyDownEvent) {
         let in_catalog = self.overlay == Overlay::Consoles;
         let selected = self.library_selection_path();
@@ -930,12 +1078,17 @@ impl Shell {
         if !matches!(self.session, Session::Idle | Session::Paused) || !self.home_released {
             return;
         }
-        if self.appearance.is_editing() || self.searching || self.editing_gba_cheat {
+        if self.appearance.is_editing()
+            || self.searching
+            || self.editing_gba_cheat
+            || self.editing_cover_query
+        {
             if matches!(input, Input::Back) {
                 self.appearance.cancel_edit();
                 self.searching = false;
                 self.editing_gba_cheat = false;
                 self.cheat_draft.clear();
+                self.editing_cover_query = false;
                 cx.notify();
             }
             return;
@@ -1003,6 +1156,22 @@ impl Shell {
     }
 
     fn move_settings_focus(&mut self, direction: Direction) {
+        if let Some(menu) = self.settings_menu {
+            match direction {
+                Direction::Left => self.close_settings_menu(),
+                Direction::Up | Direction::Down => {
+                    let len = self.settings_choices(menu.target).len();
+                    let index = if direction == Direction::Up {
+                        menu.index.saturating_sub(1)
+                    } else {
+                        (menu.index + 1).min(len.saturating_sub(1))
+                    };
+                    self.focus_settings_choice(menu.target, index);
+                }
+                Direction::Right => {}
+            }
+            return;
+        }
         if let Target::Category(category) = self.target {
             if matches!(direction, Direction::Right) {
                 self.select_category(category);
@@ -1012,6 +1181,9 @@ impl Shell {
                 .map(|category| vec![Target::Category(category)]).collect();
             if let Some(target) = move_focus(&rows, self.target, direction) {
                 self.target = target;
+                if let Target::Category(category) = target {
+                    self.scroll_to_settings_category(category);
+                }
             }
             return;
         }
@@ -1023,17 +1195,58 @@ impl Shell {
         }
         if matches!(direction, Direction::Left) {
             self.target = Target::Category(self.category);
+            self.scroll_to_settings_category(self.category);
             return;
         }
-        if let Target::Setting(setting) = self.target && matches!(direction, Direction::Right) {
-            self.cycle_setting(setting, 1);
+        if direction == Direction::Right && !self.settings_choices(self.target).is_empty() {
+            self.open_settings_menu(self.target);
             return;
         }
         if let Some(target) = move_focus(&self.focus_rows(), self.target, direction) {
             self.target = target;
-            if let Some(index) = self.settings_targets().iter().position(|item| *item == target) {
-                self.view_scroll.scroll_to_item(index);
+            self.scroll_to_setting(target);
+        }
+    }
+
+    fn scroll_to_setting(&self, target: Target) {
+        let mut index = usize::from(self.category == Category::Appearance);
+        let mut previous_group = "";
+        for row in self.settings_targets() {
+            let group = crate::settings_catalog::group(row);
+            if group != previous_group {
+                index += usize::from(!group.is_empty());
+                previous_group = group;
             }
+            if row == target {
+                self.view_scroll.scroll_to_item(index);
+                break;
+            }
+            index += 1;
+        }
+    }
+
+    fn scroll_to_settings_category(&self, category: Category) {
+        if let Some(index) = self.categories().iter().position(|item| *item == category) {
+            self.settings_category_scroll.scroll_to_item(index);
+        }
+    }
+
+    fn open_settings_menu(&mut self, target: Target) {
+        let index = self.current_settings_choice(target).unwrap_or(0);
+        self.settings_menu_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.focus_settings_choice(target, index);
+        self.scroll_to_setting(target);
+    }
+
+    fn focus_settings_choice(&mut self, target: Target, index: usize) {
+        self.settings_menu = Some(SettingsMenu { target, index });
+        self.target = Target::SettingChoice(index);
+        self.settings_menu_scroll.scroll_to_item(index);
+    }
+
+    fn close_settings_menu(&mut self) {
+        if let Some(menu) = self.settings_menu.take() {
+            self.target = menu.target;
         }
     }
 
@@ -1057,6 +1270,30 @@ impl Shell {
         if !self.can_activate(target) {
             return;
         }
+        if self.overlay == Overlay::Settings {
+            if let Target::SettingChoice(index) = target {
+                self.apply_settings_choice(index, window, cx);
+                cx.notify();
+                return;
+            }
+            if target == Target::Back && self.settings_menu.is_some() {
+                self.close_settings_menu();
+                cx.notify();
+                return;
+            }
+            let was_open = self.settings_menu.is_some_and(|menu| menu.target == target);
+            self.close_settings_menu();
+            if was_open || (!self.settings_choices(target).is_empty() && self.settings_targets().contains(&target)) {
+                if !was_open {
+                    self.prepare_activate(target);
+                    self.open_settings_menu(target);
+                }
+                cx.notify();
+                return;
+            }
+        } else if matches!(target, Target::SettingChoice(_)) {
+            return;
+        }
         self.prepare_activate(target);
         match target {
             Target::Fullscreen => window.toggle_fullscreen(),
@@ -1068,6 +1305,8 @@ impl Shell {
             }
             Target::AddFolder | Target::OpenGame | Target::GameOptions | Target::PlaySelected
             | Target::Refresh | Target::RefreshMetadata | Target::ToggleAutoMetadata
+            | Target::CoverArt | Target::CoverArtGame(_) | Target::EditCoverQuery
+            | Target::PullSelectedCover | Target::PickCoverFile | Target::PullAllCovers
             | Target::Search | Target::CatalogSearch | Target::Catalog | Target::Appearance
             | Target::Console(_) | Target::NativeLibrary | Target::SortGames
             | Target::Alphabet | Target::Letter(_) | Target::GameDetails
@@ -1088,6 +1327,7 @@ impl Shell {
             | Target::AddGbaCheat | Target::ClearGbaCheats => {
                 self.activate_gba_target(target, window, cx);
             }
+            Target::SettingChoice(_) => unreachable!(),
         }
         cx.notify();
     }
@@ -1117,6 +1357,9 @@ impl Shell {
         if !matches!(target, Target::AddGbaCheat) {
             self.editing_gba_cheat = false;
             self.cheat_draft.clear();
+        }
+        if !matches!(target, Target::EditCoverQuery) {
+            self.editing_cover_query = false;
         }
         self.target = target;
         if self.overlay == Overlay::More && matches!(target, Target::Shortcut(_)) {
@@ -1185,18 +1428,19 @@ impl Shell {
                 self.message = Some("Refreshing game metadata…".into());
                 self.refresh_metadata(true, window, cx);
             }
-            Target::ToggleAutoMetadata => {
-                self.auto_extract_metadata = !self.auto_extract_metadata;
-                self.save_preferences(window);
-                self.message = Some(if self.auto_extract_metadata {
-                    "Automatic metadata extraction enabled.".into()
-                } else {
-                    "Automatic metadata extraction disabled.".into()
-                });
-                if self.auto_extract_metadata {
-                    self.refresh_metadata(false, window, cx);
+            Target::ToggleAutoMetadata => self.set_auto_metadata(!self.auto_extract_metadata, window, cx),
+            Target::CoverArt => self.open_cover_art(),
+            Target::CoverArtGame(index) => self.select_cover_art_game(index),
+            Target::EditCoverQuery => self.editing_cover_query = true,
+            Target::PullSelectedCover => self.pull_selected_cover(window, cx),
+            Target::PickCoverFile => {
+                if let Some(index) = self.selected_cover_art_index()
+                    && let Some(path) = self.entries().get(index).map(|entry| entry.path.clone())
+                {
+                    self.pick(Picker::CoverArt(path), window, cx);
                 }
             }
+            Target::PullAllCovers => self.pull_all_missing_covers(window, cx),
             Target::Search | Target::CatalogSearch => self.searching = true,
             Target::Catalog => {
                 self.catalog_query.clear();
@@ -1219,7 +1463,7 @@ impl Shell {
             Target::Letter(letter) => self.jump_to_letter(letter),
             Target::GameDetails => self.open_game_details(),
             Target::Category(category) => self.select_category(category),
-            Target::Setting(setting) => self.cycle_setting(setting, 1),
+            Target::Setting(_) => {}
             Target::Theme(action) => self.appearance.activate(action, &self.dir, window, cx),
             Target::OpenNand => self.open_directory("nand", cx),
             Target::OpenMods => self.open_directory("load", cx),
@@ -1391,6 +1635,10 @@ impl Shell {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Overlay::Settings && self.settings_menu.is_some() {
+            self.close_settings_menu();
+            return;
+        }
         match self.overlay {
             Overlay::Pause => {},
             Overlay::Confirm(_) => {
@@ -1420,13 +1668,20 @@ impl Shell {
                 self.appearance.discard(cx);
                 self.editing_gba_cheat = false;
                 self.cheat_draft.clear();
+                self.editing_cover_query = false;
                 self.game_options = None;
                 if self.session == Session::Paused {
                     self.overlay = Overlay::Pause;
                     self.target = Target::Resume;
                 } else {
                     self.overlay = Overlay::None;
-                    self.target = self.return_target;
+                    self.target = if self.return_target == Target::CoverArt
+                        && !self.has_games_without_cover()
+                    {
+                        Target::Fullscreen
+                    } else {
+                        self.return_target
+                    };
                 }
             }
         }
@@ -1461,13 +1716,45 @@ impl Shell {
         self.open_overlay(Overlay::GameDetails, target);
     }
 
+    fn open_cover_art(&mut self) {
+        let missing = self.missing_cover_indices();
+        let preferred = missing
+            .iter()
+            .copied()
+            .find(|&index| index == self.selected)
+            .or_else(|| missing.first().copied());
+        if let Some(index) = preferred {
+            self.select_cover_art_game(index);
+            self.open_overlay(Overlay::CoverArt, Target::PullSelectedCover);
+        } else {
+            self.cover_art_game = None;
+            self.cover_art_query.clear();
+            self.editing_cover_query = false;
+            self.open_overlay(Overlay::CoverArt, Target::Back);
+        }
+    }
+
+    pub(super) fn select_cover_art_game(&mut self, index: usize) {
+        if let Some((path, title)) = self
+            .entries()
+            .get(index)
+            .map(|entry| (entry.path.clone(), entry.title.clone()))
+        {
+            self.cover_art_game = Some(path);
+            self.cover_art_query = title;
+            self.editing_cover_query = false;
+        }
+    }
+
     fn select_category(&mut self, category: Category) {
+        self.close_settings_menu();
         self.category = category;
         self.editing_gba_cheat = false;
         self.cheat_draft.clear();
         if category == Category::Appearance {
             self.appearance.begin();
         }
+        self.scroll_to_settings_category(category);
         self.target = self.settings_targets().first().copied().unwrap_or(Target::Category(category));
         self.view_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
     }
@@ -1505,6 +1792,7 @@ impl Shell {
     }
 
     fn open_overlay(&mut self, overlay: Overlay, target: Target) {
+        self.close_settings_menu();
         self.hovered_game = None;
         self.return_target = self.target;
         self.overlay = overlay;
@@ -1512,15 +1800,48 @@ impl Shell {
         self.view_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
     }
 
-    fn cycle_setting(&mut self, setting: EmulatorSetting, direction: i32) {
-        if let Some(settings) = &mut self.settings {
-            let result = match &self.game_options {
-                Some(path) => settings.cycle_game(path, setting, direction),
-                None => settings.cycle(setting, direction),
-            };
-            if let Err(error) = result {
-                self.message = Some(error);
+    fn apply_settings_choice(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.settings_menu else { return };
+        if index >= self.settings_choices(menu.target).len() {
+            return;
+        }
+        self.close_settings_menu();
+        self.message = None;
+        match menu.target {
+            Target::Setting(setting) => {
+                let Some(config) = &mut self.settings else { return };
+                let result = match &self.game_options {
+                    Some(path) if index == setting.choice_labels().len() => config.clear_game(path, setting),
+                    Some(path) => config.set_game_choice(path, setting, index),
+                    None => config.set_choice(setting, index),
+                };
+                if let Err(error) = result {
+                    self.message = Some(error);
+                }
             }
+            Target::ToggleAutoMetadata => self.set_auto_metadata(index == 1, window, cx),
+            Target::ToggleGbaSettingColor => self.gba_color_correction = index == 1,
+            Target::ToggleGbaSettingBlend => self.gba_interframe_blending = index == 1,
+            Target::Theme(action) => {
+                if let Err(error) = self.appearance.set_choice(action, index) {
+                    self.message = Some(error);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn set_auto_metadata(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auto_extract_metadata == enabled {
+            return;
+        }
+        self.auto_extract_metadata = enabled;
+        self.save_preferences(window);
+        if enabled {
+            self.message = Some("Automatic metadata extraction enabled.".into());
+            self.refresh_metadata(false, window, cx);
+        } else {
+            self.message = Some("Automatic metadata extraction disabled.".into());
         }
     }
 

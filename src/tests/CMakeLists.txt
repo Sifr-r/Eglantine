@@ -188,6 +188,7 @@ if(TARGET nx2_core)
         video_core/ampere_ldc.cpp
         video_core/ampere_logged_numeric.cpp
         video_core/ampere_lowering.cpp
+        video_core/ampere_native_ir.cpp
         video_core/ampere_program.cpp
         video_core/ampere_returns.cpp
         video_core/ampere_vote.cpp

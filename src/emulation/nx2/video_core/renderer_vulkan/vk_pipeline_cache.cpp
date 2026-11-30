@@ -36,6 +36,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
+#include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -100,7 +101,7 @@ bool IsDirectSm86Enabled() noexcept {
     }
     static const bool env_default = [] {
         const char* const value = std::getenv("EDEN_NX2_DIRECT_SM86");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
     }();
     return env_default;
 #else
@@ -141,6 +142,31 @@ void EnsureEnvironmentLowered(Shader::Environment& env, bool has_generic_envs) {
     } else {
         static_cast<FileEnvironment&>(env).EnsureLoweredNative();
     }
+}
+
+[[nodiscard]] Shader::IR::Program TranslateNativeOrFallback(
+    ShaderPools& pools, Shader::Environment& env, Shader::Environment& raw_env,
+    const Shader::HostTranslateInfo& host_info, u32 cfg_offset, bool is_vertex_a,
+    bool has_generic_envs) {
+    if (env.IsNativeProgram() && Shader::Ampere::IsNativeAmpereIrEnabled()) {
+        const auto native_code = env.NativeInstructions();
+        if (!native_code.empty()) {
+            auto native_res = Shader::Ampere::TryTranslateProgram(
+                pools.inst, pools.block, env, native_code, host_info);
+            if (native_res.program.has_value()) {
+                return std::move(*native_res.program);
+            }
+            LOG_DEBUG(Render_Vulkan,
+                      "Native SM86 IR fallback (offset={:#x}, op={:#x}): {}",
+                      native_res.fallback_offset, native_res.fallback_opcode,
+                      native_res.fallback_reason);
+        }
+    }
+    if (raw_env.IsNativeProgram()) {
+        EnsureEnvironmentLowered(raw_env, has_generic_envs);
+    }
+    Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, cfg_offset, is_vertex_a};
+    return TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
 }
 
 bool DirectSm86Enabled() noexcept {
@@ -609,9 +635,28 @@ DirectSm86CompileResult CompileComputeStageImpl(
         env, profile, host_info, result.bindings, result.info, result.spirv, true,
         max_shared_memory);
     if (!result.compiled_direct) {
-        env.EnsureLoweredNative();
-        Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};
-        auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+        std::optional<Shader::IR::Program> maybe_program;
+        if (env.IsNativeProgram() && Shader::Ampere::IsNativeAmpereIrEnabled()) {
+            const auto native_code = env.NativeInstructions();
+            if (!native_code.empty()) {
+                auto native_res = Shader::Ampere::TryTranslateProgram(
+                    pools.inst, pools.block, env, native_code, host_info);
+                if (native_res.program.has_value()) {
+                    maybe_program = std::move(*native_res.program);
+                } else {
+                    LOG_DEBUG(Render_Vulkan,
+                              "Native SM86 IR compute fallback (offset={:#x}, op={:#x}): {}",
+                              native_res.fallback_offset, native_res.fallback_opcode,
+                              native_res.fallback_reason);
+                }
+            }
+        }
+        if (!maybe_program.has_value()) {
+            env.EnsureLoweredNative();
+            Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};
+            maybe_program = TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+        }
+        auto program = std::move(*maybe_program);
         if (max_shared_memory != 0 && program.shared_memory_size > max_shared_memory) {
             LOG_WARNING(
                 Render_Vulkan,
@@ -3184,7 +3229,6 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             if (!env.IsNativeProgram()) {
                 continue;
             }
-            EnsureEnvironmentLowered(env, has_generic_envs);
             signatures[index] = StageCache::Signature(env, key.unique_hashes[index], index);
             reused[index] = stage_cache.Find(signatures[index], env);
             if (reused[index] && reused[index]->program.info.requires_layer_emulation) {
@@ -3205,8 +3249,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 StageCache::Recorder recorder{env};
                 const u32 cfg_offset{
                     static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-                Shader::Maxwell::Flow::CFG cfg(recorder, own.flow_block, cfg_offset, index == 0);
-                programs[index] = TranslateProgram(own.inst, own.block, recorder, cfg, host_info);
+                programs[index] = TranslateNativeOrFallback(own, recorder, env, host_info,
+                                                            cfg_offset, index == 0,
+                                                            has_generic_envs);
                 auto translation = std::make_shared<StageCache::Translation>();
                 translation->signature = signatures[index];
                 translation->reads = recorder.TakeReads();
@@ -3226,9 +3271,6 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
     const auto translate_fallback_stage = [&](size_t index, Shader::Environment& stage_env,
                                               bool allow_precomputed_sig) -> bool {
-        if (stage_env.IsNativeProgram()) {
-            EnsureEnvironmentLowered(stage_env, has_generic_envs);
-        }
         const u32 cfg_offset{
             static_cast<u32>(stage_env.StartAddress() + sizeof(Shader::ProgramHeader))};
         const bool cacheable{cache_stages && stage_env.IsNativeProgram()};
@@ -3249,8 +3291,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             // programs[index] and recorded[index] came from the parallel translation above.
         } else if (cacheable) {
             StageCache::Recorder recorder{stage_env};
-            Shader::Maxwell::Flow::CFG cfg(recorder, pools.flow_block, cfg_offset, index == 0);
-            programs[index] = TranslateProgram(pools.inst, pools.block, recorder, cfg, host_info);
+            programs[index] = TranslateNativeOrFallback(pools, recorder, stage_env, host_info,
+                                                        cfg_offset, index == 0,
+                                                        has_generic_envs);
             auto translation = std::make_shared<StageCache::Translation>();
             translation->signature = std::move(signature);
             translation->reads = recorder.TakeReads();
@@ -3258,15 +3301,14 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             recorded[index] = std::move(translation);
         } else if (!uses_vertex_a || index != 1) {
             // Normal path
-            Shader::Maxwell::Flow::CFG cfg(stage_env, pools.flow_block, cfg_offset, index == 0);
-            programs[index] =
-                TranslateProgram(pools.inst, pools.block, stage_env, cfg, host_info);
+            programs[index] = TranslateNativeOrFallback(pools, stage_env, stage_env, host_info,
+                                                        cfg_offset, index == 0,
+                                                        has_generic_envs);
         } else {
-            Shader::Maxwell::Flow::CFG cfg(stage_env, pools.flow_block, cfg_offset, index == 0);
             // VertexB path when VertexA is present.
             auto& program_va{programs[0]};
-            auto program_vb{
-                TranslateProgram(pools.inst, pools.block, stage_env, cfg, host_info)};
+            auto program_vb{TranslateNativeOrFallback(pools, stage_env, stage_env, host_info,
+                                                      cfg_offset, index == 0, has_generic_envs)};
             programs[index] =
                 MergeDualVertexPrograms(program_va, program_vb, stage_env, host_info);
         }
@@ -3552,8 +3594,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 Shader::Environment& env{*stage_envs[index]};
                 const u32 cfg_offset{
                     static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-                Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
-                program = TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+                program = TranslateNativeOrFallback(pools, env, env, host_info, cfg_offset,
+                                                    index == 0, has_generic_envs);
             }
             if (mesh_emulation &&
                 (program.stage == Shader::Stage::Mesh || program.stage == Shader::Stage::Task)) {

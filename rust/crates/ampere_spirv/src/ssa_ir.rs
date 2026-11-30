@@ -112,6 +112,7 @@ pub enum SsaOp {
     LoadSharedWord { word_idx: ValueId },
     StoreSharedWord { word_idx: ValueId, val: ValueId },
     AtomicSharedWord { word_idx: ValueId, op: AtomicOp, data: ValueId },
+    AtomicSharedCas { word_idx: ValueId, comparator: ValueId, value: ValueId },
     LoadLocalWord { word_idx: ValueId },
     StoreLocalWord { word_idx: ValueId, val: ValueId },
     SubgroupShuffle { mode: ShflMode, val: ValueId, lane_or_delta: ValueId },
@@ -985,6 +986,7 @@ impl<'a> SsaBuilder<'a> {
                 | DecodedOp::Ldg { .. }
                 | DecodedOp::Lds { .. }
                 | DecodedOp::Atoms { .. }
+                | DecodedOp::AtomsCas { .. }
                 | DecodedOp::Atomg { .. }
                 | DecodedOp::Hmma { .. }
                 | DecodedOp::Shfl { .. }
@@ -1132,6 +1134,7 @@ impl<'a> SsaBuilder<'a> {
             | DecodedOp::Ldl { .. }
             | DecodedOp::Stl { .. }
             | DecodedOp::Atoms { .. }
+            | DecodedOp::AtomsCas { .. }
             | DecodedOp::Atomg { .. } => self.lower_memory_op(insn, blk, state),
             DecodedOp::Shfl { .. }
             | DecodedOp::Vote { .. }
@@ -1989,7 +1992,7 @@ impl<'a> SsaBuilder<'a> {
             DecodedOp::Ldg { .. } | DecodedOp::Stg { .. } => self.lower_global_mem_op(insn, blk, state),
             DecodedOp::Lds { .. } | DecodedOp::Sts { .. } => self.lower_shared_mem_op(insn, blk, state),
             DecodedOp::Ldl { .. } | DecodedOp::Stl { .. } => self.lower_local_mem_op(insn, blk, state),
-            DecodedOp::Atoms { .. } | DecodedOp::Atomg { .. } => self.lower_atomic_mem_op(insn, blk, state),
+            DecodedOp::Atoms { .. } | DecodedOp::AtomsCas { .. } | DecodedOp::Atomg { .. } => self.lower_atomic_mem_op(insn, blk, state),
             _ => Ok(()),
         }
     }
@@ -2183,6 +2186,33 @@ impl<'a> SsaBuilder<'a> {
                 let data = self.read_reg(state, src_a);
                 let res = self.alloc_val(blk, ValType::U32, SsaOp::AtomicSharedWord { word_idx, op: atom_op, data });
                 self.write_reg(state, dst, res, None);
+            }
+            DecodedOp::AtomsCas { dst, base_reg, cmp_reg, new_reg, imm_offset, stride, spin } => {
+                let Some(byte_addr) = self.resolve_shared_addr(blk, state, base_reg, None, imm_offset, stride) else {
+                    return fail("invalid ATOMS.CAS address");
+                };
+                self.record_shared_extent(imm_offset, 1);
+                let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
+                let comparator = self.read_reg(state, cmp_reg);
+                let value = self.read_reg(state, new_reg);
+                let old = self.alloc_val(
+                    blk,
+                    ValType::U32,
+                    SsaOp::AtomicSharedCas { word_idx, comparator, value },
+                );
+                let out = if spin {
+                    let eq = self.alloc_val(
+                        blk,
+                        ValType::Bool,
+                        SsaOp::IntCmp { cmp: IntCmp::Eq, signed: false, a: old, b: comparator },
+                    );
+                    let one = self.const_u32(blk, 1);
+                    let zero = self.const_u32(blk, 0);
+                    self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: eq, t: one, f: zero })
+                } else {
+                    old
+                };
+                self.write_reg(state, dst, out, None);
             }
             DecodedOp::Atomg { dst, base_reg, uniform_reg, imm_offset, src_a, op: atom_op, signed } => {
                 if matches!(atom_op, AtomicOp::Inc | AtomicOp::Dec) {
@@ -3817,6 +3847,7 @@ fn is_side_effect(op: &SsaOp) -> bool {
             | SsaOp::AtomicSsboWord { .. }
             | SsaOp::StoreSharedWord { .. }
             | SsaOp::AtomicSharedWord { .. }
+            | SsaOp::AtomicSharedCas { .. }
             | SsaOp::StoreLocalWord { .. }
             | SsaOp::ControlBarrier
             | SsaOp::MemoryBarrier { .. }
@@ -3917,6 +3948,11 @@ fn rewrite_operands(op: &mut SsaOp, copies: &BTreeMap<ValueId, ValueId>) {
             r(b);
             r(c);
         }
+        SsaOp::AtomicSharedCas { word_idx: a, comparator: b, value: c } => {
+            r(a);
+            r(b);
+            r(c);
+        }
         SsaOp::CoopHmma { a, a_len, b, b_len, c, .. } => {
             for slot in &mut a[..*a_len] {
                 r(slot);
@@ -4009,6 +4045,11 @@ fn collect_operands(op: &SsaOp, out: &mut Vec<ValueId>) {
             out.push(*b);
         }
         SsaOp::HFma2 { a, b, c } => {
+            out.push(*a);
+            out.push(*b);
+            out.push(*c);
+        }
+        SsaOp::AtomicSharedCas { word_idx: a, comparator: b, value: c } => {
             out.push(*a);
             out.push(*b);
             out.push(*c);

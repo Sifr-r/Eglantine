@@ -57,16 +57,17 @@ These options control executables and build flavors.
 - `NIGHTLY_BUILD` (OFF): This is only used by CI. Do not use this unless you're making your own distribution and know what you're doing.
 - `YUZU_STATIC_BUILD` (OFF) Attempt to build using static libraries if possible
   - Not supported on Linux
-  - Automatically set if `YUZU_USE_BUNDLED_QT` is on for non-Linux
 - `ENABLE_UPDATE_CHECKER` (OFF) Enable update checking functionality
 - `YUZU_DISABLE_LLVM` (OFF) Do not attempt to link to the LLVM demangler
   - Really only useful for CI or distribution builds
 
 **Desktop only**:
 
-- `YUZU_CMD` (ON) Compile the SDL-based frontend (eden-cli)
-- `YUZU_ROOM` (OFF) Compile dedicated room functionality into the main executable
-- `YUZU_ROOM_STANDALONE` (OFF) Compile a separate executable for room functionality
+- `YUZU_CMD` (ON) Build the SDL hosts `eden-cli` and `eden-nx2`
+- `ENABLE_GPUI` (ON when `YUZU_CMD` is enabled) Build the `eglantine` desktop shell
+- `ENABLE_CLASSIC_RUNTIME` (ON when `YUZU_CMD` or `YUZU_TESTS` is enabled) Build the Game Boy runtime used by `eden-cli`
+- `YUZU_ROOM` (ON) Enable dedicated room functionality
+- `YUZU_ROOM_STANDALONE` (ON when `YUZU_ROOM` is enabled) Build the `eden-room` executable
 - `YUZU_STATIC_ROOM` (OFF) Compile the room executable *only* as a static, portable executable
   - This is only usable on Alpine Linux.
 
@@ -78,19 +79,6 @@ The following options are desktop only.
 - `ENABLE_OPENGL` (ON) Enable the OpenGL graphics backend
   - Unavailable on Windows/ARM64 and on Android
   - You probably shouldn't turn this off.
-
-### Qt
-
-Also desktop-only, but apply strictly to Qt
-
-- `ENABLE_QT` (ON) Enable the Qt frontend (recommended)
-- `ENABLE_QT_TRANSLATION` (OFF) Enable translations for the Qt frontend
-- `YUZU_USE_BUNDLED_QT` (ON for MSVC) Download bundled Qt binaries
-  - Not recommended on Linux. For Windows and macOS, the provided build is statically linked.
-- `YUZU_QT_MIRROR` (string) What mirror to use for downloading the bundled Qt libraries
-- `YUZU_USE_QT_MULTIMEDIA` (OFF) Use QtMultimedia for camera support
-- `YUZU_USE_QT_WEB_ENGINE` (OFF) Use QtWebEngine for web applet implementation (requires the huge QtWebEngine dependency; not recommended)
-- `USE_DISCORD_PRESENCE` (OFF) Enables Discord Rich Presence (Qt frontend only)
 
 ### Retired Options
 

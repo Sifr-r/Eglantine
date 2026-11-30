@@ -287,6 +287,7 @@ cmake_dependent_option(YUZU_ROOM_STANDALONE "Enable standalone room executable" 
 cmake_dependent_option(YUZU_CMD "Compile the eden-cli executable" ON "NOT ANDROID" OFF)
 cmake_dependent_option(ENABLE_GPUI "Build the Eglantine GPUI desktop frontend" ON "NOT ANDROID AND YUZU_CMD" OFF)
 cmake_dependent_option(ENABLE_CLASSIC_RUNTIME "Bundle the Game Boy runtime in the desktop gameplay host" ON "(YUZU_CMD OR YUZU_TESTS) AND NOT ANDROID AND NOT YUZU_STATIC_ROOM" OFF)
+cmake_dependent_option(ENABLE_DOLPHIN_RUNTIME "Build and bundle the embedded Dolphin GameCube/Wii gameplay host (eden-dolphin)" ON "YUZU_CMD AND NOT ANDROID AND NOT YUZU_STATIC_ROOM" OFF)
 
 cmake_dependent_option(YUZU_CRASH_DUMPS "Compile crash dump (Minidump) support" OFF "WIN32 OR LINUX" OFF)
 option(ENABLE_SENTRY "Enable Sentry crash reporting in the desktop frontends" OFF)
@@ -546,7 +547,12 @@ function(create_target_directory_groups target_name)
     get_target_property(target_sources "${target_name}" SOURCES)
 
     foreach(file_name IN LISTS target_sources)
-        get_filename_component(dir_name "${file_name}" PATH)
+        if(IS_ABSOLUTE "${file_name}")
+            file(RELATIVE_PATH _rel_file "${PROJECT_SOURCE_DIR}" "${file_name}")
+            get_filename_component(dir_name "${_rel_file}" PATH)
+        else()
+            get_filename_component(dir_name "${file_name}" PATH)
+        endif()
         # Group names use '\' as a separator even though the entire rest of CMake uses '/'...
         string(REPLACE "/" "\\" group_name "${dir_name}")
         source_group("${group_name}" FILES "${file_name}")

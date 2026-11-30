@@ -314,19 +314,31 @@ inline StepOutcome LowerTldUniform(LoweringState& s) {
     const u32 dimension = s.insn.Bits(61, 3);
     const bool array = dimension == 5;
     const bool volume = dimension == 2;
+    const bool multisample = s.insn.Bits(78, 1) != 0;
     const bool split = second_dest != 255;
     const u32 components = static_cast<u32>(std::popcount(mask));
     if (handle == ~0U || handle >= 246 || s.insn.Bits(46, 13) || !s.insn.Bits(91, 1) ||
-        !s.insn.Bits(60, 1) || s.insn.Bits(59, 1) || s.insn.Bits(76, 5) ||
+        !s.insn.Bits(60, 1) || s.insn.Bits(59, 1) || (s.insn.Bits(76, 5) & ~4U) ||
+        (multisample && (dimension != 1 || source_b >= 246)) ||
         s.insn.Bits(81, 3) != 7 || s.insn.Bits(87, 3) != 1 ||
         (dimension != 0 && dimension != 1 && !array && !volume) || mask == 0 ||
-        ((array || volume) && source_a >= 245) ||
+        ((array || volume || multisample) && source_a >= 245) ||
         (s.dest != 255 && s.dest + (split ? 2 : components) > 246) ||
         (split && components > 2 && second_dest + components - 2 > 246)) {
         return s.Fail("native bindless texel fetch mode");
     }
     s.MovPred(246, handle);
-    EmitTld250(s, 246, source_a, source_b, dimension, mask, second_dest);
+    if (!multisample) {
+        EmitTld250(s, 246, source_a, source_b, dimension, mask, second_dest);
+        return StepOutcome::Continue;
+    }
+    s.MovPred(250, source_a);
+    s.MovPred(251, source_a + 1);
+    s.MovPred(247, source_b);
+    s.Emit(0xdd00000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
+           (u64{2} << 28) | (u64{mask} << 31) | (u64{s.insn.Bits(90, 1)} << 49) |
+           (u64{1} << 50) | (u64{7} << 51));
+    s.EmitCopyTextureResults(250, components, second_dest);
     return StepOutcome::Continue;
 }
 

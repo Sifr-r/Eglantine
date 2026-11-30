@@ -16,15 +16,7 @@ enums, booleans, and numbers. Only list the settings the game needs; unlisted
 settings retain the user's preferences. Recommendations must use switchable
 settings so they can be applied without changing global preferences.
 
-Adding a catalogue entry is enough to enable the existing prompt, translated
-setting descriptions, application, and saving behavior. No game-specific frontend
-function, session flag, or configuration key is needed. Run
-`./build/bin/tests "[game_presets]"` to check the catalogue's keys and values.
-
-The Qt frontend asks once per program ID per session. Yes applies the preset for
-that launch; Remember also saves it in the per-game configuration. Skip persists
-the program ID in the UI configuration. Later launches then use the saved settings,
-including manual edits. Command-line launches always use saved settings without
-the recommendation prompt.
-
-Existing MKW and OOT skip preferences migrate to the program-ID list on first load.
+The catalogue and preset application helpers are available to frontend callers.
+The desktop shell and SDL hosts launch with the effective configuration for the
+game. To validate a catalogue entry and exercise the application helpers, run
+`./build/bin/tests "[game_presets]"`.

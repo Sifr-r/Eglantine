@@ -202,12 +202,6 @@ public:
     void SendModerationRequest(RoomMessageTypes type, const std::string& nickname);
 
     /**
-     * Attempts to retrieve ban list from the room.
-     * If success, the ban list callback would be called. Otherwise an error would be emitted.
-     */
-    void RequestBanList();
-
-    /**
      * Binds a function to an event that will be triggered every time the State of the member
      * changed. The function will be called every time the event is triggered. The callback function
      * must not bind or unbind a function. Doing so will cause a deadlock

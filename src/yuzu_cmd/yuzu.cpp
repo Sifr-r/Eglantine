@@ -87,6 +87,9 @@
 #include "yuzu_cmd/gpui_controller.h"
 #include "yuzu_cmd/gpui_library.h"
 #include "yuzu_cmd/gpui_session.h"
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+#include "yuzu_cmd/libretro_session.h"
+#endif
 #include "yuzu_cmd/software_keyboard_applet.h"
 #ifdef YUZU_ENABLE_MCP
 #include "mcp/server.h"
@@ -286,6 +289,9 @@ struct SdlState {
     std::shared_ptr<YuzuCmd::SoftwareKeyboardController> swkbd_controller;
     bool network_initialized{};
     std::unique_ptr<Gpui::Session> gpui_session;
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+    std::unique_ptr<DesktopLibretro::Session> libretro_session;
+#endif
 #ifdef EGLANTINE_CLASSIC_RUNTIME
     std::unique_ptr<DesktopClassic::Session> classic_session;
 #endif
@@ -1179,6 +1185,36 @@ static SDL_AppResult BootClassicCartridge(SdlState& state, const Core::LaunchPar
     return FailSession(state, error);
 }
 
+static SDL_AppResult BootLibretroGame(SdlState& state, [[maybe_unused]] const Core::LaunchParams& lp,
+                                     std::string_view core) {
+    if (core != "cemu") {
+        return FailSession(state, "Unknown Libretro core. Expected cemu.");
+    }
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+    Core::ApplyLaunchParams(lp);
+    std::string error;
+    state.libretro_session = DesktopLibretro::Session::Open(
+        {.core = core,
+         .game = std::filesystem::path{Common::FS::ToU8String(lp.filepath)},
+         .data_root = Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir),
+         .profile = Settings::values.current_user.GetValue(),
+         .fullscreen = lp.fullscreen,
+         .volume = Settings::values.audio_muted.GetValue()
+                       ? 0.0f
+                       : static_cast<float>(Settings::values.volume.GetValue()) / 100.0f,
+         .home_key = state.gpui_home_key,
+         .home_button = state.gpui_home_button},
+        *state.gpui_session, error);
+    if (state.libretro_session) {
+        return SDL_APP_CONTINUE;
+    }
+#else
+    const std::string_view error = "Embedded Libretro gameplay is disabled in this build";
+#endif
+    LOG_ERROR(Frontend, "{}", error);
+    return FailSession(state, error);
+}
+
 static std::optional<SDL_AppResult> ConfigureAndRunCliCommands(const Core::LaunchParams& lp) {
     // Before anything loads a GPU driver.
     Common::ConfigureDriverShaderCache(Settings::values.private_driver_shader_cache.GetValue(),
@@ -1481,10 +1517,13 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     WideArgv wide_argv;
     wchar_t** matched_argv_w = wide_argv.Matched(argc);
     const GpuiLaunchMode gpui_mode = DetectGpuiLaunchMode(argc, argv);
+    const char* libretro_core =
+        gpui_mode.session_requested ? std::getenv("EGLANTINE_GPUI_LIBRETRO") : nullptr;
 
-    if (const auto result =
-            TryDispatchExplicitNx2(argc, argv, wide_argv, gpui_mode.IsGpui())) {
-        return *result;
+    if (!libretro_core) {
+        if (const auto result = TryDispatchExplicitNx2(argc, argv, wide_argv, gpui_mode.IsGpui())) {
+            return *result;
+        }
     }
 
     // SDL calls SDL_AppIterate back to back by default, which kept a host core at 100% polling
@@ -1523,6 +1562,12 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     }
     state->owned_config = std::make_unique<SdlConfig>(lp.config_path);
     state->config = state->owned_config.get();
+
+    if (libretro_core) {
+        wide_argv.Reset();
+        StartHostDiagnostics(*state, gpui_mode.session_requested, local_crash_dump);
+        return BootLibretroGame(*state, lp, libretro_core);
+    }
 
     const BootTargetInfo target = InspectBootTarget(lp);
     if (const auto result = TryDispatchSwitch2Title(
@@ -1900,6 +1945,11 @@ static bool HandleGpuiHome(SdlState& state, const SDL_Event& event) {
 
 extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
     SdlState *state = (SdlState *)appstate;
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+    if (state->libretro_session) {
+        return state->libretro_session->Iterate();
+    }
+#endif
 #ifdef EGLANTINE_CLASSIC_RUNTIME
     if (state->classic_session) {
         return state->classic_session->Iterate();
@@ -1945,6 +1995,11 @@ extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
 }
 extern "C" SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     SdlState *state = (SdlState *)appstate;
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+    if (state->libretro_session) {
+        return state->libretro_session->Event(*event);
+    }
+#endif
 #ifdef EGLANTINE_CLASSIC_RUNTIME
     if (state->classic_session) {
         return state->classic_session->Event(*event);
@@ -1973,6 +2028,14 @@ extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     if (!state) {
         return;
     }
+#ifdef EGLANTINE_LIBRETRO_RUNTIME
+    if (state->libretro_session) {
+        state->libretro_session->Finish(result);
+        delete state;
+        Common::Log::Stop();
+        return;
+    }
+#endif
 #ifdef EGLANTINE_CLASSIC_RUNTIME
     if (state->classic_session) {
         state->classic_session->Finish(result);

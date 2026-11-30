@@ -38,7 +38,7 @@ You must have GDB installed for aarch64 to debug the target. Install it through 
   - `sudo emerge --ask crossdev`
   - `sudo crossdev -t aarch64-unknown-linux-gnu --ex-gdb`
 
-Run `./build/bin/eden-cli -c <path to your config file (see logs where you run Eden normally to see where it is)> -d -g <path to game>`, or `Enable GDB Stub` at General > Debug, then hook up an aarch64-gdb:
+Enable **GDB stub** under the desktop shell's Debug settings, or start an SDL session with `./build/bin/eden-cli --debug=6543 --game "<path to game>"`. Use `eden-nx2` for a direct Switch 2 launch. Connect the debugger to the configured port, which defaults to `6543`.
 
 - `target remote localhost:6543`
 

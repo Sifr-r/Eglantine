@@ -16,6 +16,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <spirv/unified1/spirv.hpp11>
 
+#include "common/stb.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
@@ -341,4 +342,87 @@ TEST_CASE("PatchPhiNodes throws LogicError when a phi operand has no SPIR-V defi
     Shader::Profile profile{};
     profile.supported_spirv = 0x00010500;
     CHECK_THROWS_AS(Shader::Backend::SPIRV::EmitSPIRV(profile, program), Shader::LogicError);
+}
+
+TEST_CASE("SharedAtomicCompareExchange32 emits SPIR-V OpAtomicCompareExchange",
+          "[video_core][shader]") {
+    ShaderProgram shader;
+    using Node = IR::AbstractSyntaxNode;
+    IR::IREmitter ir{shader.block};
+    const IR::U32 prev{
+        ir.SharedAtomicCompareExchange(ir.Imm32(0U), ir.Imm32(1U), ir.Imm32(2U))};
+    ir.WriteShared(32, ir.Imm32(4U), prev);
+
+    auto& program = shader.program;
+    program.stage = Shader::Stage::Compute;
+    program.workgroup_size = {1, 1, 1};
+    program.shared_memory_size = 8;
+    program.blocks = {&shader.block};
+    program.post_order_blocks = {&shader.block};
+    program.syntax_list = {
+        {{.block = &shader.block}, Node::Type::Block},
+        {{}, Node::Type::Return},
+    };
+    Shader::Optimization::CollectShaderInfoPass(shader.env, program);
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010500;
+    const std::vector<u32> spirv{Shader::Backend::SPIRV::EmitSPIRV(profile, program)};
+    REQUIRE(spirv.size() > 5);
+
+    bool saw_atomic_cas = false;
+    for (size_t i = 5; i < spirv.size();) {
+        const u32 word_count = spirv[i] >> 16;
+        const auto op = static_cast<spv::Op>(spirv[i] & 0xffffU);
+        REQUIRE(word_count > 0);
+        if (op == spv::Op::OpAtomicCompareExchange) {
+            saw_atomic_cas = true;
+            break;
+        }
+        i += word_count;
+    }
+    CHECK(saw_atomic_cas);
+}
+
+TEST_CASE("SsaRewritePass terminates on cyclic opaque Phi nodes", "[video_core][shader]") {
+    ShaderProgram shader;
+    IR::Block loop_body{shader.pool};
+    IR::IREmitter entry{shader.block};
+    entry.SetReg(IR::Reg::R0, entry.Imm32(1U));
+    shader.block.AddBranch(&loop_body);
+
+    // Self-loop where R1 has no non-cyclic definition, forcing cyclic opaque Phi resolution.
+    loop_body.AddBranch(&loop_body);
+    IR::IREmitter loop{loop_body};
+    const IR::U32 reg1{loop.GetReg(IR::Reg::R1)};
+    loop.SetReg(IR::Reg::R1, reg1);
+    loop.SetReg(IR::Reg::R0, reg1);
+
+    auto& program = shader.program;
+    program.stage = Shader::Stage::Compute;
+    program.workgroup_size = {1, 1, 1};
+    program.blocks = {&shader.block, &loop_body};
+    program.post_order_blocks = {&loop_body, &shader.block};
+
+    Shader::Optimization::SsaRewritePass(program);
+    SUCCEED();
+}
+
+TEST_CASE("stb decodes in-memory PNG images", "[video_core][stb]") {
+    // 1x1 transparent RGBA PNG
+    static constexpr std::array<u8, 67> kPng1x1{
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    };
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(kPng1x1.data(), static_cast<int>(kPng1x1.size()),
+                                            &width, &height, &channels, STBI_rgb_alpha);
+    REQUIRE(pixels != nullptr);
+    CHECK(width == 1);
+    CHECK(height == 1);
+    stbi_image_free(pixels);
 }

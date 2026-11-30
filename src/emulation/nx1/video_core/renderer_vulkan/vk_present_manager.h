@@ -118,6 +118,10 @@ private:
     bool presenting_frame{};
     bool wake_present_hold{};
     std::atomic<std::size_t> image_count{};
+#ifdef __ANDROID__
+    const void* current_render_surface{};
+    bool surface_recreation_needed{};
+#endif
     std::atomic<std::size_t> swapchain_image_count{};
     std::atomic<VkFormat> swapchain_image_format{};
 };

@@ -20,7 +20,7 @@ native Switch 2 (Ampere / NVN2) when `Maxwell3D::GetNativeMacroEngine().native_t
 | File recognition, library scans, core routing, frontends | [frontends](docs/knowledge/frontends.md) | [Loader](src/emulation/nx1/core/loader/loader.cpp), [Shared discovery](src/frontend_common/game_list_discovery.h), [CLI dispatch](src/yuzu_cmd/core_dispatch.h), [Android host](src/android/app/native/main.cpp), [GPUI shell](rust/apps/eglantine_gpui/src/main.rs) | `[loader-formats]`, `[config_persistence]`, `gpui_session.py`, `cargo test` |
 | Game Boy cartridge validation, runtime, battery saves | [frontends](docs/knowledge/frontends.md#game-boy-runtime) | [Classic runtime](src/emulation/classic), [SDL session](src/yuzu_cmd/classic_session.cpp), [mGBA dependency](externals/mgba/CMakeLists.txt) | `[classic-runtime]`, `[classic-battery]`, `gpui_session.py` |
 | Host memory, GPU readbacks, textures, Vulkan | [video_core](docs/knowledge/video_core.md) | [Host memory](src/common/host_memory.cpp), [Buffer cache](src/emulation/nx2/video_core/buffer_cache/buffer_cache.h), [Texture code](src/emulation/nx2/video_core/textures) | `[host_memory]`, `[buffer-download-policy]`, `[textures]`, `[draw_skip_policy]` (`tests-nx2`) |
-| Native shaders (SM86 lowering & direct SPIR-V) | [shader_recompiler](docs/knowledge/shader_recompiler.md) | [Ampere lowering](src/emulation/nx2/shader_recompiler/frontend/ampere/lower_to_maxwell.h), [Pipeline cache](src/emulation/nx2/video_core/renderer_vulkan/vk_pipeline_cache.cpp), [Shader triage](.claude/skills/nx2-shader-triage/SKILL.md) | `./build/bin/tests-nx2 "[ampere]"`, `[ampere-lazy-lowering]` |
+| Native shaders (SM86 translation, lowering, and direct SPIR-V) | [shader_recompiler](docs/knowledge/shader_recompiler.md) | [Native IR entry point](src/emulation/nx2/shader_recompiler/frontend/ampere/native_translate.h), [Ampere lowering](src/emulation/nx2/shader_recompiler/frontend/ampere/lower_to_maxwell.h), [Pipeline cache](src/emulation/nx2/video_core/renderer_vulkan/vk_pipeline_cache.cpp), [Shader triage](.claude/skills/nx2-shader-triage/SKILL.md) | `./build/bin/tests-nx2 "[ampere]"`, `[ampere-native-ir]`, `[ampere-lazy-lowering]` |
 | Rust FFI crates, language ownership, ISPC | [rust_ffi](docs/knowledge/rust_ffi.md) | [Workspace](rust/Cargo.toml), [FFI crate](rust/crates/eglantine_ffi/src/lib.rs), [AddRustCrate](CMakeModules/AddRustCrate.cmake) | `cargo test --manifest-path rust/Cargo.toml --locked --offline` |
 | Nintendo DS and Nintendo 3DS guest execution | [rust_ffi](docs/knowledge/rust_ffi.md#nintendo-ds-and-nintendo-3ds) | [DS machine](rust/crates/ds_core/src/machine.rs), [3DS machine](rust/crates/ctr_core/src/machine.rs) | `cargo test --manifest-path rust/Cargo.toml --locked --offline -p eglantine_ds -p eglantine_ctr` |
 | Controllers and Switch 2 protocol | [input_common](docs/knowledge/input_common.md) | [Switch 2 protocol](src/input_common/helpers/switch2_protocol), [Shared config](src/frontend_common/config.cpp) | `[switch2]`, hardware transport checks |
@@ -44,12 +44,14 @@ cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml   # GPUI
 | `dynarmic` | `src/dynarmic` | ARM guest CPU JIT recompiler |
 | `common` | `src/common` | Types, settings, VFS, logging, per-core `shader/{nx1,nx2}` paths, Windows `HostMemory` |
 | `network` | `src/network` | ENet multiplayer rooms and packet serialization |
-| `nx1_core` / `nx2_core` | `src/emulation/nx{1,2}/core` | Emulated machine (`nx1_core` frozen Switch 1 + `core` alias; `nx2_core` active Switch 2) |
-| `nx1_video_core` / `nx2_video_core` | `src/emulation/nx{1,2}/video_core` | GPU state, memory manager, texture/buffer/pipeline caches, renderers (`video_core` alias -> `nx1`) |
-| `nx1_shader_recompiler` / `nx2_shader_recompiler` | `src/emulation/nx{1,2}/shader_recompiler` | `nx1`: Maxwell-only SPIR-V (`shader_recompiler` alias); `nx2`: Ampere lowering + `eglantine_rs` |
+| `nx1_core` / `nx2_core` | `src/emulation/nx{1,2,_shared}/core` | Emulated machine (`nx1_core` frozen Switch 1 + `core` alias; `nx2_core` active Switch 2; identical files live in `nx_shared/` and compile independently into each target) |
+| `nx1_video_core` / `nx2_video_core` | `src/emulation/nx{1,2,_shared}/video_core` | GPU state, memory manager, texture/buffer/pipeline caches, renderers (`video_core` alias -> `nx1`; `nx_shared` provides identical files) |
+| `nx1_shader_recompiler` / `nx2_shader_recompiler` | `src/emulation/nx{1,2,_shared}/shader_recompiler` | Maxwell shader translation for both cores. NX2 also translates Ampere shaders to IR, lowers them to Maxwell, and can link `eglantine_rs` for direct SM86 compute SPIR-V. |
 | `audio_core` / `hid_core` / `input_common` / `frontend_common` / `mcp` | `src/{audio_core,hid_core,input_common,frontend_common,mcp}` | Split `nx1_*` (with `ALIAS`) and `nx2_*` targets preventing cross-core header/symbol leakage |
 | `yuzu_cmd` | `src/yuzu_cmd` | SDL hosts (`eden-cli` for NX1/classic/GPUI backend/auto-dispatch; `eden-nx2` for NX2) |
-| `eglantine_gpui` | `rust/apps/eglantine_gpui` | GPUI desktop shell (`eglantine`, separate Cargo workspace, routes Switch 2 to `eden-nx2`) |
+| `eglantine_gpui` | `rust/apps/eglantine_gpui` | GPUI desktop shell (`eglantine`, separate Cargo workspace, routes Switch 2 to `eden-nx2`, GC/Wii to `eden-dolphin`). [`settings_catalog.rs`](rust/apps/eglantine_gpui/src/settings_catalog.rs) defines settings groups and help text. |
+| `eden-dolphin` | `src/emulation/dolphin`, `externals/dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii gameplay host (`eden-dolphin`) with GPUI viewport embedding |
+| Desktop Libretro host | [Embedded Nintendo cores](docs/knowledge/frontends.md#embedded-nintendo-cores) | Loads Cemu (Wii U) into Eglantine's SDL gameplay host and presents frames in the GPUI viewport |
 | `updater` / `web_service` | `src/updater`, `src/web_service` | Self-update helper and web/telemetry services |
 | `android` | `src/android` | Android SDL3 + Rust/C++ frontend (Groovy Gradle, links `nx1` via CMake aliases) |
 | `simd_kernels` | `src/simd_kernels` | Multi-ISA ISPC texture kernels (`AddIspcKernel.cmake`) |
@@ -58,7 +60,7 @@ cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml   # GPUI
 | `eglantine_ctr` | `rust/crates/ctr_core` | Headless 3DSX loading and bounded ARM11 execution |
 | `tests` / `tests-nx2` | `src/tests` | Catch2 unit tests (`tests` for `nx1` + shared; `tests-nx2` for `nx2` + Ampere/NX2 suites) |
 
-C++ owns emulator state, `eden-cli` / `eden-nx2`, desktop game discovery, Ampere-to-Maxwell lowering (`nx2`), NUP
+C++ owns emulator state, `eden-cli` / `eden-nx2`, desktop game discovery, Ampere IR translation and Ampere-to-Maxwell lowering (`nx2`), NUP
 archives, and the Switch 2 controller protocol. GPUI owns the desktop shell, SDL3 + Rust (`eglantine_android`) + C++
 owns Android (`nx1`), and Rust owns direct SM86 compute SPIR-V (`nx2`) and headless DS and 3DS guest execution. See the
 [language ownership table](docs/knowledge/rust_ffi.md#first-party-language-and-domain-ownership)
@@ -69,7 +71,7 @@ for the crate dependencies and runtime switches.
 - [core.md](docs/knowledge/core.md) — `nx1` vs `nx2` core split, `Core::System`, `PlatformProfile`, `Nx2SessionState`, kernel teardown, `FspSrv`/saves, `HostMemory`, `audio_core`, `network`
 - [device_behaviour.md](docs/knowledge/device_behaviour.md) — what the console tells a running game: operation mode, applet/HOME lifecycle, catalogue and updates, save mounting, profiles, language and clock, amiibo, network; parity against the recomp.gg recompilation runtimes
 - [video_core.md](docs/knowledge/video_core.md) — `nx1`/`nx2` video split, `shader/{nx1,nx2}` isolation, `Maxwell3D`, `GpuSplit`, `MemoryManager` lock order, `BufferCache`, `TextureCache`, `PipelineCache`, `Nx2Perf`, upscalers
-- [shader_recompiler.md](docs/knowledge/shader_recompiler.md) — `nx1` Maxwell vs `nx2` Ampere: lazy SM86 lowering, direct SM86 compute, warm precache, geometry parity, IR edges
+- [shader_recompiler.md](docs/knowledge/shader_recompiler.md) — Maxwell, native SM86 IR translation, lazy SM86 lowering, direct SM86 compute, warm precache, geometry parity, IR edges
 - [rust_ffi.md](docs/knowledge/rust_ffi.md) — Language ownership, direct SM86 Rust crates, CMake/Cargo dependencies, Android NDK, ISPC kernels, `EDEN_NX2_*` switches
 - [input_common.md](docs/knowledge/input_common.md) — `InputSubsystem`, SDL driver, Switch 2 BLE/USB protocol, `Switch2AutoPair`
 - [frontends.md](docs/knowledge/frontends.md) — GPUI shell, `eden-cli` / `eden-nx2` core routing, `frontend_common` persistence, Android, Sentry crash reporting

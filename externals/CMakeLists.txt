@@ -31,6 +31,10 @@ if(ENABLE_CLASSIC_RUNTIME)
     add_subdirectory(mgba)
 endif()
 
+if(ENABLE_DOLPHIN_RUNTIME)
+    add_subdirectory(dolphin)
+endif()
+
 # Xbyak
 if (ARCHITECTURE_x86 OR ARCHITECTURE_x86_64)
     AddJsonPackage(xbyak)

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <utility>
 #include <vector>
 #include "common/container/unordered_map.h"
@@ -19,6 +20,10 @@
 #include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
 #include "shader_recompiler/frontend/ir/value.h"
+
+namespace Shader::Ampere {
+struct Instruction;
+}
 
 namespace Shader::IR {
 class Inst;
@@ -85,6 +90,11 @@ public:
     /// A Switch 2 native program lowered to Maxwell instructions. Its storage buffer pointers are
     /// raw 8-byte arguments in constant buffers, without the NVN descriptor layout.
     [[nodiscard]] virtual bool IsNativeProgram() const { return false; }
+
+    /// Native Switch 2 (SM86) 128-bit instructions if captured directly without Maxwell lowering.
+    [[nodiscard]] virtual std::span<const Ampere::Instruction> NativeInstructions() const {
+        return {};
+    }
 
     /// Native programs: whether the 8-byte constant at (index, offset) is a mapped GPU address.
     /// Native argument tables mix pointers with scalars (sizes, strides).

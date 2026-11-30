@@ -1086,7 +1086,6 @@ float Volume();
 
 // speed limit ops
 u16 SpeedLimit();
-void SetSpeedMode(const SpeedMode &mode);
 
 std::string GetTimeZoneString(TimeZone time_zone);
 

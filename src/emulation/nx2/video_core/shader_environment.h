@@ -184,6 +184,11 @@ public:
 
     [[nodiscard]] bool IsNativeProgram() const override;
 
+    [[nodiscard]] std::span<const Shader::Ampere::Instruction> NativeInstructions() const override {
+        return lowered_native ? std::span<const Shader::Ampere::Instruction>{lowered_native->native_code}
+                              : std::span<const Shader::Ampere::Instruction>{};
+    }
+
     [[nodiscard]] bool IsCbufStorageBufferPointer(u32 index, u32 offset) override;
 
     [[nodiscard]] bool IsCbufIndirectStorageBufferPointer(u32 index, u32 offset,
@@ -470,6 +475,11 @@ public:
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] bool IsNativeProgram() const override;
+
+    [[nodiscard]] std::span<const Shader::Ampere::Instruction> NativeInstructions() const override {
+        return lowered_native ? std::span<const Shader::Ampere::Instruction>{lowered_native->native_code}
+                              : std::span<const Shader::Ampere::Instruction>{};
+    }
 
     [[nodiscard]] bool IsCbufStorageBufferPointer(u32 index, u32 offset) override;
 

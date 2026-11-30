@@ -4,6 +4,7 @@
 use crate::emulator_config::{CoreBackend, EmulatorConfig};
 use crate::host_tool;
 use crate::library::parse_system_console;
+use crate::nintendo_game;
 use crate::software_keyboard::{SwkbdShowRequest, SwkbdTextCheckKind};
 use eglantine_library::ConsoleId;
 use serde::Deserialize;
@@ -18,6 +19,7 @@ const PROTOCOL: u32 = 1;
 const MAX_FRAME: u64 = 64 * 1024;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+const LIBRETRO_ENV: &str = "EGLANTINE_GPUI_LIBRETRO";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -125,7 +127,7 @@ pub struct GbaLaunchConfig {
 
 struct Launch {
     game: PathBuf,
-    core: CoreBackend,
+    core: GameplayCore,
     fullscreen: bool,
     config: Option<PathBuf>,
     home_key: String,
@@ -136,6 +138,41 @@ struct Launch {
     embed: Option<EmbedTarget>,
     ble_handoff: Option<String>,
     _override_file: Option<tempfile::TempPath>,
+}
+
+#[derive(Clone, Copy)]
+enum GameplayCore {
+    BuiltIn(CoreBackend),
+    Dolphin,
+    Cemu,
+}
+
+impl GameplayCore {
+    fn for_console(console: ConsoleId) -> Option<Self> {
+        match console {
+            ConsoleId::GameCube | ConsoleId::Wii => Some(Self::Dolphin),
+            ConsoleId::WiiU => Some(Self::Cemu),
+            _ => None,
+        }
+    }
+
+    fn probe(game: &Path, console: Option<ConsoleId>) -> Result<Option<Self>, String> {
+        let canonical = game.canonicalize().ok();
+        if let Some(detected) = nintendo_game::probe(canonical.as_deref().unwrap_or(game))? {
+            return Ok(Self::for_console(detected.console));
+        }
+        if console.and_then(Self::for_console).is_some() {
+            return Err(format!("Could not recognize the Nintendo game image at {}", game.display()));
+        }
+        Ok(None)
+    }
+
+    fn executable_backend(self) -> CoreBackend {
+        match self {
+            Self::BuiltIn(backend) => backend,
+            Self::Dolphin | Self::Cemu => CoreBackend::Nx1,
+        }
+    }
 }
 
 struct Host {
@@ -217,9 +254,11 @@ impl SessionClient {
         gba: GbaLaunchConfig,
         embed: Option<EmbedTarget>,
     ) -> Result<(), String> {
+        let core = GameplayCore::probe(game, console)?
+            .unwrap_or_else(|| GameplayCore::BuiltIn(resolve_core(console, None, CoreBackend::Auto)));
         self.launch_with_config(Launch {
             game: game.into(),
-            core: resolve_core(console, None, CoreBackend::Auto),
+            core,
             fullscreen,
             config: config.map(Path::to_path_buf),
             home_key: "F10".into(),
@@ -273,13 +312,16 @@ impl SessionClient {
         gba: GbaLaunchConfig,
         embed: Option<EmbedTarget>,
     ) -> Result<(), String> {
+        let core = match GameplayCore::probe(game, console)? {
+            Some(core) => core,
+            None => GameplayCore::BuiltIn(resolve_core(console, None, config.game_core_backend(game)?)),
+        };
         let (fullscreen, override_file) = config.session_file(game)?;
         let path = override_file.as_deref().unwrap_or(config.path()).to_path_buf();
         let user_profile = user_profile_override.or_else(|| {
             let profile = config.user_profile();
             (profile != 0).then_some(profile)
         });
-        let core = resolve_core(console, None, config.game_core_backend(game)?);
         self.launch_with_config(Launch {
             game: game.into(),
             core,
@@ -621,12 +663,25 @@ impl Drop for SessionClient {
 }
 
 fn build_command(launch: &Launch, current_exe: Option<&Path>) -> Result<(PathBuf, Command), String> {
-    let executable = match current_exe {
-        Some(path) => host_tool::executable_for_core_from(path, launch.core),
-        None => host_tool::executable_for_core(launch.core)?,
+    let executable = match launch.core {
+        GameplayCore::Dolphin => match current_exe {
+            Some(path) => host_tool::executable_for_dolphin_from(path),
+            None => host_tool::executable_for_dolphin()?,
+        },
+        GameplayCore::Cemu | GameplayCore::BuiltIn(_) => {
+            let backend = launch.core.executable_backend();
+            match current_exe {
+                Some(path) => host_tool::executable_for_core_from(path, backend),
+                None => host_tool::executable_for_core(backend)?,
+            }
+        }
     };
     let mut command = Command::new(&executable);
     command.arg("--gpui-session").arg("-g").arg(&launch.game);
+    match launch.core {
+        GameplayCore::Cemu => command.env(LIBRETRO_ENV, "cemu"),
+        GameplayCore::Dolphin | GameplayCore::BuiltIn(_) => command.env_remove(LIBRETRO_ENV),
+    };
     command.env_remove("EDEN_CLI_RESTART_HANDOFF");
     command.env("EGLANTINE_GPUI_HOME_KEY", &launch.home_key);
     command.env("EGLANTINE_GPUI_HOME_BUTTON", &launch.home_button);
@@ -860,7 +915,7 @@ mod tests {
         };
 
         let (nx2_exe, nx2_cmd) =
-            build_command(&make_launch(CoreBackend::Nx2), Some(&current)).unwrap();
+            build_command(&make_launch(GameplayCore::BuiltIn(CoreBackend::Nx2)), Some(&current)).unwrap();
         assert_eq!(
             nx2_exe.file_name().unwrap().to_string_lossy(),
             format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
@@ -873,11 +928,27 @@ mod tests {
         assert_eq!(args, vec!["--gpui-session", "-g", "games/demo.nsp"]);
 
         let (nx1_exe, nx1_cmd) =
-            build_command(&make_launch(CoreBackend::Nx1), Some(&current)).unwrap();
+            build_command(&make_launch(GameplayCore::BuiltIn(CoreBackend::Nx1)), Some(&current)).unwrap();
         assert_eq!(
             nx1_exe.file_name().unwrap().to_string_lossy(),
             format!("eden-cli{}", std::env::consts::EXE_SUFFIX)
         );
         assert_eq!(nx1_cmd.get_program(), nx1_exe.as_os_str());
+
+        assert!(nx1_cmd.get_envs().any(|(name, value)| name == LIBRETRO_ENV && value.is_none()));
+        let (dolphin_exe, dolphin_cmd) =
+            build_command(&make_launch(GameplayCore::Dolphin), Some(&current)).unwrap();
+        assert_eq!(
+            dolphin_exe.file_name().unwrap().to_string_lossy(),
+            format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
+        );
+        assert!(dolphin_cmd.get_envs().any(|(name, value)| name == LIBRETRO_ENV && value.is_none()));
+
+        let (cemu_exe, cemu_cmd) =
+            build_command(&make_launch(GameplayCore::Cemu), Some(&current)).unwrap();
+        assert_eq!(cemu_exe, nx1_exe);
+        assert!(cemu_cmd.get_envs().any(|(name, value)| {
+            name == LIBRETRO_ENV && value == Some(std::ffi::OsStr::new("cemu"))
+        }));
     }
 }

@@ -49,7 +49,7 @@ constexpr std::array<u8, 4096> BuildSimpleOperandMaskTable() {
         {0xa11, 11}, {0xa19, 11}, {0xc10, 11},
         // Bits 16, 24, 32, 64
         {0x219, 15}, {0x210, 15}, {0x223, 15}, {0x243, 15}, {0x230, 15}, {0x231, 15}, {0x211, 15},
-        {0x212, 15}, {0x224, 15},
+        {0x212, 15}, {0x224, 15}, {0x38d, 15},
     };
     for (const auto [op, mask] : entries) {
         table[op] = mask;
@@ -397,6 +397,7 @@ inline bool HasRegisterAtBit32(const Instruction& insn, u32 opcode) {
     switch (opcode) {
     case 0xb60: case 0xb66: case 0xb6c: case 0xf6c: case 0x986: case 0x987:
     case 0xf66: case 0x988: case 0x927: case 0x9a8: case 0x98e: case 0x59f:
+    case 0x38d:
         return true;
     default:
         return false;

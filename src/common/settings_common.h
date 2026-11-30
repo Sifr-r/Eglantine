@@ -217,11 +217,6 @@ public:
     [[nodiscard]] u32 Specialization() const;
 
     /**
-     * @returns Another BasicSetting if one is paired, or nullptr otherwise.
-     */
-    [[nodiscard]] BasicSetting* PairedSetting() const;
-
-    /**
      * Returns the label this setting was created with.
      *
      * @returns A reference to the label

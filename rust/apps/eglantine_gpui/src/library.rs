@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::nintendo_game;
 use crate::host_tool::{self, Event};
 use crate::metadata::{self, GameInfo, MetadataCache};
 use eglantine_library::ConsoleId;
@@ -39,9 +40,11 @@ pub fn browse_indices(
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 struct Preferences {
     folders: BTreeMap<PathBuf, bool>,
     played: BTreeMap<PathBuf, u64>,
+    custom_covers: BTreeMap<PathBuf, PathBuf>,
 }
 
 pub struct Library {
@@ -56,6 +59,7 @@ pub struct LibraryScan {
     folders: BTreeMap<PathBuf, bool>,
     cache_dir: PathBuf,
     cached_metadata: MetadataCache,
+    custom_covers: BTreeMap<PathBuf, PathBuf>,
     extract_metadata: bool,
     force_refresh: bool,
 }
@@ -167,14 +171,45 @@ impl Library {
         Ok(())
     }
 
+    pub fn cache_dir(&self) -> PathBuf {
+        self.file.with_file_name("covers")
+    }
+
     pub fn metadata_request(&self, extract_metadata: bool, force_refresh: bool) -> LibraryScan {
         LibraryScan {
             folders: self.preferences.folders.clone(),
-            cache_dir: self.file.with_file_name("covers"),
+            cache_dir: self.cache_dir(),
             cached_metadata: self.cache.clone(),
+            custom_covers: self.preferences.custom_covers.clone(),
             extract_metadata,
             force_refresh,
         }
+    }
+
+    pub fn set_custom_cover(&mut self, game_path: &Path, cover_path: PathBuf) -> Result<(), String> {
+        let canonical = game_path.canonicalize().unwrap_or_else(|_| game_path.to_path_buf());
+        let mut next = self.preferences.clone();
+        next.custom_covers.insert(canonical.clone(), cover_path.clone());
+        Self::save(&self.file, &next)?;
+        self.preferences = next;
+
+        for folder in self.entries_by_folder.values_mut() {
+            for entry in &mut folder.entries {
+                if entry.path == canonical || entry.path == game_path {
+                    entry.cover = Some(cover_path.clone());
+                }
+            }
+        }
+        for entry in &mut self.entries {
+            if entry.path == canonical || entry.path == game_path {
+                entry.cover = Some(cover_path.clone());
+                self.cache.upsert(entry);
+            }
+        }
+        if let Some(dir) = self.file.parent() {
+            let _ = self.cache.save(dir);
+        }
+        Ok(())
     }
 
     pub fn apply_metadata(&mut self, metadata: LibraryScanResult) {
@@ -241,6 +276,7 @@ impl LibraryScan {
             }
             let mut done = false;
             let mut scan_errors = 0;
+            let mut external_probe_error = None;
             let result = host_tool::run(&args, Duration::from_secs(120), |event| {
                 match event {
                     Event::Ready => {}
@@ -252,7 +288,7 @@ impl LibraryScan {
                         let host_tool::GameEvent {
                             path,
                             title,
-                            format,
+                            mut format,
                             program_id,
                             icon_hex,
                             system,
@@ -262,18 +298,54 @@ impl LibraryScan {
                             product_code,
                             internal_title,
                             hardware,
-                            file_size,
+                            mut file_size,
                             languages,
                         } = *game;
                         let path = path.canonicalize().unwrap_or(path);
-                        let console = parse_system_console(system.as_deref());
+                        let external_nintendo_candidate =
+                            system.as_deref() == Some("nintendo-external-candidate");
+                        let console = if external_nintendo_candidate {
+                            let detected = match nintendo_game::probe(&path) {
+                                Ok(Some(detected)) => detected,
+                                Ok(None) => return Ok(()),
+                                Err(error) => {
+                                    external_probe_error.get_or_insert(error);
+                                    return Ok(());
+                                }
+                            };
+                            format = Some(detected.format.to_owned());
+                            file_size = Some(detected.file_size);
+                            Some(detected.console)
+                        } else {
+                            parse_system_console(system.as_deref())
+                        };
+                        let custom_cover = self
+                            .custom_covers
+                            .get(&path)
+                            .filter(|cover| cover.is_file())
+                            .cloned();
                         let (cover, info) = if !self.extract_metadata && !self.force_refresh {
                             if let Some(cached) = self.cached_metadata.lookup_fresh(&path) {
-                                (cached.cover, cached.info)
+                                (custom_cover.or(cached.cover), cached.info)
                             } else {
                                 (
-                                    metadata::find_sidecar_cover(&path),
-                                    GameInfo { format, ..Default::default() },
+                                    custom_cover.or_else(|| {
+                                        metadata::find_local_cover(
+                                            &self.cache_dir,
+                                            &path,
+                                            program_id.as_deref(),
+                                            None,
+                                        )
+                                    }),
+                                    GameInfo {
+                                        format,
+                                        file_size: if external_nintendo_candidate {
+                                            file_size
+                                        } else {
+                                            None
+                                        },
+                                        ..Default::default()
+                                    },
                                 )
                             }
                         } else {
@@ -288,17 +360,21 @@ impl LibraryScan {
                                 file_size,
                                 languages,
                             };
-                            let cover = match find_cover(
-                                &self.cache_dir,
-                                &path,
-                                program_id.as_deref(),
-                                info.product_code.as_deref(),
-                                icon_hex.as_deref(),
-                            ) {
-                                Ok(cover) => cover,
-                                Err(error) => {
-                                    cover_warning.get_or_insert(error);
-                                    None
+                            let cover = if let Some(custom) = custom_cover {
+                                Some(custom)
+                            } else {
+                                match find_cover(
+                                    &self.cache_dir,
+                                    &path,
+                                    program_id.as_deref(),
+                                    info.product_code.as_deref(),
+                                    icon_hex.as_deref(),
+                                ) {
+                                    Ok(cover) => cover,
+                                    Err(error) => {
+                                        cover_warning.get_or_insert(error);
+                                        None
+                                    }
                                 }
                             };
                             (cover, info)
@@ -316,7 +392,7 @@ impl LibraryScan {
                 Ok(()) => None,
             };
             let complete = error.is_none();
-            if let Some(error) = error {
+            if let Some(error) = error.or(external_probe_error) {
                 discovery_warning.get_or_insert_with(|| format!("{}: {error}", directory.display()));
             }
             folders.insert(directory, FolderScan { entries, complete });
@@ -645,5 +721,51 @@ mod tests {
         assert_eq!(parse_system_console(Some("game-boy-advance")), Some(ConsoleId::GameBoyAdvance));
         assert_eq!(parse_system_console(Some("unknown")), None);
         assert_eq!(parse_system_console(None), None);
+    }
+
+    #[test]
+    fn custom_covers_update_entries_and_persist_across_reopen() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("gpui");
+        let games = scratch.path().join("games");
+        fs::create_dir(&games).unwrap();
+        let rom = games.join("NewTitle.nsp");
+        fs::write(&rom, b"synthetic").unwrap();
+        let canon = rom.canonicalize().unwrap();
+        let cover = scratch.path().join("covers/custom.png");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"png").unwrap();
+
+        let mut library = Library::open(dir.clone()).unwrap();
+        library.apply_metadata(LibraryScanResult {
+            folders: BTreeMap::from([(
+                games,
+                FolderScan {
+                    entries: vec![LibraryEntry {
+                        title: "NewTitle".into(),
+                        path: canon.clone(),
+                        cover: None,
+                        program_id: None,
+                        console: None,
+                        info: GameInfo::default(),
+                    }],
+                    complete: true,
+                },
+            )]),
+            update_cache: false,
+            warning: None,
+        });
+        assert_eq!(library.entries()[0].cover, None);
+
+        library.set_custom_cover(&canon, cover.clone()).unwrap();
+        assert_eq!(library.entries()[0].cover.as_deref(), Some(cover.as_path()));
+
+        let reopened = Library::open(dir).unwrap();
+        let scan = reopened.metadata_request(false, false);
+        assert_eq!(scan.custom_covers.get(&canon), Some(&cover));
+        assert_eq!(
+            scan.cached_metadata.lookup_fresh(&canon).unwrap().cover.as_deref(),
+            Some(cover.as_path())
+        );
     }
 }

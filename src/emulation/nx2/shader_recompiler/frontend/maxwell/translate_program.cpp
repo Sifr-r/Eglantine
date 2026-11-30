@@ -374,6 +374,14 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     IR::Program program;
     program.syntax_list = BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info);
+    OptimizeAndFinalizeProgram(env, program, host_info);
+    return program;
+}
+
+void OptimizeAndFinalizeProgram(Environment& env, IR::Program& program,
+                                const HostTranslateInfo& host_info) {
+    HostTranslateInfo normalized_host_info{host_info};
+    normalized_host_info.ApplyDescriptorLimitPolicy();
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = PostOrder(program.syntax_list.front());
     program.stage = env.ShaderStage();
@@ -487,7 +495,6 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     CollectInterpolationInfo(env, program);
     AddNVNStorageBuffers(program, normalized_host_info);
-    return program;
 }
 
 IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b,

@@ -5,7 +5,6 @@ Eglantine has lots of different ways that you can contribute to its efforts, eve
 - Join our [Discord](https://discord.gg/XkS5NVPTUY) community
 - Submit [bug reports or feature requests](https://github.com/Djihads80/Eglantine/issues)
 - Improve documentation or share reproducible testing results
-- Contribute to our [translation efforts](./dist/languages/README.md)
 
 ## Code Contributions
 

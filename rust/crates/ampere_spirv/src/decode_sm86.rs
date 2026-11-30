@@ -630,6 +630,15 @@ pub enum DecodedOp {
         op: AtomicOp,
         is_64bit: bool,
     },
+    AtomsCas {
+        dst: u8,
+        base_reg: u8,
+        cmp_reg: u8,
+        new_reg: u8,
+        imm_offset: i32,
+        stride: u8,
+        spin: bool,
+    },
     Atomg {
         dst: Option<u8>,
         base_reg: u8,
@@ -1868,6 +1877,22 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 src_a: insn.bits(32, 8) as u8,
                 op,
                 is_64bit: insn.bits(73, 1) != 0,
+            }
+        }
+        0x38d => {
+            let operation = insn.bits(87, 4);
+            let imm_offset = ((insn.bits(40, 24) as i32) << 8) >> 8;
+            if (insn.words[2] & !0x0180_c0ff) != 0 || (operation != 0 && operation != 3) || (imm_offset & 3) != 0 {
+                return unsup(raw_opcode, "unsupported ATOMS.CAS mode");
+            }
+            DecodedOp::AtomsCas {
+                dst,
+                base_reg: insn.bits(24, 8) as u8,
+                cmp_reg: insn.bits(32, 8) as u8,
+                new_reg: insn.bits(64, 8) as u8,
+                imm_offset,
+                stride: insn.bits(78, 2) as u8,
+                spin: operation == 3,
             }
         }
         0x3a8 | 0x9a8 | 0x98e => {

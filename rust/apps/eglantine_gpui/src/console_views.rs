@@ -5,8 +5,9 @@ use std::ops::Range;
 
 use eglantine_gpui::theme::{ComponentStyle, ThemeComponent};
 use eglantine_library::{ConsoleFamily, ConsoleId, LibraryLayout};
-use gpui::{Context, Div, FontWeight, MouseButton, ObjectFit, SharedString, Stateful, Window, div, img, prelude::*, px, relative, rgb, uniform_list};
+use gpui::{Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, prelude::*, px, relative, rgb, uniform_list};
 
+use super::rounded_image::{inner_radius, rounded_cover_img};
 use super::{Shell, Target, column, row};
 use crate::shell::Overlay;
 
@@ -142,6 +143,7 @@ impl Shell {
         let game = &self.entries()[index];
         let subtitle = game.info.summary_line(game.console);
         let background = if selected { style.selected_background.or(style.background) } else { style.background };
+        let thumb_radius = f32::from(style.radius.unwrap_or(4)).min(6.0);
         row().id(("console-row", index)).w_full().gap_3().items_center().px_3()
             .min_h(px(56. + f32::from(style.padding.unwrap_or(0))))
             .border_2().border_color(if selected { rgb(style.focus.unwrap_or(theme.focus_end).0).into() }
@@ -150,8 +152,9 @@ impl Shell {
             .bg(rgb(background.unwrap_or(theme.panel).0))
             .text_color(rgb(style.foreground.unwrap_or(theme.foreground).0))
             .cursor_pointer().hover(|view| view.opacity(0.84))
-            .when_some(game.cover.clone(), |row, image| row.child(img(image).w(px(76.)).h(px(41.))
-                .rounded_sm().object_fit(ObjectFit::Cover)))
+            .when_some(game.cover.clone(), |row, image| {
+                row.child(rounded_cover_img(image, px(thumb_radius)).w(px(76.)).h(px(41.)).flex_none())
+            })
             .child(
                 column().min_w_0().flex_1()
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(game.title.clone()))
@@ -173,11 +176,18 @@ impl Shell {
         let game = &self.entries()[index];
         let selected = self.selected == index;
         let background = if selected { style.selected_background.or(style.background) } else { style.background };
-        let art = div().h(px(104.)).w_full().overflow_hidden().rounded_sm()
+        let tile_radius = f32::from(style.radius.unwrap_or(9));
+        let tile_padding = f32::from(style.padding.unwrap_or(5));
+        let art_radius = if tile_radius <= 0.0 {
+            0.0
+        } else {
+            inner_radius(tile_radius, tile_padding).clamp(2.0, tile_radius)
+        };
+        let art = div().h(px(104.)).w_full().overflow_hidden().rounded(px(art_radius))
             .bg(rgb(background.unwrap_or(theme.panel).0))
-            .when_some(game.cover.clone(), |art, image| art.child(img(image).size_full().object_fit(ObjectFit::Cover)));
-        column().id(("console-tile", index)).w(relative(1.0 / columns as f32)).min_w_0().gap_2().p(px(f32::from(style.padding.unwrap_or(5))))
-            .rounded(px(f32::from(style.radius.unwrap_or(9))))
+            .when_some(game.cover.clone(), |art, image| art.child(rounded_cover_img(image, px(art_radius)).size_full()));
+        column().id(("console-tile", index)).w(relative(1.0 / columns as f32)).min_w_0().gap_2().p(px(tile_padding))
+            .rounded(px(tile_radius))
             .border_2().border_color(if selected { rgb(style.focus.unwrap_or(theme.focus_end).0).into() }
                 else { gpui::transparent_black() })
             .bg(rgb(background.unwrap_or(theme.panel).0))
@@ -200,11 +210,12 @@ impl Shell {
             let subtitle = game.info.summary_line(game.console);
             let details = game.info.detail_rows(game.console, game.program_id.as_deref(), &game.title);
             let placeholder = game.console.map(ConsoleId::name).unwrap_or("No cover art");
-            let mut cover_box = div().relative().w_full().h(px(cover_height)).flex_none().rounded_md().overflow_hidden()
+            let cover_radius = f32::from(style.radius.unwrap_or(10)).min(8.0);
+            let mut cover_box = div().relative().w_full().h(px(cover_height)).flex_none().rounded(px(cover_radius)).overflow_hidden()
                 .bg(rgb(style.selected_background.unwrap_or(theme.background).0))
                 .flex().items_center().justify_center();
             if let Some(image) = game.cover.clone() {
-                cover_box = cover_box.child(img(image).absolute().size_full().object_fit(ObjectFit::Cover));
+                cover_box = cover_box.child(rounded_cover_img(image, px(cover_radius)).absolute().size_full().left_0().top_0());
             } else {
                 cover_box = cover_box.child(
                     column().items_center().gap_1().px_4()

@@ -20,7 +20,7 @@ Open **Settings → Appearance** to customize or manage themes:
 If a custom theme makes navigation difficult, launch Eglantine with `--safe-theme` to start that session with the built-in **Switch 2 Night** theme without deleting your saved theme:
 
 ```sh
-eglantine-gpui --safe-theme
+eglantine --safe-theme
 ```
 
 From there, open **Settings → Appearance** and choose **Restore default theme** (or import a different package).

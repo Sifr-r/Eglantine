@@ -4,12 +4,12 @@ Run commands from the repository root unless the tool's guide gives a different 
 
 | Task | Entry point | Prerequisites and effects |
 | --- | --- | --- |
-| Diagnose a running emulator | [Built-in MCP server](./mcp/README.md) | Enable the loopback server in the frontend. Start with status and read-only tools. |
-| Diagnose Switch 2 rendering | [NX2 lab automation](../.claude/skills/nx2-lab-automation/SKILL.md) and [shader triage](../.claude/skills/nx2-shader-triage/SKILL.md) | Use an existing live debug session or a bounded `eden-cli` launch. |
+| Diagnose a running emulator | [Built-in MCP server](./mcp/README.md) | Start an SDL host with `--mcp`. Begin with status and read-only tools. |
+| Diagnose Switch 2 rendering | [NX2 lab automation](../.claude/skills/nx2-lab-automation/SKILL.md) and [shader triage](../.claude/skills/nx2-shader-triage/SKILL.md) | Use an existing live debug session or a bounded `eden-nx2` launch. |
 | Find an identified native shader | [Shader catalogue](./nx2/catalog/README.md) | Python 3. Lookups read the repo and local copies. |
 | Check release inputs | [CI and release checks](#ci-and-release-checks) | Python 3. Scans paths and archive member names. |
 | Inspect or update dependency pins | [CPMUtil](./cpm/README.md) | POSIX shell and CMake 3.31 or newer. Inspect `cpmfile.json` before changing pins. |
-| Refresh translations or icons | [Translation scripts](./translations/README.md) and [icon inputs](../dist/icon_variations/README.md) | Asset scripts rewrite source or generated files. Review the resulting diff. |
+| Refresh icons | [icon inputs](../dist/icon_variations/README.md) | Asset scripts rewrite source or generated files. Review the resulting diff. |
 
 Keep shell scripts POSIX compliant and use `#!/bin/sh -e`. Use
 `#!/usr/bin/env <interpreter>` for Python, Ruby, or Perl scripts.
@@ -24,7 +24,7 @@ Enable these CMake targets with `-DENABLE_DEBUG_TOOLS=ON`.
 
 ## Switch 2 and emulator debugging
 
-- [`nx2/lab_ctl.py`](./nx2/lab_ctl.py) manages scripted `eden-cli` diagnostics runs. Set
+- [`nx2/lab_ctl.py`](./nx2/lab_ctl.py) manages scripted `eden-nx2` diagnostics runs. Set
   `--max-seconds` on `launch` and call `stop` on your instance when finished. Keep the
   same `-d` diagnostics directory for both commands. See the
   [lab automation guide](../.claude/skills/nx2-lab-automation/SKILL.md).
@@ -45,7 +45,8 @@ python3 -m unittest discover -s tools/ci -p test_check_release_paths.py
 ## Scripts
 
 - `generate_converters.py`: Generates converters for given formats of textures (C++ helper).
-- `svc_generator.py`: Generates the files `src/core/hle/kernel/svc.cpp` and `src/core/hle/kernel/svc.h` based off prototypes.
+- `svc_generator.py` generates `svc.cpp` and `svc.h` from prototypes under
+  `src/emulation/nx1/core/hle/kernel/`. The NX2 source has its own dispatch and tracing code.
 - `shellcheck.sh` runs ShellCheck in POSIX `sh` mode on shell scripts under `tools/`.
 - `llvmpipe-run.sh` sets Mesa environment variables and runs a command with software rendering.
 - `optimize-assets.sh`: Optimizes PNG assets with OptiPng.

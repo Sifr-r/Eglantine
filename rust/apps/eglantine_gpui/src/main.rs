@@ -8,6 +8,7 @@ mod controller;
 mod embed;
 mod navigation;
 mod preferences;
+mod settings_catalog;
 mod shell;
 mod views;
 

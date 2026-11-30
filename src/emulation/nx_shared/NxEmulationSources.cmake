@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+function(nx_resolve_source out_var override_dir shared_dir rel_path)
+    if(EXISTS "${override_dir}/${rel_path}")
+        set(${out_var} "${override_dir}/${rel_path}" PARENT_SCOPE)
+    elseif(EXISTS "${shared_dir}/${rel_path}")
+        set(${out_var} "${shared_dir}/${rel_path}" PARENT_SCOPE)
+    else()
+        message(FATAL_ERROR "Missing NX emulation source: ${rel_path} (checked ${override_dir} and ${shared_dir})")
+    endif()
+endfunction()
+
+function(nx_resolve_sources out_var override_dir shared_dir)
+    set(_resolved)
+    foreach(_rel IN LISTS ARGN)
+        if(EXISTS "${override_dir}/${_rel}")
+            list(APPEND _resolved "${override_dir}/${_rel}")
+        elseif(EXISTS "${shared_dir}/${_rel}")
+            list(APPEND _resolved "${shared_dir}/${_rel}")
+        else()
+            message(FATAL_ERROR "Missing NX emulation source: ${_rel} (checked ${override_dir} and ${shared_dir})")
+        endif()
+    endforeach()
+    set(${out_var} "${_resolved}" PARENT_SCOPE)
+endfunction()

@@ -121,6 +121,8 @@ the Switch service names, which makes them a ready-made parity table against
 | `hle_nfp.cpp`, `hle_hid_system_nfc.cpp` | `nn::nfp`, `nn::nfc` | `nfp/`, `nfc/` | Present, 2 stubbed paths (`nfp` `WriteNtf`) |
 | `hle_hostnet.cpp` | `nn::hostnet` | `sockets/` | Present |
 
+See also [Gameport Switch](https://gameport.games/systems/switch) (339 projects, including Switch 2 recomps `drakolordx7/switch2-recomp`, `tangerineturtle1/nx2navi`, `weile10000/xc2-ns2-recomp`, and `sostenesfreitas/ocarina-recomp`) and [Lichii compatibility](https://lichii.zortos.me/) for community-tracked Switch 2 behaviour.
+
 Read this table as a coverage statement, not a defect list. A recomp runtime implements the
 services its *one* game happens to touch; Eglantine implements the services a *whole
 catalogue* of games might touch, so some rows are deliberately thinner. The seven rows
@@ -136,14 +138,13 @@ title branches on it. The recomp runtimes show the two ways it is modelled: ACNH
 ships `NX_HANDHELD=1` for 720p handheld against 1080p TV mode, and SavageWindRecomp's
 `runtime/handheld.h` detects the host machine (vendor/product DMI strings, Steam Deck
 special case) to decide what to report to the game. Eglantine models docked/handheld
-through `Settings::values.use_docked_mode` (`src/common/settings.h:837`, default
-`Handheld`) and pushes it into the guest via `AppletManager::OperationModeChanged`
-(`am/applet_manager.cpp:256`) — but several of the paths a game can query are unwired:
-`omm/operation_mode_manager.cpp` leaves all 29 commands (0–28) as `nullptr`, including
-`GetOperationMode`, `GetOperationModeChangeEvent`, `GetDefaultDisplayResolution` and
-`GetOperationModeSystemInfo`; `glue/bgtc.cpp:49` `GetOperationMode` (command 101) is
-`nullptr`; and `prepo` command 20200 and `ldn` command 402 `SetOperationMode` are
-`nullptr`.
+through `Settings::values.use_docked_mode` (default `Handheld`) and pushes it into the
+guest via `AppletManager::OperationModeChanged`. Both cores' `omm` service handles
+`GetOperationMode` (0), `GetOperationModeChangeEvent` (1), `GetCradleStatus` (5),
+`GetDefaultDisplayResolution` (11), `GetDefaultDisplayResolutionChangeEvent` (12),
+`UpdateDefaultDisplayResolution` (13), and `GetOperationModeSystemInfo` (26).
+`glue/bgtc.cpp` also handles `ITaskService::GetOperationMode` (101).
+In `ldn/user_local_communication_service.cpp`, `GetIpv4Address` returns a `/24` subnet mask alongside the room fake IP so room broadcasts reach `x.x.x.255`; `ns/platform_service_manager.cpp` falls back to the built-in synthesized font when an installed NAND font archive cannot be read; and `src/common/stb.h` enables `STBI_ONLY_PNG` for `caps` Album PNG decoding.
 
 **Catalog, updates and DLC.** `totk-pc-recomp` supports "Game updates 1.1.0, 1.2.1 and
 1.4.3; 1.2.1 and 1.4.3 saves carry over between them", and `ssbu-recomp`'s installer
@@ -172,15 +173,10 @@ service*, not Nintendo's — so the honest target is `nn::ldn` local wireless pl
 **Applets and the HOME menu.** A title needs applets for settings, the software
 keyboard, the album, the web browser and the controller pairing. Eglantine's applet core
 is real (`am/applet_manager.cpp`, `am/window_system.cpp` with three foreground roots:
-QLaunch, the running application and the overlay), but the HOME applet itself is not
-finished — `am/service/home_menu_functions.cpp:32-33` leaves `LaunchSystemApplet` (50)
-and `LaunchStarter` (51) unwired. The default frontend applets are
-not interactive: the software keyboard submits the literal string `"Eden"`
-(`src/emulation/nx1/core/frontend/applets/software_keyboard.cpp:77,120`) and the amiibo cabinet fails
-immediately (`src/emulation/nx1/core/frontend/applets/cabinet.cpp:21-22`). Only Android installs real
-applet implementations; `eden-cli` always launches `AppletId::Application`
-(`src/yuzu_cmd/yuzu.cpp:849-851`), so the SDL host has no HOME menu, no keyboard UI and
-no applet UI at all, and the GPUI shell has no applet code.
+QLaunch, the running application and the overlay). The SDL hosts launch
+`AppletId::Application` and install `HostSoftwareKeyboardApplet`. In a GPUI session,
+the host sends keyboard requests over the session protocol and GPUI renders the
+keyboard overlay. See the [frontend card](frontends.md).
 
 **Amiibo and NFC.** SavageWindRecomp ships `runtime/amiibo.c` and documents a "virtual
 amiibo reader"; ACNHRecomp has `runtime/src/amiibo_decode.cpp` and
@@ -204,17 +200,12 @@ frame.
 
 ## Gaps, in the order they are worth closing
 
-1. **Operation-mode query paths.** `omm` (all 29 commands), `glue/bgtc`, `prepo` and
-   `ldn` leave the operation-mode reads and writes unwired while `use_docked_mode`
-   already exists as a setting. Titles that branch on docked state are the whole
-   catalogue, so a missing query is a missing branch in every game.
-2. **A HOME menu that can actually be entered.** `LaunchSystemApplet` / `LaunchStarter`
-   are unwired and only Android supplies applets. Until the SDL and GPUI hosts can
-   present QLaunch, every applet path in the catalogue is unreachable in the two
-   frontends most people use.
-3. **Non-interactive default applets.** The software keyboard returning `"Eden"` and the
-   amiibo cabinet failing immediately mean text-entry and amiibo titles break in a way
-   that looks like a game bug.
+1. **Operation-mode setters.** `prepo` command 20200 and `ldn`
+   `ISystemLocalCommunicationService` command 402 still leave `SetOperationMode` unwired.
+2. **Guest HOME menu.** `am/service/home_menu_functions.cpp` leaves
+   `LaunchSystemApplet` (50) and `LaunchStarter` (51) unwired in both cores.
+3. **Default applet behavior.** Hosts using the default keyboard applet receive the
+   fixed string `"Eden"`. The default amiibo cabinet returns a failure immediately.
 4. **`nn::album` and `nn::pl` do not exist.** Both are implemented by the ACNH runtime;
    `nn::album` is reachable from ordinary gameplay (the BOTW decompilation has an
    `actionDownloadAlbum` action), and `nn::pl` supplies built-in font data that

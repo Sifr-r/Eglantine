@@ -31,7 +31,7 @@ REPAIRED_SPDX_FILES = [
     "tools/nx2/thread_worker_wake.py",
     "tools/ci/license-header.sh",
     "tools/ci/test_license_header.py",
-    "src/emulation/nx1/core/hle/service/set/key_code_map.h",
+    "src/emulation/nx_shared/core/hle/service/set/key_code_map.h",
     "src/tests/core/key_code_map.cpp",
 ]
 
@@ -43,10 +43,10 @@ POLYGLOT_SPDX_GLOBS = [
     "rust/include/*.h",
     "src/simd_kernels/CMakeLists.txt",
     "src/simd_kernels/*.ispc",
-    "src/emulation/nx1/video_core/host_shaders/*.slang",
-    "src/emulation/nx1/video_core/renderer_vulkan/vk_temporal_upscaler.h",
-    "src/emulation/nx1/video_core/renderer_vulkan/vk_xess_upscaler.h",
-    "src/emulation/nx1/video_core/renderer_vulkan/vk_xess_upscaler.cpp",
+    "src/emulation/nx_shared/video_core/host_shaders/*.slang",
+    "src/emulation/nx_shared/video_core/renderer_vulkan/vk_temporal_upscaler.h",
+    "src/emulation/nx_shared/video_core/renderer_vulkan/vk_xess_upscaler.h",
+    "src/emulation/nx_shared/video_core/renderer_vulkan/vk_xess_upscaler.cpp",
     "src/tests/video_core/ampere_program.cpp",
     "src/tests/video_core/ampere_direct_spirv.cpp",
 ]

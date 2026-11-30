@@ -23,8 +23,6 @@ Run the usual update + install of essential toolings: `sudo pkg update && sudo p
 - **gcc**: Install either `developer/gcc-14`.
 - **clang**: Version 20 is broken, install `developer/clang-19`.
 
-Qt Widgets appears to be broken. For now, add `-DENABLE_QT=OFF` to your configure command. In the meantime, a Qt Quick frontend is in the works--check back later!
-
 This is needed for some dependencies that call cc directly (tz):
 
 ```sh
@@ -91,8 +89,6 @@ For this reason this patch is NOT applied to default on all platforms (for obvio
 
 Still will not run flawlessly until `mesa-24` is available. Modify CMakeCache.txt with the `.so` of libGL and libGLESv2 by doing the incredibly difficult task of copy pasting them (`cp /boot/system/lib/libGL.so .`)
 
-If you have `quazip1_qt6_devel`, uninstall it. It may call `Core5Compat` on CMake which is wrongly packaged.
-
 ## OpenBSD
 
 System boost doesn't have `context` (as of 7.8); so you may need to specify `-DYUZU_USE_CPM=ON -DBoost_FORCE_BUNDLED=ON`.
@@ -150,8 +146,6 @@ cmake --install build
 
 However, pkgsrc is highly recommended, see [getting pkgsrc](https://iso.us.netbsd.org/pub/pkgsrc/current/pkgsrc/doc/pkgsrc.html#getting). You must get `current` not the `2025Q2` version.
 
-`QtCore` on NetBSD is included, but due to misconfigurations(!) we MUST include one of the standard headers that include `bits/c++config.h`, since source_location (required by `QtCore`) isn't properly configured to intake `bits/c++config.h` (none of the experimental library is). This is a bug with NetBSD packaging and not our fault, but alas.
-
 ## DragonFlyBSD
 
 2026-02-07: `vulkan-headers` and `vulkan-utility-libraries` must NOT be uninstalled, since they're too old: `1.3.289`. Either wait for binary packages to update or build newer versions from source.
@@ -175,54 +169,7 @@ If build hangs, use `hammer2 bulkfree`.
 
 Only the `MINGW64` environment is tested (or `CLANGARM64` on ARM); however, all of the others should work (in theory) sans `MINGW32`.
 
-When packaging an MSYS2 build that is NOT fully static, you will need to copy all dependent DLLs recursively alongside the `windeployqt6`; for example:
-
-```sh
-# MSYS_TOOLCHAIN is typically just mingw64
-# since Windows is case-insensitive, you can set this to $MSYSTEM
-# or, if cross-compiling from Linux, set it to usr/x86_64-w64-mingw32
-export PATH="/${MSYS_TOOLCHAIN}/bin:$PATH"
-
-# grab deps of a dll or exe and place them in the current dir
-deps() {
-    # string parsing is fun
-    objdump -p "$1" | awk '/DLL Name:/ {print $3}' | while read -r dll; do
-        [ -z "$dll" ] && continue
-
-        # bin directory is used for DLLs, so we can do a quick "hack"
-        # and use command to find the path of the DLL
-        dllpath=$(command -v "$dll" 2>/dev/null || true)
-
-        [ -z "$dllpath" ] && continue
-
-        # explicitly exclude system32/syswow64 deps
-        # these aren't needed to be bundled, as all systems already have them
-        case "$dllpath" in
-            *System32* | *SysWOW64*) continue ;;
-        esac
-
-        # avoid copying deps multiple times
-        if [ ! -f "$dll" ]; then
-            echo "$dllpath"
-            cp "$dllpath" "$dll"
-
-            # also grab the dependencies of the dependent DLL; e.g.
-            # double-conversion is a dep of Qt6Core.dll but NOT eden.exe
-            deps "$dllpath"
-        fi
-    done
-}
-
-# NB: must be done in a directory containing eden.exe
-deps eden.exe
-
-# deploy Qt plugins and such
-windeployqt6 --no-compiler-runtime --no-opengl-sw --no-system-dxc-compiler \
-    --no-system-d3d-compiler eden.exe
-
-# grab deps for Qt plugins
-find ./*/ -name "*.dll" | while read -r dll; do deps "$dll"; done
-```
+For a dynamically linked MSYS2 package, bundle the non-system DLL dependencies of `eglantine.exe`, `eden-cli.exe`, and `eden-nx2.exe`. The [Windows build workflow](../../.github/workflows/build-windows.yml) contains the MinGW packaging step.
 
 ## RedoxOS
 

@@ -330,8 +330,9 @@ const ShaderInfo* ShaderCache::MakeShaderInfo(GenericEnvironment& env, VAddr cpu
         info->unique_hash = env.CalculateHash();
         info->size_bytes = env.ReadSizeBytes();
     }
+    const size_t size_bytes{info->size_bytes};
     const ShaderInfo* const result{info.get()};
-    Register(std::move(info), cpu_addr, info->size_bytes);
+    Register(std::move(info), cpu_addr, size_bytes);
     return result;
 }
 

@@ -1500,4 +1500,17 @@ mod regression_tests {
         assert!(rich_ops.iter().any(|o| o.opcode == 345)); // OpGroupNonUniformShuffle
         assert!(rich_ops.iter().any(|o| o.opcode == 334)); // OpGroupNonUniformAll
     }
+
+    #[test]
+    fn atoms_cas_and_cast_spin_emit_atomic_compare_exchange() {
+        let cas = sm86(0x038d | (7 << 12) | (2 << 16) | (4 << 24), 6, 8, 0);
+        let cast_spin = sm86(0x038d | (7 << 12) | (3 << 16) | (4 << 24), 6, 8 | (3 << 23), 0);
+        let code = [mov_imm(4, 0), mov_imm(6, 1), mov_imm(8, 2), cas, cast_spin, exit_insn(7, false)];
+        let mut inp = default_compute_input(&code);
+        inp.shared_memory_size = 16;
+        let out = compile_shader(&inp);
+        assert!(out.fallback.is_none(), "atoms.cas failed: {:?}", out.fallback);
+        let ops = assert_valid_spirv_1_6(&out.spirv_words, [32, 1, 1]);
+        assert_eq!(ops.iter().filter(|o| o.opcode == 230).count(), 2); // OpAtomicCompareExchange
+    }
 }

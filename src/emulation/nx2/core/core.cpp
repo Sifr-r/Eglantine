@@ -10,7 +10,7 @@
 #include <memory>
 #include <utility>
 
-#include "game_settings.h"
+#include "core/game_settings.h"
 #include "common/cpu_features.h"
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
@@ -23,7 +23,7 @@
 #include "core/arm/exclusive_monitor.h"
 #include "core/core.h"
 
-#include "launch_timestamp_cache.h"
+#include "core/launch_timestamp_cache.h"
 #include "core/arm/debug.h"
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"

@@ -3,9 +3,11 @@
 
 pub mod emulator_config;
 pub mod content;
+pub mod cover_art;
 pub mod host_tool;
 pub mod library;
 pub mod metadata;
+mod nintendo_game;
 pub mod session;
 pub mod software_keyboard;
 pub mod theme;

@@ -10,8 +10,8 @@ use std::{
 };
 
 use eglantine_gpui::theme::{
-    AssetKind, Color, ComponentId, ConsoleLayout, MAX_THEME_ASSET_BYTES, PanelSide, Placement,
-    ThemeComponent, ThemePackage,
+    AssetKind, Color, ComponentId, ConsoleLayout, HomeMode, LibraryMode, MAX_THEME_ASSET_BYTES,
+    PanelSide, Placement, ThemeComponent, ThemeLayout, ThemePackage,
 };
 use eglantine_library::{ConsoleId, LibraryLayout};
 use gpui::{Context, Image, ImageFormat, KeyDownEvent, PathPromptOptions, Window};
@@ -28,6 +28,8 @@ pub enum PreviewScreen {
 }
 
 impl PreviewScreen {
+    const ALL: [Self; 5] = [Self::Home, Self::Library, Self::Console, Self::Pause, Self::Dialog];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -37,17 +39,21 @@ impl PreviewScreen {
             Self::Dialog => "Dialog",
         }
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Home => Self::Library,
-            Self::Library => Self::Console,
-            Self::Console => Self::Pause,
-            Self::Pause => Self::Dialog,
-            Self::Dialog => Self::Home,
-        }
-    }
 }
+
+const CONSOLE_SCOPES: [Option<ConsoleId>; 8] = [
+    None, Some(ConsoleId::GameBoy), Some(ConsoleId::GameBoyColor),
+    Some(ConsoleId::GameBoyAdvance), Some(ConsoleId::Ds), Some(ConsoleId::Nintendo3Ds),
+    Some(ConsoleId::Switch), Some(ConsoleId::Switch2),
+];
+const CONSOLE_LAYOUTS: [Option<ConsoleLayout>; 4] = [
+    None, Some(ConsoleLayout::List), Some(ConsoleLayout::Grid), Some(ConsoleLayout::SplitPreview),
+];
+const HOME_MODES: [HomeMode; 2] = [HomeMode::Shelf, HomeMode::Grid];
+const SHORTCUT_PLACEMENTS: [Placement; 3] = [Placement::Below, Placement::Left, Placement::Right];
+const LIBRARY_MODES: [LibraryMode; 2] = [LibraryMode::List, LibraryMode::Grid];
+const PANEL_SIDES: [PanelSide; 2] = [PanelSide::Left, PanelSide::Right];
+const SHORTCUT_VISIBILITY: [bool; 2] = [true, false];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeAction {
@@ -83,7 +89,7 @@ impl ThemeAction {
             Self::Corners => "Corner radius", Self::CoverSize => "Cover size", Self::Motion => "Motion duration",
             Self::HomeMode => "Home layout", Self::Shortcuts => "Shortcut placement",
             Self::MoveShortcutEarlier => "Move shortcut earlier", Self::MoveShortcutLater => "Move shortcut later",
-            Self::ToggleShortcut => "Toggle Home shortcut", Self::LibraryMode => "Library layout",
+            Self::ToggleShortcut => "Home shortcut visibility", Self::LibraryMode => "Library layout",
             Self::SettingsSide => "Settings drawer", Self::PauseSide => "Pause sheet",
             Self::DialogWidth => "Dialog width", Self::BackgroundImage => "Choose background image",
             Self::ClearBackground => "Remove background image", Self::FontFile => "Choose font file",
@@ -181,12 +187,11 @@ impl Appearance {
         let layout = &theme.layout;
         use ThemeAction::*;
         match action {
-            ConsoleScope => self.console_scope.map_or("All consoles", ConsoleId::name).into(),
+            ConsoleScope => scope_label(self.console_scope).into(),
             ConsoleComponent => self.console_component.label().into(),
-            ConsoleLayoutPreset => self.console_scope
-                .filter(|console| console.layout() != LibraryLayout::Existing)
+            ConsoleLayoutPreset => self.console_layout_scope()
                 .map_or("Choose a handheld or classic console", |console| {
-                    theme.console_layouts.get(console.as_str()).map_or("Console default", |layout| layout.label())
+                    console_layout_label(theme.console_layouts.get(console.as_str()).copied())
                 }).into(),
             ComponentBackground | ComponentText | ComponentFocus | ComponentSelected
             | ComponentPadding | ComponentCorners => {
@@ -218,17 +223,102 @@ impl Appearance {
             Corners => style.corner_radius.to_string(),
             CoverSize => style.cover_size.to_string(),
             Motion => style.motion_ms.to_string(),
-            HomeMode => if layout.home_mode == eglantine_gpui::theme::HomeMode::Shelf { "Shelf" } else { "Grid" }.into(),
-            Shortcuts => match layout.home_navigation { Placement::Below => "Below", Placement::Left => "Left", Placement::Right => "Right" }.into(),
-            LibraryMode => if layout.library_mode == eglantine_gpui::theme::LibraryMode::List { "List" } else { "Grid" }.into(),
+            HomeMode => home_mode_label(layout.home_mode).into(),
+            Shortcuts => shortcut_placement_label(layout.home_navigation).into(),
+            LibraryMode => library_mode_label(layout.library_mode).into(),
             SettingsSide => side_label(layout.settings_side).into(),
             PauseSide => side_label(layout.pause_side).into(),
             DialogWidth => layout.dialog_width.to_string(),
             IconTarget => crate::views::shortcut_label(self.icon_target).into(),
-            ToggleShortcut => if layout.home_shortcuts.contains(&self.icon_target) { "On Home" } else { "In More" }.into(),
+            ToggleShortcut => shortcut_visibility_label(layout.home_shortcuts.contains(&self.icon_target)).into(),
             PreviewScreen => self.preview_screen.label().into(),
             _ => String::new(),
         }
+    }
+
+    pub(super) fn choice_labels(&self, action: ThemeAction) -> Vec<&'static str> {
+        use ThemeAction::*;
+        match action {
+            PreviewScreen => self::PreviewScreen::ALL.into_iter().map(self::PreviewScreen::label).collect(),
+            ConsoleScope => CONSOLE_SCOPES.into_iter().map(scope_label).collect(),
+            ConsoleComponent => ThemeComponent::ALL.into_iter().map(ThemeComponent::label).collect(),
+            ConsoleLayoutPreset if self.console_layout_scope().is_some() => {
+                CONSOLE_LAYOUTS.into_iter().map(console_layout_label).collect()
+            }
+            HomeMode => HOME_MODES.into_iter().map(home_mode_label).collect(),
+            Shortcuts => SHORTCUT_PLACEMENTS.into_iter().map(shortcut_placement_label).collect(),
+            LibraryMode => LIBRARY_MODES.into_iter().map(library_mode_label).collect(),
+            SettingsSide | PauseSide => PANEL_SIDES.into_iter().map(side_label).collect(),
+            IconTarget => ThemeLayout::default().home_shortcuts.into_iter()
+                .map(crate::views::shortcut_label).collect(),
+            ToggleShortcut if self.icon_target != ComponentId::Settings => {
+                SHORTCUT_VISIBILITY.into_iter().map(shortcut_visibility_label).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn set_choice(&mut self, action: ThemeAction, index: usize) -> Result<(), String> {
+        use ThemeAction::*;
+        if index >= self.choice_labels(action).len() {
+            return Err(format!("Invalid choice {index} for {}.", action.label()));
+        }
+        self.edit = None;
+        self.message = None;
+        match action {
+            PreviewScreen => self.preview_screen = self::PreviewScreen::ALL[index],
+            ConsoleScope => {
+                self.console_scope = CONSOLE_SCOPES[index];
+                self.preview_screen = self::PreviewScreen::Console;
+            }
+            ConsoleComponent => {
+                self.console_component = ThemeComponent::ALL[index];
+                self.preview_screen = self::PreviewScreen::Console;
+            }
+            IconTarget => self.icon_target = ThemeLayout::default().home_shortcuts[index],
+            ConsoleLayoutPreset => {
+                let console = self.console_layout_scope()
+                    .ok_or_else(|| "Choose a console with a customizable library layout.".to_owned())?;
+                self.preview_screen = self::PreviewScreen::Console;
+                self.begin();
+                let theme = &mut self.draft.as_mut().expect("begin creates a draft").theme;
+                if let Some(layout) = CONSOLE_LAYOUTS[index] {
+                    theme.console_layouts.insert(console.as_str().to_owned(), layout);
+                } else {
+                    theme.console_layouts.remove(console.as_str());
+                }
+                theme.version = if theme.has_console_overrides() { 2 } else { 1 };
+                self.check_preview();
+            }
+            _ => {
+                self.begin();
+                let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
+                match action {
+                    HomeMode => layout.home_mode = HOME_MODES[index],
+                    Shortcuts => layout.home_navigation = SHORTCUT_PLACEMENTS[index],
+                    LibraryMode => layout.library_mode = LIBRARY_MODES[index],
+                    SettingsSide => layout.settings_side = PANEL_SIDES[index],
+                    PauseSide => layout.pause_side = PANEL_SIDES[index],
+                    ToggleShortcut => {
+                        let shortcuts = &mut layout.home_shortcuts;
+                        if SHORTCUT_VISIBILITY[index] {
+                            if !shortcuts.contains(&self.icon_target) {
+                                shortcuts.push(self.icon_target);
+                            }
+                        } else {
+                            shortcuts.retain(|item| *item != self.icon_target);
+                        }
+                    }
+                    _ => unreachable!("validated appearance choice"),
+                }
+                self.check_preview();
+            }
+        }
+        Ok(())
+    }
+
+    fn console_layout_scope(&self) -> Option<ConsoleId> {
+        self.console_scope.filter(|console| console.layout() != LibraryLayout::Existing)
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Shell>) -> bool {
@@ -357,9 +447,6 @@ impl Appearance {
     pub fn activate(&mut self, action: ThemeAction, dir: &Path, window: &Window, cx: &mut Context<Shell>) {
         self.edit = None;
         self.message = None;
-        if self.activate_preview_navigation(action) {
-            return;
-        }
         if matches!(
             action,
             ThemeAction::ComponentBackground
@@ -383,38 +470,17 @@ impl Appearance {
         }
     }
 
-    fn activate_preview_navigation(&mut self, action: ThemeAction) -> bool {
-        match action {
-            ThemeAction::PreviewScreen => {
-                self.preview_screen = self.preview_screen.next();
-                true
-            }
-            ThemeAction::ConsoleScope => {
-                self.preview_screen = self::PreviewScreen::Console;
-                const SCOPES: [Option<ConsoleId>; 8] = [
-                    None, Some(ConsoleId::GameBoy), Some(ConsoleId::GameBoyColor),
-                    Some(ConsoleId::GameBoyAdvance), Some(ConsoleId::Ds), Some(ConsoleId::Nintendo3Ds),
-                    Some(ConsoleId::Switch), Some(ConsoleId::Switch2),
-                ];
-                let index = SCOPES.iter().position(|scope| *scope == self.console_scope).unwrap_or(0);
-                self.console_scope = SCOPES[(index + 1) % SCOPES.len()];
-                true
-            }
-            ThemeAction::ConsoleComponent => {
-                self.preview_screen = self::PreviewScreen::Console;
-                let parts = ThemeComponent::ALL;
-                let index = parts.iter().position(|part| *part == self.console_component).unwrap_or(0);
-                self.console_component = parts[(index + 1) % parts.len()];
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn apply_draft_action(&mut self, action: ThemeAction, dir: &Path, cx: &mut Context<Shell>) -> bool {
         use ThemeAction::*;
         match action {
-            ConsoleLayoutPreset => self.cycle_console_layout(),
+            ConsoleLayoutPreset => {
+                self.message = Some("Choose a console with a customizable library layout.".into());
+            }
+            ToggleShortcut => {
+                self.message = Some("Settings stays on Home so every theme can be edited.".into());
+            }
+            PreviewScreen | ConsoleScope | ConsoleComponent | IconTarget | HomeMode | Shortcuts
+            | LibraryMode | SettingsSide | PauseSide => return false,
             ResetComponent => self.reset_console_component(),
             Duplicate => {
                 let draft = self.draft.as_mut().expect("begin creates a draft");
@@ -449,11 +515,8 @@ impl Appearance {
             },
             Discard => self.discard(cx),
             ClearBackground | ClearFont | ClearIcon => self.clear_theme_asset(action, cx),
-            HomeMode | Shortcuts | LibraryMode | SettingsSide | PauseSide => {
-                self.apply_layout_toggle(action);
-            }
-            MoveShortcutEarlier | MoveShortcutLater | ToggleShortcut | IconTarget => {
-                self.apply_shortcut_action(action);
+            MoveShortcutEarlier | MoveShortcutLater => {
+                self.move_shortcut(action);
             }
             _ => {
                 self.edit = Some((action, String::new()));
@@ -461,27 +524,6 @@ impl Appearance {
             }
         }
         true
-    }
-
-    fn cycle_console_layout(&mut self) {
-        let Some(console) = self.console_scope.filter(|console| console.layout() != LibraryLayout::Existing) else {
-            return;
-        };
-        let draft = self.draft.as_mut().expect("begin creates a draft");
-        let key = console.as_str();
-        let next = match draft.theme.console_layouts.get(key) {
-            None => Some(ConsoleLayout::List),
-            Some(ConsoleLayout::List) => Some(ConsoleLayout::Grid),
-            Some(ConsoleLayout::Grid) => Some(ConsoleLayout::SplitPreview),
-            Some(ConsoleLayout::SplitPreview) => None,
-        };
-        if let Some(next) = next {
-            draft.theme.console_layouts.insert(key.into(), next);
-        } else {
-            draft.theme.console_layouts.remove(key);
-        }
-        draft.theme.version = if draft.theme.has_console_overrides() { 2 } else { 1 };
-        self.check_preview();
     }
 
     fn reset_console_component(&mut self) {
@@ -524,57 +566,15 @@ impl Appearance {
         self.load_assets(cx);
     }
 
-    fn apply_layout_toggle(&mut self, action: ThemeAction) {
-        let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
-        match action {
-            ThemeAction::HomeMode => layout.home_mode = match layout.home_mode {
-                eglantine_gpui::theme::HomeMode::Shelf => eglantine_gpui::theme::HomeMode::Grid,
-                eglantine_gpui::theme::HomeMode::Grid => eglantine_gpui::theme::HomeMode::Shelf,
-            },
-            ThemeAction::Shortcuts => layout.home_navigation = match layout.home_navigation {
-                Placement::Below => Placement::Left,
-                Placement::Left => Placement::Right,
-                Placement::Right => Placement::Below,
-            },
-            ThemeAction::LibraryMode => layout.library_mode = match layout.library_mode {
-                eglantine_gpui::theme::LibraryMode::List => eglantine_gpui::theme::LibraryMode::Grid,
-                eglantine_gpui::theme::LibraryMode::Grid => eglantine_gpui::theme::LibraryMode::List,
-            },
-            ThemeAction::SettingsSide => layout.settings_side = opposite(layout.settings_side),
-            ThemeAction::PauseSide => layout.pause_side = opposite(layout.pause_side),
-            _ => unreachable!(),
-        }
-    }
-
-    fn apply_shortcut_action(&mut self, action: ThemeAction) {
-        let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
-        match action {
-            ThemeAction::MoveShortcutEarlier | ThemeAction::MoveShortcutLater => {
-                let shortcuts = &mut layout.home_shortcuts;
-                if let Some(index) = shortcuts.iter().position(|item| *item == self.icon_target) {
-                    let destination = if action == ThemeAction::MoveShortcutEarlier {
-                        index.saturating_sub(1)
-                    } else {
-                        (index + 1).min(shortcuts.len() - 1)
-                    };
-                    shortcuts.swap(index, destination);
-                }
-            }
-            ThemeAction::ToggleShortcut => {
-                if self.icon_target == ComponentId::Settings {
-                    self.message = Some("Settings stays on Home so every theme can be edited.".into());
-                } else if let Some(index) = layout.home_shortcuts.iter().position(|item| *item == self.icon_target) {
-                    layout.home_shortcuts.remove(index);
-                } else {
-                    layout.home_shortcuts.push(self.icon_target);
-                }
-            }
-            ThemeAction::IconTarget => {
-                let options = ThemePackage::default().theme.layout.home_shortcuts;
-                self.icon_target = options.iter().position(|item| *item == self.icon_target)
-                    .and_then(|index| options.get(index + 1)).copied().unwrap_or(options[0]);
-            }
-            _ => unreachable!(),
+    fn move_shortcut(&mut self, action: ThemeAction) {
+        let shortcuts = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout.home_shortcuts;
+        if let Some(index) = shortcuts.iter().position(|item| *item == self.icon_target) {
+            let destination = if action == ThemeAction::MoveShortcutEarlier {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(shortcuts.len() - 1)
+            };
+            shortcuts.swap(index, destination);
         }
     }
 
@@ -721,6 +721,85 @@ fn side_label(side: PanelSide) -> &'static str {
     match side { PanelSide::Left => "Left", PanelSide::Right => "Right" }
 }
 
-fn opposite(side: PanelSide) -> PanelSide {
-    match side { PanelSide::Left => PanelSide::Right, PanelSide::Right => PanelSide::Left }
+fn scope_label(scope: Option<ConsoleId>) -> &'static str {
+    scope.map_or("All consoles", ConsoleId::name)
+}
+
+fn console_layout_label(layout: Option<ConsoleLayout>) -> &'static str {
+    layout.map_or("Console default", ConsoleLayout::label)
+}
+
+fn home_mode_label(mode: HomeMode) -> &'static str {
+    match mode { HomeMode::Shelf => "Shelf", HomeMode::Grid => "Grid" }
+}
+
+fn shortcut_placement_label(placement: Placement) -> &'static str {
+    match placement { Placement::Below => "Below", Placement::Left => "Left", Placement::Right => "Right" }
+}
+
+fn library_mode_label(mode: LibraryMode) -> &'static str {
+    match mode { LibraryMode::List => "List", LibraryMode::Grid => "Grid" }
+}
+
+fn shortcut_visibility_label(on_home: bool) -> &'static str {
+    if on_home { "On Home" } else { "In More" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choice_lists_follow_console_scope_and_shortcut_rules() {
+        use ThemeAction::{ConsoleLayoutPreset, ConsoleScope, IconTarget, ToggleShortcut};
+        let mut appearance = Appearance {
+            active: ThemePackage::default(),
+            draft: None,
+            draft_usable: true,
+            edit: None,
+            images: BTreeMap::new(),
+            registered_fonts: BTreeSet::new(),
+            icon_target: ComponentId::Library,
+            console_scope: None,
+            console_component: ThemeComponent::LibraryList,
+            preview_screen: PreviewScreen::Home,
+            message: None,
+        };
+        assert!(appearance.choice_labels(ConsoleLayoutPreset).is_empty());
+        assert!(appearance.set_choice(ConsoleLayoutPreset, 0).is_err());
+        assert!(appearance.draft.is_none());
+
+        let handheld = CONSOLE_SCOPES
+            .iter()
+            .position(|scope| *scope == Some(ConsoleId::GameBoy))
+            .unwrap();
+        appearance.set_choice(ConsoleScope, handheld).unwrap();
+        assert!(appearance.preview_screen() == PreviewScreen::Console);
+        let layouts = appearance.choice_labels(ConsoleLayoutPreset);
+        for (index, label) in layouts.into_iter().enumerate() {
+            appearance.set_choice(ConsoleLayoutPreset, index).unwrap();
+            assert_eq!(appearance.value(ConsoleLayoutPreset), label);
+        }
+        appearance.set_choice(ConsoleLayoutPreset, 0).unwrap();
+        assert!(appearance.package().theme.console_layouts.is_empty());
+
+        appearance.set_choice(ToggleShortcut, 1).unwrap();
+        appearance.set_choice(ToggleShortcut, 0).unwrap();
+        appearance.set_choice(ToggleShortcut, 0).unwrap();
+        let shortcuts = &appearance.package().theme.layout.home_shortcuts;
+        assert_eq!(
+            shortcuts.iter().filter(|shortcut| **shortcut == ComponentId::Library).count(),
+            1,
+        );
+
+        let settings_index = appearance
+            .choice_labels(IconTarget)
+            .iter()
+            .position(|label| *label == crate::views::shortcut_label(ComponentId::Settings))
+            .unwrap();
+        appearance.set_choice(IconTarget, settings_index).unwrap();
+        assert!(appearance.choice_labels(ToggleShortcut).is_empty());
+        assert!(appearance.set_choice(ToggleShortcut, 1).is_err());
+        assert!(appearance.package().theme.layout.home_shortcuts.contains(&ComponentId::Settings));
+    }
 }

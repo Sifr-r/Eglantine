@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::{
+    fs,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 use eglantine_gpui::{
     content::{self, ContentOperation},
+    cover_art,
     emulator_config::EmulatorSetting,
     session::{EmbedTarget, SessionEvent},
     software_keyboard::SoftwareKeyboardState,
@@ -18,13 +20,14 @@ use crate::controller::Input;
 
 use super::{Category, Overlay, PauseDestination, Screen, Session, Shell, Target};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Picker {
     Game,
     Folder,
     Content,
     Firmware,
     Bios,
+    CoverArt(PathBuf),
 }
 
 impl Shell {
@@ -84,6 +87,7 @@ impl Shell {
             }
             SessionEvent::Stopped => self.on_session_stopped(window),
             SessionEvent::SoftwareKeyboardShow(request) => {
+                self.close_settings_menu();
                 self.swkbd = Some(SoftwareKeyboardState::from_request(request));
                 self.overlay = Overlay::SoftwareKeyboard;
                 self.target = Target::SwkbdSubmit;
@@ -163,6 +167,7 @@ impl Shell {
     }
 
     fn on_session_stopped(&mut self, window: &mut Window) {
+        self.close_settings_menu();
         self.session = Session::Idle;
         self.home_released = true;
         self.gba_fast_forward = false;
@@ -222,12 +227,16 @@ impl Shell {
         if self.content_busy && matches!(picker, Picker::Content | Picker::Firmware) {
             return;
         }
+        if self.cover_art_busy && matches!(picker, Picker::CoverArt(_)) {
+            return;
+        }
         let prompt = match picker {
             Picker::Game => "Open game",
             Picker::Folder => "Add game folder",
             Picker::Content => "Choose content to install",
             Picker::Firmware => "Choose a firmware folder",
             Picker::Bios => "Choose GBA BIOS (16 KiB)",
+            Picker::CoverArt(_) => "Choose cover art image",
         };
         let reply = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
@@ -261,6 +270,9 @@ impl Shell {
                                     shell.gba_bios_path = Some(path.to_string_lossy().into_owned());
                                     shell.message = Some("Selected custom GBA BIOS.".into());
                                 }
+                                Picker::CoverArt(game_path) => {
+                                    shell.apply_local_cover_file(game_path, path, window, cx);
+                                }
                             }
                         }
                     }
@@ -270,6 +282,199 @@ impl Shell {
                 cx.notify();
             }));
         }).detach();
+    }
+
+    fn apply_local_cover_file(
+        &mut self,
+        game_path: PathBuf,
+        image_path: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_art_busy {
+            return;
+        }
+        let Some(library) = &self.library else { return };
+        let cache_dir = library.cache_dir();
+        self.cover_art_busy = true;
+        self.message = Some("Updating cover art…".into());
+        cx.notify();
+        let game_for_task = game_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let bytes = fs::read(&image_path)
+                .map_err(|error| format!("Could not read {}: {error}", image_path.display()))?;
+            cover_art::validate_and_cache_cover(&cache_dir, &game_for_task, &bytes)
+        });
+        cx.spawn_in(window, async move |entity, cx| {
+            let result = task.await;
+            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
+                shell.cover_art_busy = false;
+                match result {
+                    Ok(cover_path) => {
+                        if let Some(library) = &mut shell.library {
+                            match library.set_custom_cover(&game_path, cover_path) {
+                                Ok(()) => {
+                                    shell.finish_cover_art_update();
+                                    shell.message = Some("Cover art updated.".into());
+                                }
+                                Err(error) => shell.message = Some(error),
+                            }
+                        }
+                    }
+                    Err(error) => shell.message = Some(error),
+                }
+                cx.notify();
+            }));
+        }).detach();
+    }
+
+    pub(super) fn pull_selected_cover(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.cover_art_busy {
+            return;
+        }
+        let Some(index) = self.selected_cover_art_index() else {
+            self.message = Some("All games already have cover art.".into());
+            return;
+        };
+        let Some(library) = &self.library else { return };
+        let Some(entry) = self.entries().get(index) else { return };
+        let cache_dir = library.cache_dir();
+        let game_path = entry.path.clone();
+        let console = entry.console;
+        let program_id = entry.program_id.clone();
+        let query = if self.cover_art_query.trim().is_empty() {
+            entry.title.clone()
+        } else {
+            self.cover_art_query.trim().to_owned()
+        };
+        self.cover_art_busy = true;
+        self.message = Some("Pulling cover art…".into());
+        cx.notify();
+        let game_for_task = game_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            cover_art::pull_online_cover(
+                &cache_dir,
+                &game_for_task,
+                &query,
+                console,
+                program_id.as_deref(),
+            )
+        });
+        cx.spawn_in(window, async move |entity, cx| {
+            let result = task.await;
+            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
+                shell.cover_art_busy = false;
+                match result {
+                    Ok(cover_path) => {
+                        if let Some(library) = &mut shell.library {
+                            match library.set_custom_cover(&game_path, cover_path) {
+                                Ok(()) => {
+                                    shell.finish_cover_art_update();
+                                    shell.message = Some("Cover art pulled.".into());
+                                }
+                                Err(error) => shell.message = Some(error),
+                            }
+                        }
+                    }
+                    Err(error) => shell.message = Some(error),
+                }
+                cx.notify();
+            }));
+        }).detach();
+    }
+
+    pub(super) fn pull_all_missing_covers(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.cover_art_busy {
+            return;
+        }
+        let missing = self.missing_cover_indices();
+        if missing.is_empty() {
+            self.message = Some("All games already have cover art.".into());
+            return;
+        }
+        let Some(library) = &self.library else { return };
+        let cache_dir = library.cache_dir();
+        let items: Vec<_> = missing
+            .into_iter()
+            .filter_map(|index| self.entries().get(index))
+            .map(|entry| {
+                (
+                    entry.path.clone(),
+                    entry.title.clone(),
+                    entry.console,
+                    entry.program_id.clone(),
+                )
+            })
+            .collect();
+        let total = items.len();
+        self.cover_art_busy = true;
+        self.message = Some(format!("Pulling cover art for {total} titles…"));
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let mut updated = Vec::new();
+            let mut fatal_error = None;
+            for (path, title, console, program_id) in items {
+                match cover_art::pull_online_cover(
+                    &cache_dir,
+                    &path,
+                    &title,
+                    console,
+                    program_id.as_deref(),
+                ) {
+                    Ok(cover) => updated.push((path, cover)),
+                    Err(error) if error.starts_with("Could not run curl") => {
+                        fatal_error = Some(error);
+                        break;
+                    }
+                    Err(_) => {}
+                }
+            }
+            (updated, fatal_error)
+        });
+        cx.spawn_in(window, async move |entity, cx| {
+            let (updated, fatal_error) = task.await;
+            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
+                shell.cover_art_busy = false;
+                let mut applied = 0usize;
+                let mut save_error = None;
+                if let Some(library) = &mut shell.library {
+                    for (path, cover) in updated {
+                        match library.set_custom_cover(&path, cover) {
+                            Ok(()) => applied += 1,
+                            Err(error) => {
+                                save_error = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                }
+                shell.finish_cover_art_update();
+                shell.message = Some(if let Some(error) = save_error.or(fatal_error) {
+                    error
+                } else {
+                    format!("Updated {applied} of {total} missing covers.")
+                });
+                cx.notify();
+            }));
+        }).detach();
+    }
+
+    fn finish_cover_art_update(&mut self) {
+        if let Some(next) = self.selected_cover_art_index() {
+            if self.cover_art_game.as_ref() != Some(&self.entries()[next].path) {
+                self.select_cover_art_game(next);
+            }
+        } else {
+            self.cover_art_game = None;
+            self.cover_art_query.clear();
+            self.editing_cover_query = false;
+            if self.return_target == Target::CoverArt {
+                self.return_target = Target::Fullscreen;
+            }
+            if self.overlay == Overlay::CoverArt {
+                self.target = Target::Back;
+            }
+        }
     }
 
     pub(super) fn refresh_metadata(&mut self, force_refresh: bool, window: &Window, cx: &mut Context<Self>) {

@@ -299,6 +299,7 @@ if(ENABLE_ISPC_KERNELS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/simd_kernels/CMak
     add_subdirectory(simd_kernels)
 endif()
 
+add_subdirectory(emulation/nx_shared)
 add_subdirectory(emulation/nx1)
 add_subdirectory(emulation/nx2)
 add_subdirectory(audio_core)

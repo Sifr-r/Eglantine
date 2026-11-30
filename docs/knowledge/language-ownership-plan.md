@@ -1,5 +1,7 @@
 # Rust and C++ consolidation plan
 
+This plan records the earlier consolidation proposal. See the [Rust FFI knowledge card](rust_ffi.md) for current paths, ownership, and build switches.
+
 Keep one implementation for each shared code path. Preserve caller interfaces, supported build targets, file formats, and regression cases from the current worktree.
 
 | Area | Owner | File responsibilities |

@@ -13,22 +13,18 @@ agents can inspect and drive the running emulator.
 3. Use screenshots, timeline cursors or a short `perf_sample` to gather evidence. Keep
    named session files per agent when sharing the server.
 
-This endpoint belongs to the desktop emulator's built-in server. For a session configured
+This endpoint belongs to the SDL hosts' built-in server. For a session configured
 with the separate NX2 debug server, use the [NX2 adapter](../nx2/debug_mcp.py).
 
 ## Enable
 
-The server is **off by default**. Turn it on in one of these ways:
-
-- **Tools > MCP Server > Enabled** (remembered as the `enable_mcp_server` setting), or
-- start the emulator with `--mcp` (this run only; `--mcp-port <port>` implies `--mcp`).
+Start `eden-cli` (Switch 1) or `eden-nx2` (Switch 2) with `--mcp` to enable the server
+for that run. `--mcp-port <port>` also enables it.
 
 It listens on `http://127.0.0.1:6544/mcp` (Streamable HTTP, loopback only, so only programs on
-this PC can reach it). The **Tools > MCP Server** menu also has *Allow Writes* (lets agents change
-emulator state), *Routes*, *Open Dashboard* and actions that copy the URL or the `claude mcp add`
-command to the clipboard. A status-bar label shows whether it is running and what agents are doing.
+this PC can reach it).
 
-Settings: `enable_mcp_server` (default off), `mcp_port` (6544), `mcp_allow_writes` (off),
+Settings: `mcp_port` (6544), `mcp_allow_writes` (off),
 `mcp_token` (optional bearer token). Command line: `--mcp`, `--mcp-port <port>`,
 `--mcp-allow-writes`.
 
@@ -138,20 +134,22 @@ Crashes (`svcBreak`, fatal) are posted as `crash` timeline events with the threa
 
 With `mcp_token` set, pass `Authorization: Bearer <token>` (or `?token=` in a browser).
 
-## eden-cli
+## SDL hosts
 
-`eden-cli --mcp [--mcp-port N] [--mcp-allow-writes] -g <game>` serves the same tools for
-unattended runs (no game list: the game is the one on the command line; `stop`/`quit_emulator`
-end the process). Either `--mcp` or `--mcp-port N` enables the server.
+For an unattended Switch 2 run, use
+`eden-nx2 --mcp [--mcp-port N] [--mcp-allow-writes] -g <game>`. The same flags apply to
+`eden-cli` for Switch 1. The host opens the game from the command line and exits on
+`stop` or `quit_emulator`.
 
 ## Code
 
 [`src/mcp/`](../../src/mcp/) owns the transport-independent protocol (`protocol.*`), tool registry and argument
 validation (`tool_registry.*`), event timeline (`timeline.*`), server/HTTP binding and extra
 endpoints (`server.*`, `dashboard.h`), tools (`tools/`, shared pieces in `tool_helpers.h`).
-Frontends implement `Mcp::Host`: `src/yuzu/mcp_host_qt.*` (Qt), `src/yuzu_cmd/mcp_host_cli.*`
-(eden-cli). Core observers the MCP plugs into: `core/debugger/trace_hooks.h` (IPC, SVC,
-crashes), `Service::g_unimplemented_hook`, `VideoCommon::Nx2Profile` snapshots.
+Both SDL hosts use [`CliMcpHost`](../../src/yuzu_cmd/mcp_host_cli.h). The server uses each
+core's `core/debugger/trace_hooks.h` for IPC, SVC and crash events,
+`Service::g_unimplemented_hook` for unimplemented calls, and `VideoCommon::Nx2Profile` for
+NX2 performance snapshots.
 Per-game data: `<config>/mcp/{screens,probes,routes}/<program id>.json`.
 See the [MCP unit tests](../../src/tests/mcp/) and
 [`mcp.py`](./scripts/mcp.py) command-line client.

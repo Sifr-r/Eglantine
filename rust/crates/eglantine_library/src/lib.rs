@@ -49,7 +49,7 @@ macro_rules! console_catalog {
                 match self { $(Self::$variant => $layout),+ }
             }
 
-            /// Identifies first-release platforms. Hosts separately check runtime availability.
+            /// Identifies platforms with a gameplay route. Hosts separately check runtime availability.
             pub const fn supported(self) -> bool {
                 match self { $(Self::$variant => $initial),+ }
             }
@@ -73,9 +73,9 @@ console_catalog! {
     Ds => ("ds", "Nintendo DS", Handheld, Grid, false),
     Dsi => ("dsi", "Nintendo DSi", Handheld, Grid, false),
     Nintendo3Ds => ("nintendo-3ds", "Nintendo 3DS", Handheld, Grid, false),
-    GameCube => ("gamecube", "GameCube", Home, Grid, false),
-    Wii => ("wii", "Wii", Home, Grid, false),
-    WiiU => ("wii-u", "Wii U", Home, SplitPreview, false),
+    GameCube => ("gamecube", "GameCube", Home, Grid, true),
+    Wii => ("wii", "Wii", Home, Grid, true),
+    WiiU => ("wii-u", "Wii U", Home, SplitPreview, true),
     VirtualBoy => ("virtual-boy", "Virtual Boy", Home, SplitPreview, false),
     PokemonMini => ("pokemon-mini", "Pokémon mini", Handheld, List, false),
     GameAndWatch => ("game-and-watch", "Game & Watch", Handheld, List, false),
@@ -104,5 +104,12 @@ mod tests {
         assert_eq!(ConsoleId::GameBoyAdvance.layout(), LibraryLayout::SplitPreview);
         assert_eq!(ConsoleId::Switch2.layout(), LibraryLayout::Existing);
         assert!(!ConsoleId::Ds.supported());
+    }
+
+    #[test]
+    fn external_emulator_platforms_are_available_in_the_catalog() {
+        for console in [ConsoleId::GameCube, ConsoleId::Wii, ConsoleId::WiiU] {
+            assert!(console.supported(), "{} should be available", console.name());
+        }
     }
 }

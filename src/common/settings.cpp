@@ -461,18 +461,4 @@ u16 SpeedLimit() {
     return 100;
 }
 
-void SetSpeedMode(const SpeedMode& mode) {
-    values.current_speed_mode.SetValue(mode);
-
-    switch (mode) {
-    case SpeedMode::Turbo:
-    case SpeedMode::Slow:
-        values.use_speed_limit.SetValue(true);
-        break;
-    case SpeedMode::Standard:
-    default:
-        break;
-    }
-}
-
 } // namespace Settings

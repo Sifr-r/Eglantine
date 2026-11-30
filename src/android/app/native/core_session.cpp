@@ -39,6 +39,7 @@
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/loader.h"
+#include "core/perf_stats.h"
 #include "hid_core/hid_core.h"
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/drivers/virtual_gamepad.h"

@@ -119,7 +119,7 @@ void IREmitter::SetReg(IR::Reg reg, const U32& value) {
 }
 
 U1 IREmitter::GetPred(IR::Pred pred, bool is_negated) {
-    if (pred == Pred::PT) {
+    if (IsAlwaysTruePred(pred)) {
         return Imm1(!is_negated);
     }
     const U1 value{Inst<U1>(Opcode::GetPred, pred)};
@@ -131,7 +131,7 @@ U1 IREmitter::GetPred(IR::Pred pred, bool is_negated) {
 }
 
 void IREmitter::SetPred(IR::Pred pred, const U1& value) {
-    if (pred != IR::Pred::PT) {
+    if (!IsAlwaysTruePred(pred)) {
         Inst(Opcode::SetPred, pred, value);
     }
 }
@@ -1444,6 +1444,11 @@ U32U64 IREmitter::SharedAtomicExchange(const U32& pointer_offset, const U32U64& 
     default:
         ThrowInvalidType(pointer_offset.Type());
     }
+}
+
+U32 IREmitter::SharedAtomicCompareExchange(const U32& pointer_offset, const U32& comparator,
+                                           const U32& value) {
+    return Inst<U32>(Opcode::SharedAtomicCompareExchange32, pointer_offset, comparator, value);
 }
 
 U32U64 IREmitter::GlobalAtomicIAdd(const U64& pointer_offset, const U32U64& value) {

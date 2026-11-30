@@ -349,7 +349,7 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             "Usage: {}"
             " [options] <filename>\n"
             "-c, --config          Load the specified configuration file\n"
-            "--core <nx1|nx2>      Select emulation core (auto, nx1, nx2)\n"
+            "--core <auto|nx2>     Use the Switch 2 core\n"
             "-f, --fullscreen      Start in fullscreen mode\n"
             "-g, --game            File path of the game to load\n"
             "-h, --help            Display this help and exit\n"

@@ -158,12 +158,12 @@ fn built_in(console: ConsoleId, part: ThemeComponent) -> ComponentStyle {
     use ConsoleId::*;
     use ThemeComponent::*;
     match (console, part) {
-        (Switch, Shell) => surface(0x242424, 0xf5f5f5, None, None),
-        (Switch, ConsoleTab) => surface(0x2f2f2f, 0xf5f5f5, Some(0x17d6f5), Some(0x3c3c3c)),
-        (Switch, Toolbar) => surface(0x303030, 0xf5f5f5, Some(0x17d6f5), Some(0x3d3d3d)),
-        (Switch, LibraryTile) => surface_with_radius(0x323232, 0xffffff, Some(0x17d6f5), Some(0x3a3a3a), 8),
-        (Switch, LibraryList) => surface_with_radius(0x2c2c2c, 0xf5f5f5, Some(0x17d6f5), Some(0x383838), 6),
-        (Switch, Preview) => surface(0x2c2c2c, 0xf5f5f5, Some(0x17d6f5), Some(0x202020)),
+        (Switch, Shell) => surface(0x2d2d2d, 0xf5f5f5, None, None),
+        (Switch, ConsoleTab) => surface(0x3a3a3a, 0xf5f5f5, Some(0x2db4ea), Some(0x4a4a4a)),
+        (Switch, Toolbar) => surface(0x3a3a3a, 0xf5f5f5, Some(0x2db4ea), Some(0x4a4a4a)),
+        (Switch, LibraryTile) => surface_with_radius(0x151515, 0xffffff, Some(0x62efdf), Some(0x242424), 4),
+        (Switch, LibraryList) => surface_with_radius(0x343434, 0xf5f5f5, Some(0x2db4ea), Some(0x424242), 4),
+        (Switch, Preview) => surface(0x343434, 0xf5f5f5, Some(0x2db4ea), Some(0x222222)),
         (Switch, Play) => surface(0x00708c, 0xffffff, None, None),
         (Switch2, Shell) => surface(0x181a20, 0xf3f6fc, None, None),
         (Switch2, ConsoleTab | Toolbar) => surface(0x232732, 0xf3f6fc, Some(0x60c5ff), Some(0x2e3445)),

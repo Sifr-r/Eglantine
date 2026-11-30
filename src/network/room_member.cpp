@@ -935,15 +935,6 @@ void RoomMember::SendModerationRequest(RoomMessageTypes type, const std::string&
     room_member_impl->Send(std::move(packet));
 }
 
-void RoomMember::RequestBanList() {
-    if (!IsConnected())
-        return;
-
-    Packet packet;
-    packet.Write(static_cast<u8>(IdModGetBanList));
-    room_member_impl->Send(std::move(packet));
-}
-
 RoomMember::CallbackHandle<RoomMember::State> RoomMember::BindOnStateChanged(
     std::function<void(const RoomMember::State&)> callback) {
     return room_member_impl->Bind(callback);

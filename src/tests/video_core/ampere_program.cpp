@@ -325,3 +325,50 @@ TEST_CASE("Ampere native override round trip and malformed input", "[video_core]
     bad_source[0].words[0] ^= 1U;
     CHECK(DecodeProgramOverride(encoded, bad_source).error == "native override source mismatch");
 }
+
+TEST_CASE("Ampere ATOMS.CAS, TLD.SCR.LZ.MS, and predicated CALL.REL.NOINC",
+          "[video_core][ampere]") {
+    SECTION("0x38d ATOMS.CAS and ATOMS.CAST.SPIN lower to Maxwell ATOMS.CAS") {
+        // 0x38d: Rd=R2, Ra=R4, Rb=R6, Rc=R8, op=0 (CAS) and op=3 (CAST.SPIN)
+        const std::array<Instruction, 3> code{{
+            {{0x038dU | (7U << 12) | (2U << 16) | (4U << 24), 6U, 8U, 0U}},
+            {{0x038dU | (7U << 12) | (3U << 16) | (4U << 24), 6U, 8U | (3U << 23), 0U}},
+            kExit,
+        }};
+        const auto lowered = LowerToMaxwell(code);
+        INFO(lowered.error);
+        REQUIRE(static_cast<bool>(lowered));
+        const bool has_atoms_cas = std::ranges::any_of(lowered.instructions, [](u64 insn) {
+            return (insn & 0xffc0000000000000ULL) == 0xee40000000000000ULL;
+        });
+        CHECK(has_atoms_cas);
+    }
+
+    SECTION("0xf66 TLD.SCR.LZ.MS lowers with multisample bit") {
+        // 0xf66: Rd=R4, Ra=R6, Rb=R8, UR4, dim=1 (2D), mask=0xf, bit 78 (MS), bit 91 (uniform)
+        const u32 w0 = 0x0f66U | (7U << 12) | (4U << 16) | (6U << 24);
+        const u32 w1 = 8U | (4U << 8) | (1U << 28) | (1U << 29);
+        const u32 w2 = 0xffU | (0xfU << 8) | (1U << 14) | (7U << 17) | (1U << 23) | (1U << 27);
+        const std::array<Instruction, 2> code{{
+            {{w0, w1, w2, 0U}},
+            kExit,
+        }};
+        const auto lowered = LowerToMaxwell(code);
+        INFO(lowered.error);
+        REQUIRE(static_cast<bool>(lowered));
+        const bool has_tld_ms = std::ranges::any_of(lowered.instructions, [](u64 insn) {
+            return (insn & 0xff00000000000000ULL) == 0xdd00000000000000ULL &&
+                   ((insn >> 50) & 1U) == 1U;
+        });
+        CHECK(has_tld_ms);
+    }
+
+    SECTION("Predicated CALL.REL.NOINC does not hold back main EXIT capture") {
+        // Predicated (@P0) CALL.REL.NOINC at index 0 jumping +0x10 bytes (to index 2)
+        const Instruction pred_noinc_call{{0x0944U | (0U << 12), 0x10U, 0x00400000U, 0U}};
+        ProgramCaptureState capture;
+        CHECK(capture.Observe(pred_noinc_call, 0) == ProgramCaptureState::Result::Continue);
+        CHECK(capture.Observe(kNop, 1) == ProgramCaptureState::Result::Continue);
+        CHECK(capture.Observe(kExit, 2) == ProgramCaptureState::Result::Complete);
+    }
+}
