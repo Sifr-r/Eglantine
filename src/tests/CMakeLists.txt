@@ -167,6 +167,7 @@ if(TARGET nx2_core)
         core/nx2_guest_ranges.cpp
         core/nx2_movie_pacing.cpp
         core/nx2_oot_time.cpp
+        core/nx2_vi2_display.cpp
         core/nx2_session_state.cpp
         core/operation_mode.cpp
         core/platform_profile.cpp

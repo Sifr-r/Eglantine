@@ -29,6 +29,7 @@ nx_resolve_sources(_nx2_core_sources "${CMAKE_CURRENT_SOURCE_DIR}" "${NX_SHARED_
     hle/service/nx2_gsv.h
     hle/service/nx2_frame_interval.h
     hle/service/nx2_oot_time.h
+    hle/service/nx2_vi2_display.h
 )
 add_library(nx2_core STATIC ${_nx2_core_sources})
 

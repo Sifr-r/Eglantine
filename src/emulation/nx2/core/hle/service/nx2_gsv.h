@@ -87,6 +87,7 @@
 #include "core/hle/service/nx2_movie_pacing.h"
 #include "core/hle/service/nx2_frame_interval.h"
 #include "core/hle/service/nx2_oot_time.h"
+#include "core/hle/service/nx2_vi2_display.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/service.h"
@@ -2163,17 +2164,20 @@ public:
             {103, &INx2Vi2Session::QueryDisplayRefreshRate, "QueryDisplayRefreshRate"},
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
             {105, &INx2Vi2Session::QueryDisplayHdrPaperWhite, "QueryDisplayHdrPaperWhite"},
+            {107, &INx2Vi2Session::QueryDisplayModeCapability, "QueryDisplayModeCapability"},
+            {108, &INx2Vi2Session::QueryDisplayPanelIdentifier, "QueryDisplayPanelIdentifier"},
             {212, &INx2Vi2Session::GetLayerBufferBits, "GetLayerBufferBits"},
             {106, &INx2Vi2Session::GetBufferMaxResolution, "GetBufferMaxResolution"},
             {228, &INx2Vi2Session::CancelClientBuffer, "CancelClientBuffer"},
             {229, &INx2Vi2Session::PresentClientBuffer, "PresentClientBuffer"},
+            {355, &INx2Vi2Session::BindChange, "BindDisplayAvailableRefreshRatesEvent"},
+            {356, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayAvailableRefreshRatesEvent"},
+            {357, &INx2Vi2Session::QueryAvailableRefreshRates, "QueryAvailableRefreshRates"},
             // Firmware commands without a known meaning: zeroed replies.
             {13, &INx2Vi2Session::StubReplyZeroed, "Unknown13"},
             {51, &INx2Vi2Session::StubReplyZeroed, "Unknown51"},
             {101, &INx2Vi2Session::StubReplyZeroed, "Unknown101"},
             {102, &INx2Vi2Session::StubReplyZeroed, "Unknown102"},
-            {107, &INx2Vi2Session::StubReplyZeroed, "Unknown107"},
-            {108, &INx2Vi2Session::StubReplyZeroed, "Unknown108"},
             {111, &INx2Vi2Session::StubReplyZeroed, "Unknown111"},
             {112, &INx2Vi2Session::StubReplyZeroed, "Unknown112"},
             {113, &INx2Vi2Session::StubReplyZeroed, "Unknown113"},
@@ -2187,11 +2191,9 @@ public:
             {301, &INx2Vi2Session::StubReplyZeroed, "Unknown301"},
             {302, &INx2Vi2Session::StubReplyZeroed, "Unknown302"},
             {351, &INx2Vi2Session::StubReplyZeroed, "Unknown351"},
-            {352, &INx2Vi2Session::StubReplyZeroed, "Unknown352"},
-            {353, &INx2Vi2Session::StubReplyZeroed, "Unknown353"},
-            {354, &INx2Vi2Session::StubReplyZeroed, "Unknown354"},
-            {355, &INx2Vi2Session::StubReplyZeroed, "Unknown355"},
-            {356, &INx2Vi2Session::StubReplyZeroed, "Unknown356"},
+            {352, &INx2Vi2Session::StubReplyZeroed, "SetLayerNextHdrAdjustableBezierMetadata"},
+            {353, &INx2Vi2Session::StubReplyZeroed, "ClearLayerNextHdrAdjustableBezierMetadata"},
+            {354, &INx2Vi2Session::QueryLayerUnknown354, "Unknown354"},
             {358, &INx2Vi2Session::StubReplyZeroed, "Unknown358"},
             {359, &INx2Vi2Session::StubReplyZeroed, "Unknown359"},
         });
@@ -3179,6 +3181,61 @@ private:
         TipcReplyWords(ctx, {1, 0, 400});
     }
 
+    // nn::vi2::QueryDisplayModeCapability(display name): 7-word TIPC reply (result + three u64
+    // bitflag sets: supported_refresh_rates with bit 63 = VRR, supported_hdr_formats with bit 1 =
+    // SDR, extra).
+    void QueryDisplayModeCapability(HLERequestContext& ctx) {
+        const auto* packet = ctx.CommandBuffer();
+        const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
+        if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+            return;
+        }
+        const auto words = Nx2Vi2Display::PackDisplayModeCapabilityWords(
+            Nx2Vi2Display::BuildDisplayModeCapability(false));
+        TipcReplyWords(ctx, words);
+    }
+
+    // nn::vi2::QueryDisplayPanelIdentifier(display name): 7-word TIPC reply (result + 24-byte
+    // PanelIdentifier).
+    void QueryDisplayPanelIdentifier(HLERequestContext& ctx) {
+        const auto* packet = ctx.CommandBuffer();
+        const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
+        if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+            return;
+        }
+        TipcReplyWords(ctx, {0, 0, 0, 0, 0, 0});
+    }
+
+    // nn::vi2::QueryAvailableRefreshRates(Span<AvailableRefreshRate>, u8* out_count, display name):
+    // 1 B-descriptor (w[2..4]) followed by u64 display_name at w[5..6]; replies with result + u8
+    // count.
+    void QueryAvailableRefreshRates(HLERequestContext& ctx) {
+        const auto* packet = ctx.CommandBuffer();
+        const u64 name = u64{packet[5]} | (u64{packet[6]} << 32);
+        if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+            return;
+        }
+        const auto& desc_b = ctx.BufferDescriptorB();
+        if (desc_b.empty() || desc_b[0].Size() < Nx2Vi2Display::AvailableRefreshRateSize) {
+            TipcReplyWords(ctx, {0});
+            return;
+        }
+        std::array<u8, Nx2Vi2Display::AvailableRefreshRateSize> entry_buf{};
+        const u8 count = Nx2Vi2Display::WriteAvailableRefreshRates(entry_buf, 60);
+        ctx.WriteBufferB(entry_buf.data(), entry_buf.size(), 0);
+        TipcReplyWords(ctx, {count});
+    }
+
+    void QueryLayerUnknown354(HLERequestContext& ctx) {
+        TipcReplyWords(ctx, {0, 0});
+    }
+
     // 212(u64 layer): u64 bits of the layer's buffer slots that are ready. The client polls it once
     // a second until some are set; it only got going because the auto stub's reply happened to
     // hold non-zero leftovers. Report the same slots 228/229 hand back.
@@ -3199,12 +3256,11 @@ private:
     void GetBufferMaxResolution(HLERequestContext& ctx) {
         const auto* packet = ctx.CommandBuffer();
         const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
-        constexpr u64 DefaultDisplay = 0x00746c7561666564ULL; // "default"
         Result result = Kernel::ResultInvalidCombination;
         u64 mode{};
         if (packet[0] == 0x7a && packet[1] == 2) {
             result = Result{ErrorModule::VI, 7};
-            if (name == DefaultDisplay) {
+            if (Nx2Vi2Display::IsDefaultDisplayName(name)) {
                 static const char* forced = std::getenv("EDEN_VI2_MAX_RESOLUTION_MODE");
                 mode = forced ? std::strtoull(forced, nullptr, 0) : Settings::IsDockedMode() ? 4 : 2;
                 result = ResultSuccess;
