@@ -695,7 +695,7 @@ private:
     SparseLayerMemory sparse_layers;
 
     /// Reads the image's sparse requirements; false when it can't be bound by layer.
-    bool InitSparseLayers();
+    bool InitSparseLayers(const VideoCommon::ImageInfo& host_info);
 
     /// Reads the image's sparse requirements; false when it can't be bound by sparse block.
     bool InitSparseTiles();

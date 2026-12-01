@@ -206,6 +206,7 @@ if(TARGET nx2_core)
         video_core/global_address_tracking.cpp
         video_core/global_atomic_routing.cpp
         video_core/gpu_timestamp.cpp
+        video_core/graphics_pipeline_retention.cpp
         video_core/h264_packet.cpp
         video_core/image_allocation_pool.cpp
         video_core/indirect_reset.cpp

@@ -371,7 +371,8 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
 // over 1 GiB as RGBA8 (title 1's 8192x8192x68 ASTC 8x8 virtual textures are 24 GB each) keeps only
 // its mip levels from `level_offset` on, so host mip 0 is guest mip `level_offset`. Normalized
 // coordinates and derivative LOD still address it correctly; explicit LODs sample one level lower.
-[[nodiscard]] ImageInfo TrimmedHostInfo(const Device& device, const ImageInfo& info, u32& level_offset) {
+[[nodiscard]] ImageInfo TrimmedHostInfo(const Device& device, const ImageInfo& info,
+                                        GPUVAddr gpu_addr, u32& level_offset) {
     level_offset = 0;
     if (!WillUseAcceleratedAstcDecode(device, info) || info.type != ImageType::e2D) {
         return info;
@@ -384,21 +385,25 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
         }
         return bytes * info.resources.layers;
     };
-    if (decoded_bytes(0) <= (u64{1} << 30)) {
+    const u64 full_size = decoded_bytes(0);
+    if (full_size <= (u64{1} << 30)) {
         return info;
     }
     const u64 limit = TrimmedAstcArrayLimit(device);
-    while (level_offset + 1 < static_cast<u32>(info.resources.levels) &&
-           decoded_bytes(level_offset) > limit) {
+    u64 kept_size = full_size;
+    while (level_offset + 1 < static_cast<u32>(info.resources.levels) && kept_size > limit) {
         ++level_offset;
+        kept_size = decoded_bytes(level_offset);
     }
     ImageInfo host = info;
     host.size.width = (std::max)(info.size.width >> level_offset, 1U);
     host.size.height = (std::max)(info.size.height >> level_offset, 1U);
     host.resources.levels -= static_cast<s32>(level_offset);
-    LOG_WARNING(Render_Vulkan, "{}x{}x{} ASTC image would be {} MiB decoded; keeping mip levels {}+ ({}x{})",
-                info.size.width, info.size.height, info.resources.layers, decoded_bytes(0) >> 20,
-                level_offset, host.size.width, host.size.height);
+    LOG_WARNING(Render_Vulkan,
+                "ASTC image {:#x} ({}x{}x{}) would decode to {} MiB of RGBA8. "
+                "Keeping mip levels {}+ ({}x{}, {} MiB decoded across all layers)",
+                gpu_addr, info.size.width, info.size.height, info.resources.layers, full_size >> 20,
+                level_offset, host.size.width, host.size.height, kept_size >> 20);
     return host;
 }
 
@@ -3148,7 +3153,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
              VAddr cpu_addr_)
     : VideoCommon::ImageBase(info_, gpu_addr_, cpu_addr_), scheduler{&runtime_.scheduler},
       runtime{&runtime_}, aspect_mask(ImageAspectMask(info.format)) {
-    const auto host_info = TrimmedHostInfo(runtime_.device, info, host_level_offset);
+    const auto host_info = TrimmedHostInfo(runtime_.device, info, gpu_addr_, host_level_offset);
     const auto nx2_session = runtime_.Nx2Session();
     const bool uses_sparse_layers =
         UsesSparseLayers(runtime_.device, nx2_session.get(), info, gpu_addr_);
@@ -3177,7 +3182,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
                            host_info.size.depth * static_cast<u64>(host_info.resources.layers);
         if (uses_sparse_tiles && InitSparseTiles()) {
             flags |= VideoCommon::ImageFlagBits::SparseTiles;
-        } else if (uses_sparse_layers && InitSparseLayers()) {
+        } else if (uses_sparse_layers && InitSparseLayers(host_info)) {
             flags |= VideoCommon::ImageFlagBits::SparseLayers;
         } else if (texels <= (u64{1} << 28)) {
             // Not too big to back (see MemoryAllocator::CreateImage): unbacked because nothing
@@ -3221,7 +3226,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
         original_image.SetObjectNameEXT(VideoCommon::Name(*this).c_str());
     }
     current_image = &Image::original_image;
-    const s32 host_levels = info.resources.levels - static_cast<s32>(host_level_offset);
+    const s32 host_levels = host_info.resources.levels;
     storage_image_views.resize(host_levels);
     if (WillUseAcceleratedAstcDecode(runtime->device, info)) {
         const auto& device = runtime->device.GetLogical();
@@ -3659,7 +3664,7 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
     return *view;
 }
 
-bool Image::InitSparseLayers() {
+bool Image::InitSparseLayers(const ImageInfo& host_info) {
     const Device& device = runtime->device;
     const VkImage handle = *original_image;
     const auto requirements = device.GetLogical().GetImageSparseMemoryRequirements(handle);
@@ -3673,11 +3678,9 @@ bool Image::InitSparseLayers() {
     s.allocator = &runtime->memory_allocator;
     s.requirements = device.GetLogical().GetImageMemoryRequirements(handle);
     s.sparse = *it;
-    u32 offset = host_level_offset;
-    const ImageInfo host = TrimmedHostInfo(device, info, offset);
-    s.width = host.size.width;
-    s.height = host.size.height;
-    s.levels = static_cast<u32>(host.resources.levels);
+    s.width = host_info.size.width;
+    s.height = host_info.size.height;
+    s.levels = static_cast<u32>(host_info.resources.levels);
     // Sparse block size in texels (drivers give it in texels or in compressed blocks).
     const bool huge_astc = IsHugeAstcArray(device, info);
     const u32 block_width = huge_astc ? 1 : VideoCore::Surface::DefaultBlockWidth(info.format);

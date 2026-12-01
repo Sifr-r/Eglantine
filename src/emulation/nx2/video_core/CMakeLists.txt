@@ -14,6 +14,7 @@ nx_resolve_sources(_nx2_vc_sources "${CMAKE_CURRENT_SOURCE_DIR}" "${NX_SHARED_DI
     ${NX_VIDEO_CORE_BASE_SOURCES}
     host1x/nx2_video_decoder.cpp
     host1x/nx2_video_decoder.h
+    renderer_vulkan/graphics_pipeline_retention.h
     macro_turing.h
     gpu_split.cpp
     gpu_split.h

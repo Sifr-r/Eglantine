@@ -30,6 +30,7 @@
 #include "common/env_gate.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/memory_detect.h"
 #include "common/scope_exit.h"
 #include "common/thread_worker.h"
 #include "core/core.h"
@@ -49,6 +50,7 @@
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_spikes.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
+#include "video_core/renderer_vulkan/graphics_pipeline_retention.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_cache_dir.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
@@ -2664,51 +2666,74 @@ void PipelineCache::EvictUnusedPipelines() {
     if (device.IsMoltenVK()) {
         return;
     }
-    // Each built pipeline holds ~0.45 MB of driver memory and none was ever destroyed, so it grew
-    // with every place a session went (title 1: 1,500 on its title screen alone). One unused for
-    // this long is destroyed; rebuilding it later requires a full GPU-thread shader translation
-    // (~8.5 ms each) plus a driver pipeline cache hit.
+    // Old pipelines are eligible for eviction. Keep a working set so revisiting an area after
+    // this interval does not force a new translation and driver build for each pipeline.
     constexpr u64 EvictAfterFrames = 9000;
     if (frame_count <= EvictAfterFrames) {
         return;
     }
     const u64 cutoff = frame_count - EvictAfterFrames;
-    const u64 tick = scheduler.CurrentTick();
     // Nx2Perf pipeline_keep_preloaded (on by default): the ones built at boot from the used list
     // that this session has not drawn with yet keep LastUse() == 0; they are kept, not evicted
     // after 150 s and rebuilt on the GPU thread when the player enters their area.
     const bool keep_preloaded =
         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::PipelineKeepPreloaded);
-    size_t evicted = 0;
+    const bool verify_preloaded = keep_preloaded && VideoCommon::Nx2Perf::Verify();
+    const u64 physical_memory = Common::GetMemInfo().TotalPhysicalMemory;
+    if (!verify_preloaded &&
+        GraphicsPipelineEvictionBudget(graphics_cache.size(), physical_memory) == 0) {
+        return;
+    }
+
+    struct EvictionCandidate {
+        const GraphicsPipeline* pipeline;
+        u64 key_hash;
+    };
+    std::vector<EvictionCandidate> candidates;
+    size_t resident_count = 0;
     size_t kept = 0;
-    for (auto it = graphics_cache.begin(); it != graphics_cache.end();) {
-        GraphicsPipeline* const pipeline = it->second.get();
-        if (pipeline == nullptr || pipeline == current_pipeline || !pipeline->IsBuilt() ||
-            pipeline->LastUse() >= cutoff) {
-            ++it;
+    for (const auto& [key, entry] : graphics_cache) {
+        GraphicsPipeline* const pipeline = entry.get();
+        if (pipeline == nullptr) {
+            continue;
+        }
+        ++resident_count;
+        if (pipeline == current_pipeline || !pipeline->IsBuilt() || pipeline->LastUse() >= cutoff) {
             continue;
         }
         if (keep_preloaded && !used_this_session.contains(pipeline)) {
             ++kept;
-            ++it;
             continue;
         }
-        if (used_this_session.erase(pipeline) != 0) {
-            used_and_evicted.insert(it->first.Hash());
-        }
-        evicted_keys.insert(it->first.Hash());
-        evicted_pipelines.emplace_back(tick, std::move(it->second));
-        it = graphics_cache.erase(it);
-        ++evicted;
+        candidates.push_back({pipeline, key.Hash()});
     }
-    if (keep_preloaded && VideoCommon::Nx2Perf::Verify()) {
-        // Eviction only frees driver memory, so there is no wrong answer to fall back from.
+    const size_t evicted =
+        std::min(candidates.size(), GraphicsPipelineEvictionBudget(resident_count, physical_memory));
+    if (verify_preloaded) {
         LOG_INFO(Render_Vulkan,
-                 "Nx2Perf pipeline_keep_preloaded: old rule would evict {}, kept {} never-used",
-                 evicted + kept, kept);
+                 "Nx2Perf pipeline_keep_preloaded: old rule would evict {}, kept {} never-used, "
+                 "{} within retention floor",
+                 candidates.size() + kept, kept, candidates.size() - evicted);
     }
     if (evicted == 0) {
         return;
+    }
+    if (evicted < candidates.size()) {
+        std::ranges::partial_sort(candidates, candidates.begin() + static_cast<std::ptrdiff_t>(evicted),
+                                  {}, [](const EvictionCandidate& candidate) {
+                                      return std::pair{candidate.pipeline->LastUse(),
+                                                       candidate.key_hash};
+                                  });
+    }
+    const u64 tick = scheduler.CurrentTick();
+    for (const auto& [pipeline, key_hash] : std::span{candidates}.first(evicted)) {
+        const auto it = graphics_cache.find(pipeline->Key());
+        if (used_this_session.erase(pipeline) != 0) {
+            used_and_evicted.insert(key_hash);
+        }
+        evicted_keys.insert(key_hash);
+        evicted_pipelines.emplace_back(tick, std::move(it->second));
+        graphics_cache.erase(it);
     }
     for (auto& [key, pipeline] : graphics_cache) {
         if (pipeline) {

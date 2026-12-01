@@ -13,6 +13,7 @@
 #include "core/core.h"
 #include "core/device_memory.h"
 #include "tests/core/system_test_context.h"
+#include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/rasterizer_interface.h"
@@ -64,6 +65,82 @@ public:
 };
 
 } // namespace
+
+TEST_CASE("Native uniform window stops at an unbacked page until it is mapped",
+          "[memory_manager]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    NullRasterizer rasterizer;
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31, 16};
+    memory.BindRasterizer(&rasterizer);
+    memory.EnableNativeTiling();
+    Tegra::Engines::Maxwell3D maxwell{memory};
+    Tegra::Engines::KeplerCompute compute{memory};
+    VideoCommon::BufferCacheChannelInfo cache{
+        Tegra::Control::ChannelStateBridge{maxwell, compute, memory, 0, 1}};
+
+    constexpr GPUVAddr window = 0x4000'0000;
+    constexpr DAddr device = 0x1000'0000;
+    constexpr u64 page = Core::DEVICE_PAGESIZE;
+    constexpr u64 offset = 0x200;
+    constexpr u64 requested_size = 64 * 1024;
+    constexpr u64 backed_size = 4 * page;
+    constexpr u64 tail_size = requested_size + page - backed_size;
+    constexpr size_t stage = 0;
+    constexpr u32 slot = 1;
+    constexpr u32 mask = 1U << slot;
+
+    memory.Map(window, device, backed_size, Tegra::PTEKind::PITCH, false);
+    memory.MapSparse(window + backed_size, tail_size, false);
+    cache.enabled_uniform_buffer_masks[stage] = mask;
+    cache.SetGraphicsUniformBinding(stage, slot, window + offset, requested_size,
+                                    memory.GetMapSerial());
+    auto& binding = cache.uniform_buffers[stage][slot];
+    REQUIRE(binding.device_addr == device + offset);
+    REQUIRE(binding.size == backed_size - offset);
+
+    const auto refresh = [&] {
+        cache.unresolved_uniform_buffers[stage] = 0;
+        cache.RefreshGraphicsUniformMappings(stage, memory.GetMapSerial());
+    };
+    constexpr VideoCommon::BufferId cached_buffer{7};
+    binding.buffer_id = cached_buffer;
+
+    memory.Map(window + backed_size, device + backed_size, tail_size, Tegra::PTEKind::PITCH, false);
+    refresh();
+    CHECK(binding.size == requested_size);
+    CHECK_FALSE(binding.buffer_id);
+    CHECK(cache.unresolved_uniform_buffers[stage] == mask);
+    binding.buffer_id = cached_buffer;
+    refresh();
+    CHECK(binding.buffer_id == cached_buffer);
+    CHECK(cache.unresolved_uniform_buffers[stage] == 0);
+
+    memory.MapSparse(window + backed_size, tail_size, false);
+    refresh();
+    CHECK(binding.size == backed_size - offset);
+    CHECK_FALSE(binding.buffer_id);
+    CHECK(cache.unresolved_uniform_buffers[stage] == mask);
+
+    memory.MapSparse(window, backed_size, false);
+    refresh();
+    CHECK(binding.device_addr == 0);
+    CHECK(binding.size == 0);
+    CHECK(binding.gpu_addr == window + offset);
+    CHECK(binding.requested_size == requested_size);
+
+    cache.enabled_uniform_buffer_masks[stage] = 0;
+    memory.Map(window, device, backed_size, Tegra::PTEKind::PITCH, false);
+    refresh();
+    CHECK(binding.size == 0);
+    cache.enabled_uniform_buffer_masks[stage] = mask;
+    refresh();
+    CHECK(binding.device_addr == device + offset);
+    CHECK(binding.size == backed_size - offset);
+    CHECK(cache.unresolved_uniform_buffers[stage] == mask);
+}
 
 TEST_CASE("MaxContinuousRange from the mapping runs matches the page walk", "[memory_manager]") {
     REQUIRE(VideoCommon::Nx2Perf::Enabled());

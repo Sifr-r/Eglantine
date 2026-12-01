@@ -1639,7 +1639,18 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     }
     const Binding& binding = channel_state->uniform_buffers[stage][index];
     const DAddr device_addr = binding.device_addr;
-    const u32 size = (std::min)(binding.size, (*channel_state->uniform_buffer_sizes)[stage][index]);
+    const u32 shader_size = (*channel_state->uniform_buffer_sizes)[stage][index];
+    const u32 size = (std::min)(binding.size, shader_size);
+    if constexpr (!IS_OPENGL) {
+        if (binding.size == 0 && binding.requested_size != 0 && gpu_memory->UsesNativeTiling()) {
+            const u32 zero_size = (std::clamp)(shader_size, 4U, 0x10000U);
+            const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, zero_size);
+            std::ranges::fill(span, u8{0});
+            channel_state->fast_bound_uniform_buffers[stage] |= 1U << binding_index;
+            channel_state->uniform_buffer_binding_sizes[stage][binding_index] = zero_size;
+            return;
+        }
+    }
     // EDEN_NX2_BIND_STATS: bind cost by size class, and whether the bytes equal this slot's
     // previous bind (what extending the stream reuse to larger buffers could exploit).
     bool uniform_same = false;
@@ -2246,8 +2257,13 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
         }
         UpdateVertexBuffers();
         UpdateTransformFeedbackBuffers();
+        const bool native_uniforms = gpu_memory->UsesNativeTiling();
+        const u64 map_serial = native_uniforms ? gpu_memory->GetMapSerial() : 0;
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
             if (channel_state->enabled_uniform_buffer_masks[stage] != 0) {
+                if (native_uniforms) {
+                    channel_state->RefreshGraphicsUniformMappings(stage, map_serial);
+                }
                 UpdateUniformBuffers(stage);
             }
             if (channel_state->enabled_storage_buffers[stage] != 0) {

@@ -115,6 +115,7 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
+    u32 requested_size{};
     bool single_range{};
 };
 
@@ -152,6 +153,64 @@ public:
         : ChannelInfo(bridge_) {}
     BufferCacheChannelInfo(const BufferCacheChannelInfo& state) = delete;
     BufferCacheChannelInfo& operator=(const BufferCacheChannelInfo&) = delete;
+
+    void SetGraphicsUniformBinding(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size,
+                                   u64 map_serial) {
+        Binding& current = uniform_buffers[stage][index];
+        const bool has_cached_buffer = !has_deleted_buffers && current.buffer_id &&
+                                       current.buffer_id != NULL_BUFFER_ID;
+        const bool same_translation = current.gpu_addr == gpu_addr &&
+                                      current.map_serial == map_serial && current.device_addr != 0;
+        if (has_cached_buffer && same_translation && current.requested_size == size) [[likely]] {
+            return;
+        }
+        const auto device_addr = same_translation ? std::optional<DAddr>{current.device_addr}
+                                                  : gpu_memory.GpuToCpuAddress(gpu_addr);
+        // Native uniform banks can declare a window larger than their mapping. This binding
+        // addresses one device range, so bound it before the tracker rounds uploads to pages.
+        u32 mapped_size = device_addr ? size : 0;
+        if (mapped_size != 0 && gpu_memory.UsesNativeTiling()) {
+            mapped_size = static_cast<u32>(gpu_memory.MaxContinuousRange(gpu_addr, size));
+        }
+        if (has_cached_buffer && mapped_size != 0 && current.device_addr == *device_addr &&
+            current.size == mapped_size) {
+            current.gpu_addr = gpu_addr;
+            current.map_serial = map_serial;
+            current.requested_size = size;
+            return;
+        }
+        current = Binding{
+            .device_addr = mapped_size != 0 ? *device_addr : 0,
+            .gpu_addr = gpu_addr,
+            .map_serial = map_serial,
+            .size = mapped_size,
+            .buffer_id = BufferId{},
+            .requested_size = size,
+        };
+        unresolved_uniform_buffers[stage] |= 1U << index;
+    }
+
+    void RefreshGraphicsUniformMappings(size_t stage, u64 map_serial) {
+        if (uniform_mapping_serial != map_serial) [[unlikely]] {
+            uniform_mapping_serial = map_serial;
+            checked_uniform_mapping_masks.fill(0);
+        }
+        u32& checked = checked_uniform_mapping_masks[stage];
+        u32 pending = enabled_uniform_buffer_masks[stage] & ~checked;
+        if (pending == 0) [[likely]] {
+            return;
+        }
+        checked |= pending;
+        while (pending != 0) {
+            const u32 index = std::countr_zero(pending);
+            pending &= pending - 1;
+            const Binding& binding = uniform_buffers[stage][index];
+            if (binding.requested_size != 0 && binding.map_serial != map_serial) {
+                SetGraphicsUniformBinding(stage, index, binding.gpu_addr, binding.requested_size,
+                                          map_serial);
+            }
+        }
+    }
 
     Binding index_buffer;
     std::array<Binding, NUM_VERTEX_BUFFERS> vertex_buffers;
@@ -201,6 +260,10 @@ public:
     std::array<u32, NUM_STAGES> fast_bound_uniform_buffers{};
     std::array<std::array<u32, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
         uniform_buffer_binding_sizes{};
+
+private:
+    u64 uniform_mapping_serial{};
+    std::array<u32, NUM_STAGES> checked_uniform_mapping_masks{};
 };
 
 /// Parses EDEN_NX2_BUFFER_DOWNLOADS ("0" -> false, "1" -> true, unset/other -> nullopt).
@@ -473,44 +536,13 @@ public:
     bool InlineMemory(DAddr dest_address, size_t copy_size, std::span<const u8> inlined_buffer);
 
     void BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size) {
-        auto& current = channel_state->uniform_buffers[stage][index];
-        const u64 map_serial = gpu_memory->GetMapSerial();
-        if (!channel_state->has_deleted_buffers && current.buffer_id &&
-            current.buffer_id != NULL_BUFFER_ID && current.gpu_addr == gpu_addr &&
-            current.size == size && current.map_serial == map_serial && current.device_addr != 0)
-            [[likely]] {
-            return;
-        }
-        const std::optional<DAddr> device_addr =
-            (current.gpu_addr == gpu_addr && current.map_serial == map_serial &&
-             current.device_addr != 0)
-                ? std::optional<DAddr>{current.device_addr}
-                : gpu_memory->GpuToCpuAddress(gpu_addr);
-        if (!device_addr) {
-            current = NULL_BINDING;
-            channel_state->unresolved_uniform_buffers[stage] |= 1U << index;
-            return;
-        }
-        if (!channel_state->has_deleted_buffers && current.buffer_id &&
-            current.buffer_id != NULL_BUFFER_ID && current.device_addr == *device_addr &&
-            current.size == size) {
-            current.gpu_addr = gpu_addr;
-            current.map_serial = map_serial;
-            return;
-        }
-        current = Binding{
-            .device_addr = *device_addr,
-            .gpu_addr = gpu_addr,
-            .map_serial = map_serial,
-            .size = size,
-            .buffer_id = BufferId{},
-        };
-        channel_state->unresolved_uniform_buffers[stage] |= 1U << index;
+        channel_state->SetGraphicsUniformBinding(stage, index, gpu_addr, size,
+                                                 gpu_memory->GetMapSerial());
     }
 
     void DisableGraphicsUniformBuffer(size_t stage, u32 index) {
         auto& current = channel_state->uniform_buffers[stage][index];
-        if (current.device_addr == 0 && current.size == 0 && current.buffer_id == NULL_BUFFER_ID)
+        if (current.requested_size == 0 && current.buffer_id == NULL_BUFFER_ID)
             [[likely]] {
             return;
         }
