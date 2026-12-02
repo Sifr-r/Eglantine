@@ -41,9 +41,10 @@ impl PreviewScreen {
     }
 }
 
-const CONSOLE_SCOPES: [Option<ConsoleId>; 8] = [
+const CONSOLE_SCOPES: [Option<ConsoleId>; 10] = [
     None, Some(ConsoleId::GameBoy), Some(ConsoleId::GameBoyColor),
     Some(ConsoleId::GameBoyAdvance), Some(ConsoleId::Ds), Some(ConsoleId::Nintendo3Ds),
+    Some(ConsoleId::GameCube), Some(ConsoleId::Wii),
     Some(ConsoleId::Switch), Some(ConsoleId::Switch2),
 ];
 const CONSOLE_LAYOUTS: [Option<ConsoleLayout>; 4] = [

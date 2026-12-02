@@ -26,14 +26,24 @@ public:
         : ServiceFramework{system_, "nx2:aud:u"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {1, &IUserClientSession::GetAudioOutManager, "GetAudioOutManager (guessed)"},
-            {2, &IUserClientSession::GetAudioRendererManager, "GetAudioRendererManager (guessed)"},
+            {0, &IUserClientSession::GetAudioInManager, "GetAudioInManager"},
+            {1, &IUserClientSession::GetAudioOutManager, "GetAudioOutManager"},
+            {2, &IUserClientSession::GetAudioRendererManager, "GetAudioRendererManager"},
         };
         // clang-format on
         RegisterHandlers(functions);
     }
 
 private:
+    void GetAudioInManager(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const u32 arg = rp.Pop<u32>();
+        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 0 arg={}, returning IAudioInManager",
+                    arg);
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        rb.Push(ResultSuccess);
+        rb.PushIpcInterface<IAudioInManager>(ctx, system);
+    }
     void GetAudioOutManager(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const u32 arg = rp.Pop<u32>();

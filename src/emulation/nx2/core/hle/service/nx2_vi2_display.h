@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <span>
 
 #include "common/common_types.h"
@@ -16,6 +17,8 @@ inline constexpr u64 DefaultDisplayName = 0x00746c7561666564ULL; // "default"
 inline constexpr std::size_t AvailableRefreshRateSize = 0x38;
 inline constexpr u64 ModeCapabilityVrrBit = u64{1} << 63;
 inline constexpr u64 ModeCapabilitySdrBit = u64{1} << 1;
+inline constexpr u64 MaxTimestampHistoryEntries =
+    (std::numeric_limits<u64>::max)() / sizeof(u64);
 
 struct AvailableRefreshRateEntry {
     u32 refresh_rate_hz{};
@@ -67,6 +70,19 @@ struct DisplayModeCapability {
     entry.refresh_rate_hz = normalized_hz;
     std::memcpy(out_buffer.data(), &entry, sizeof(entry));
     return 1;
+}
+
+/// Packs TIPC 53 (`QueryTimestampHistory`) reply words: u64 byte_count, u8 more.
+[[nodiscard]] constexpr std::array<u32, 3> PackTimestampHistoryReply(
+    u64 entry_count, bool more_available = false) noexcept {
+    const u64 clamped =
+        entry_count > MaxTimestampHistoryEntries ? MaxTimestampHistoryEntries : entry_count;
+    const u64 byte_count = clamped * sizeof(u64);
+    return {
+        static_cast<u32>(byte_count),
+        static_cast<u32>(byte_count >> 32),
+        more_available ? 1U : 0U,
+    };
 }
 
 } // namespace Service::Nx2Vi2Display

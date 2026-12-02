@@ -59,6 +59,9 @@ public:
     /// Sets the title the titlebar timer prepared; call from the main thread.
     void ApplyPendingTitle();
 
+    /// Requests an immediate titlebar refresh (for example when TAS state changes).
+    void RequestTitleRefresh();
+
     /// Returns if window is shown (not minimized)
     bool IsShown() const override;
 
@@ -116,6 +119,8 @@ protected:
     /// Periodic changer of titlebar (independent of event loop)
     SDL_TimerID titlebar_timer;
     std::atomic<std::string*> pending_title{};
+    std::atomic<double> last_fps{0.0};
+    std::atomic<float> last_emulation_speed{0.0f};
 
     // Mouse resetter once it
     SDL_TimerID mouse_timer;

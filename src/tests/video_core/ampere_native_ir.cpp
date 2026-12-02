@@ -75,7 +75,7 @@ constexpr Instruction Sm86Kill(u32 pred_bits) {
 
 constexpr Instruction Sm86LdgUr(u32 dst, u32 base_reg, u32 ur, u32 imm_off = 0U) {
     return MakeSm86(0x981U | (7U << 12) | ((dst & 0xffU) << 16) | ((base_reg & 0xffU) << 24),
-                    (imm_off & 0xff'ffffU) << 8, 0x081e8100U | ur | (4U << 9));
+                    (ur & 0x3fU) | ((imm_off & 0xff'ffffU) << 8), 0x081e8100U | (4U << 9));
 }
 
 constexpr Instruction Sm86StgUr(u32 src_reg, u32 base_reg, u32 ur, u32 imm_off = 0U) {
@@ -364,5 +364,113 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
             CHECK(Vulkan::IsDirectSm86Enabled());
         }
 #endif
+    }
+
+    SECTION("SMAA fullscreen-triangle VS pattern (IMAD.MOV 0x424, FFMA 0x423, FADD 0x621)") {
+        // Exact instruction words from MKW Pass 118 VS (d6afea00578a9864)
+        const std::vector<Instruction> code{
+            MakeSm86(0xff007321U, 0x0002fcffU, 0x00000000U, 0x000e2200U),
+            MakeSm86(0xff057424U, 0x40000000U, 0x078e00ffU, 0x000fe400U),
+            MakeSm86(0xff067424U, 0x3f800000U, 0x078e00ffU, 0x000fe200U),
+            MakeSm86(0x0000780cU, 0x00000002U, 0x03f05070U, 0x041fe400U),
+            MakeSm86(0x0000780cU, 0x00000001U, 0x03f25070U, 0x000fe400U),
+            MakeSm86(0xff007808U, 0x40000000U, 0x00000000U, 0x000fe400U),
+            MakeSm86(0xff017808U, 0x40000000U, 0x00800000U, 0x000fc400U),
+            MakeSm86(0x000a7202U, 0x00000000U, 0x00000f00U, 0x000fe200U),
+            MakeSm86(0x00047423U, 0xbf800000U, 0x00010005U, 0x040fe200U),
+            MakeSm86(0x00087621U, 0x06000000U, 0x00010000U, 0x000fe200U),
+            MakeSm86(0x010b7621U, 0x06000100U, 0x00010000U, 0x040fe200U),
+            MakeSm86(0x00097202U, 0x00000001U, 0x00000f00U, 0x000fe200U),
+            MakeSm86(0x01057423U, 0x3f800000U, 0x00010805U, 0x000fe200U),
+            MakeSm86(0xff007322U, 0x00008000U, 0x000004ffU, 0x000fe800U),
+            MakeSm86(0xff007322U, 0x00009008U, 0x00000cffU, 0x000fe800U),
+            MakeSm86(0xff007322U, 0x00007004U, 0x000008ffU, 0x000fe200U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::VertexB, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+    }
+
+    SECTION("Negative float/int immediates and MUFU/IPA/SHF fixes") {
+        // Negative float imm (-1.0f = 0xbf800000) in FADD 0x821, FMUL 0x820, FSEL 0x808, FSETP 0x80b
+        // Negative int imm (-1 = 0xffffffff) in IADD3 0x810 and LEA 0x811
+        // MUFU.COS (0x308 op=0) and MUFU.SQRT (0x308 op=8) reading bits(32, 8)
+        // SHF.R.U32.HI (0x819) with bit 80 set
+        const std::vector<Instruction> code{
+            Sm86Ald(2U, 0x80U, 0U),
+            MakeSm86(0x821U | (7U << 12) | (3U << 16) | (2U << 24), 0xbf800000U, 0U),
+            MakeSm86(0x820U | (7U << 12) | (4U << 16) | (3U << 24), 0xbf800000U, 4U << 20),
+            MakeSm86(0x808U | (7U << 12) | (5U << 16) | (4U << 24), 0xbf800000U, 7U << 23),
+            MakeSm86(0x80bU | (7U << 12) | (5U << 24), 0xbf800000U,
+                     (2U << 12) | (0U << 17) | (7U << 20) | (7U << 23)),
+            MakeSm86(0x810U | (7U << 12) | (6U << 16) | (255U << 24), 0xffffffffU,
+                     255U | (7U << 17) | (7U << 20)),
+            MakeSm86(0x811U | (7U << 12) | (7U << 16) | (6U << 24), 0xffffffffU, 7U << 17),
+            MakeSm86(0x308U | (7U << 12) | (8U << 16), 5U, 0U),
+            MakeSm86(0x308U | (7U << 12) | (9U << 16), 8U, 8U << 10),
+            MakeSm86(0x819U | (7U << 12) | (10U << 16) | (6U << 24), 4U,
+                     7U | (3U << 9) | (1U << 12) | (1U << 16)),
+            Sm86Ast(8U, 0x70U, 0U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::VertexB, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpExtInst));
+    }
+
+    SECTION("IPA 0x326 multiplies perspective generic attribute by PositionW") {
+        const std::vector<Instruction> code{
+            Sm86Ipa(0U, 0x20U), // Generic0X
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Fragment, code};
+        env.MutableSph().ps.omap.target = 0x1U;
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpFMul));
+    }
+
+    SECTION("LDG 0x981 reads uniform register from Bits(32, 6)") {
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            MakeSm86(0xff017981U, 0x00002c04U, 0x0c1ee900U, 0x000ea800U),
+            Sm86StsB32(1U, 255U, 0U),
+            Sm86Exit(),
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        env.cbufs[{0U, 0x160U}] = 0x10000000U;
+        env.cbufs[{0U, 0x164U}] = 0x00000001U;
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
     }
 }

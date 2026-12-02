@@ -201,7 +201,7 @@ def drawlist(path):
 # --- commands ---------------------------------------------------------------------------------
 
 def default_binary():
-    name = "eden-nx2.exe" if os.name == "nt" else "eden-nx2"
+    name = "eglantine.exe" if os.name == "nt" else "eglantine"
     return os.path.join(REPO, "build", "bin", name)
 
 
@@ -229,7 +229,11 @@ def command_launch(args):
             os.unlink(os.path.join(args.diag_dir, stale))
     binary = args.binary or default_binary()
     log = open(os.path.join(args.diag_dir, "emulator.log"), "w")
-    command = [binary] + (["-c", args.config] if args.config else []) + ["-g", args.game]
+    command = (
+        [binary, "--core-worker", "nx2"]
+        + (["-c", args.config] if args.config else [])
+        + ["-g", args.game]
+    )
     process = subprocess.Popen(command, env=environment, stdout=log,
                                stderr=subprocess.STDOUT, start_new_session=True, cwd=REPO)
     write_atomic(os.path.join(args.diag_dir, "emulator.pid"), str(process.pid))
@@ -311,7 +315,7 @@ BUTTONS = {"a": 4, "b": 22, "x": 29, "y": 27, "l": 9, "r": 11, "zl": 20, "zr": 2
 
 
 def command_press(args):
-    """Queues key presses for the running eden-nx2 (<diag dir>/keys.txt, read live)."""
+    """Queues key presses for the running eglantine --core-worker nx2 (<diag dir>/keys.txt, read live)."""
     lines = []
     for item in args.keys:
         name, _, count = item.partition("*")
@@ -326,7 +330,7 @@ def command_press(args):
         deadline = time.time() + 10
         while os.path.exists(path):
             if time.time() > deadline:
-                sys.exit("keys.txt is not being read: is eden-nx2 running with this diag dir?")
+                sys.exit("keys.txt is not being read: is eglantine --core-worker nx2 running with this diag dir?")
             time.sleep(0.05)
         write_atomic(path, line + "\n")
         time.sleep(args.hold / 1000 + args.gap)
@@ -397,7 +401,7 @@ def main():
     parser.add_argument("-d", "--diag-dir", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    launch = commands.add_parser("launch", help="start eden-nx2 with the diagnostics enabled")
+    launch = commands.add_parser("launch", help="start eglantine --core-worker nx2 with diagnostics enabled")
     launch.add_argument("--game", required=True)
     launch.add_argument("--dump-dir")
     launch.add_argument("--tensor", action="store_true", help="set EDEN_NX2_TENSOR=1")
@@ -406,8 +410,8 @@ def main():
     launch.add_argument("--env", action="append", help="extra NAME=VALUE")
     launch.add_argument("--max-seconds", type=int, default=900,
                         help="stop the emulator after this long (0: never)")
-    launch.add_argument("--binary", help="emulator binary (default: build/bin/eden-nx2(.exe))")
-    launch.add_argument("--config", help="eden-nx2 -c: a configuration file (e.g. a copy of qt-config.ini)")
+    launch.add_argument("--binary", help="emulator binary (default: build/bin/eglantine(.exe))")
+    launch.add_argument("--config", help="nx2 worker -c: a configuration file (e.g. a copy of qt-config.ini)")
     launch.set_defaults(func=command_launch)
 
     commands.add_parser("stop").set_defaults(func=command_stop)
@@ -435,7 +439,7 @@ def main():
             sub.add_argument("--active", type=int, default=120)
             sub.add_argument("--bad", required=True, help="Python expression over the image stats")
 
-    press = commands.add_parser("press", help="tap buttons on the running eden-nx2: a b plus up*3 ...")
+    press = commands.add_parser("press", help="tap buttons on the running eglantine --core-worker nx2: a b plus up*3 ...")
     press.add_argument("keys", nargs="+", help="button names (or scancodes), name*N to repeat")
     press.add_argument("--hold", type=int, default=120, help="milliseconds each press is held")
     press.add_argument("--gap", type=float, default=0.3, help="seconds between presses")

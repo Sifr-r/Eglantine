@@ -404,3 +404,32 @@ TEST_CASE("ApplyLaunchParams applies settings and clamps selected user", "[core]
         CHECK(Settings::values.current_user.GetValue() == 0);
     }
 }
+
+TEST_CASE("ParseLaunchParams parses --tas-record, --tas-play, and --tas-loop",
+          "[core][launch_params]") {
+    const ScopedSystemTestContext context;
+    Core::System system;
+
+    {
+        const auto lp = RunParse(system, {"eglantine"});
+        CHECK_FALSE(lp.tas_record_path.has_value());
+        CHECK_FALSE(lp.tas_play_path.has_value());
+        CHECK_FALSE(lp.tas_loop);
+    }
+
+    {
+        const auto lp = RunParse(system, {"eglantine", "--tas-record", "debug/run.txt"});
+        REQUIRE(lp.tas_record_path.has_value());
+        CHECK(*lp.tas_record_path == "debug/run.txt");
+        CHECK_FALSE(lp.tas_play_path.has_value());
+        CHECK_FALSE(lp.tas_loop);
+    }
+
+    {
+        const auto lp = RunParse(system, {"eglantine", "--tas-play", "debug/run.txt", "--tas-loop"});
+        CHECK_FALSE(lp.tas_record_path.has_value());
+        REQUIRE(lp.tas_play_path.has_value());
+        CHECK(*lp.tas_play_path == "debug/run.txt");
+        CHECK(lp.tas_loop);
+    }
+}

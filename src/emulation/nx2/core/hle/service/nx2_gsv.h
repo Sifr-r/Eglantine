@@ -1999,6 +1999,8 @@ public:
         RegisterHandlersTipc({
             {1, &INx2ChatGsvSession::GetEventId, "GetEventId (guessed)"},
             {11, &INx2ChatGsvSession::GetEvent, "GetEvent (guessed)"},
+            {103, &INx2ChatGsvSession::Stub, "Unknown103"},
+            {121, &INx2ChatGsvSession::Stub, "Unknown121"},
         });
     }
 
@@ -2009,6 +2011,15 @@ public:
     }
 
 private:
+    void Stub(HLERequestContext& ctx) {
+        const u32 command = ctx.GetCommand();
+        if (m_logged.insert(command).second) {
+            LOG_WARNING(Service, "(STUBBED) nx2:chat:gsv TIPC {} [2]={:#x} [3]={:#x}, returning success",
+                        command, ctx.CommandBuffer()[2], ctx.CommandBuffer()[3]);
+        }
+        TipcReplyWords(ctx, {});
+    }
+
     void GetEventId(HLERequestContext& ctx) {
         LOG_WARNING(Service, "(STUBBED) nx2:chat:gsv TIPC 1, returning id 0");
         TipcReplyWords(ctx, {0});
@@ -2043,6 +2054,7 @@ private:
 
     KernelHelpers::ServiceContext m_context;
     std::map<u32, Kernel::KEvent*> m_events;
+    std::set<u32> m_logged;
 };
 
 // nn::camera::sdk camera context (gsv 602). GameChat builds its local camera video storage from it
@@ -2052,7 +2064,7 @@ private:
 class INx2CameraSession final : public ServiceFramework<INx2CameraSession> {
 public:
     explicit INx2CameraSession(Core::System& system_) : ServiceFramework{system_, "nx2:camera"} {
-        RegisterHandlersTipc({
+        RegisterHandlers({
             {3, &INx2CameraSession::Stub, "Unknown3 (camera name \"Default\")"},
             {21, &INx2CameraSession::Stub, "Unknown21 (camera name \"Default\")"},
             {29, &INx2CameraSession::Stub, "Unknown29 (u32 0x180, polled every frame)"},
@@ -2063,7 +2075,7 @@ private:
     void Stub(HLERequestContext& ctx) {
         const u32 command = ctx.GetCommand();
         if (m_logged.insert(command).second) {
-            LOG_WARNING(Service, "(STUBBED) nx2:camera TIPC {} [2]={:#x} [3]={:#x}, returning success",
+            LOG_WARNING(Service, "(STUBBED) nx2:camera CMIF {} [2]={:#x} [3]={:#x}, returning success",
                         command, ctx.CommandBuffer()[2], ctx.CommandBuffer()[3]);
         }
         IPC::ResponseBuilder rb{ctx, 2};
@@ -2144,8 +2156,10 @@ public:
             {3, &INx2Vi2Session::ReturnOne, "GetDisplayCount (guessed)"},
             {5, &INx2Vi2Session::GetTimestampRecorderCount, "GetTimestampRecorderCount (guessed)"},
             {11, &INx2Vi2Session::ReturnEvent, "Unknown11"},
+            {21, &INx2Vi2Session::StubReplyZeroed, "UnregisterLayerBuffer21"},
             {31, &INx2Vi2Session::AcquireNativeEvent, "AcquireNativeEvent"},
             {32, &INx2Vi2Session::DuplicateNativeEvent, "DuplicateNativeEvent"},
+            {53, &INx2Vi2Session::QueryTimestampHistory, "QueryTimestampHistory"},
             {261, &INx2Vi2Session::BindVsync, "BindDisplayVsyncEvent"},
             {262, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayVsyncEvent"},
             {263, &INx2Vi2Session::BindChange, "BindDisplayRefreshRateEvent"},
@@ -2188,8 +2202,8 @@ public:
             {232, &INx2Vi2Session::StubReplyZeroed, "Unknown232"},
             {251, &INx2Vi2Session::StubReplyZeroed, "Unknown251"},
             {252, &INx2Vi2Session::StubReplyZeroed, "Unknown252"},
-            {301, &INx2Vi2Session::StubReplyZeroed, "Unknown301"},
-            {302, &INx2Vi2Session::StubReplyZeroed, "Unknown302"},
+            {301, &INx2Vi2Session::StubReplyZeroed, "SetDisplayRefreshRateCapability"},
+            {302, &INx2Vi2Session::StubReplyZeroed, "SetDisplayHdrOutputFormatCapability"},
             {351, &INx2Vi2Session::StubReplyZeroed, "Unknown351"},
             {352, &INx2Vi2Session::StubReplyZeroed, "SetLayerNextHdrAdjustableBezierMetadata"},
             {353, &INx2Vi2Session::StubReplyZeroed, "ClearLayerNextHdrAdjustableBezierMetadata"},
@@ -3230,6 +3244,11 @@ private:
         const u8 count = Nx2Vi2Display::WriteAvailableRefreshRates(entry_buf, 60);
         ctx.WriteBufferB(entry_buf.data(), entry_buf.size(), 0);
         TipcReplyWords(ctx, {count});
+    }
+
+    // 53 (B-descriptor u64 array, 5 raw words) -> Result, u64 byte_count (entry_count * 8), u8 more.
+    void QueryTimestampHistory(HLERequestContext& ctx) {
+        TipcReplyWords(ctx, Nx2Vi2Display::PackTimestampHistoryReply(0, false));
     }
 
     void QueryLayerUnknown354(HLERequestContext& ctx) {
@@ -4410,6 +4429,7 @@ public:
             {814, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown814"},
             {861, &INx2GraphicsSystemSession::GetCpuImageDescriptor, "GetFeatureCpuImageDescriptor861"},
             {891, &INx2GraphicsSystemSession::CalculateChatImagePoolSize, "CalculateFeatureImagePoolSize891"},
+            {903, &INx2GraphicsSystemSession::StubReplyZeroed, "DestroyVideoDecoderContext"},
             {1003, &INx2GraphicsSystemSession::StubReplyZeroed, "DestroyVideoEncoderContext"},
             {1011, &INx2GraphicsSystemSession::StubReplyZeroed, "InitializeEncoderImagePool"},
             {1012, &INx2GraphicsSystemSession::StubReplyZeroed, "FinalizeEncoderImagePool"},

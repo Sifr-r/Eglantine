@@ -19,6 +19,14 @@ use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub static NvOptimusEnablement: u32 = 1;
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
+
 #[derive(Default, PartialEq, Eq, Debug)]
 struct LaunchOptions {
     safe_theme: bool,
@@ -65,6 +73,33 @@ impl LaunchOptions {
 }
 
 fn main() {
+    match eglantine_gpui::core_worker::parse_worker_dispatch(std::env::args_os()) {
+        eglantine_gpui::core_worker::WorkerDispatch::NotWorker => {}
+        eglantine_gpui::core_worker::WorkerDispatch::Invalid(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        eglantine_gpui::core_worker::WorkerDispatch::Run { core, args } => {
+            let exe = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(error) => {
+                    let message = format!("Could not resolve current executable: {error}");
+                    eglantine_gpui::core_worker::emit_gpui_load_error(&args, &message);
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            };
+            match eglantine_gpui::core_worker::run_worker(core, &exe, &args) {
+                Ok(code) => std::process::exit(code),
+                Err(message) => {
+                    eglantine_gpui::core_worker::emit_gpui_load_error(&args, &message);
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
     #[cfg(windows)]
     // GPUI's DirectComposition layer covers the embedded SDL gameplay window.
     // SAFETY: Setting a process environment variable is safe on Windows.

@@ -73,6 +73,9 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
 #endif
 
     constexpr int core_option = 0x108;
+    constexpr int tas_record_option = 0x109;
+    constexpr int tas_play_option = 0x10a;
+    constexpr int tas_loop_option = 0x10b;
     int option_index = 0;
     static struct option long_options[] = {
         // clang-format off
@@ -104,6 +107,9 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
         {"clear-nup-version", no_argument, 0, 0x106},
         {"clear-nup-publisher", no_argument, 0, 0x107},
         {"core", required_argument, 0, core_option},
+        {"tas-record", required_argument, 0, tas_record_option},
+        {"tas-play", required_argument, 0, tas_play_option},
+        {"tas-loop", no_argument, 0, tas_loop_option},
         {0, 0, 0, 0},
         // clang-format on
     };
@@ -188,6 +194,15 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
             break;
         case 0x107:
             p.edit_nup_publisher = std::string{};
+            break;
+        case tas_record_option:
+            p.tas_record_path = std::string(optarg);
+            break;
+        case tas_play_option:
+            p.tas_play_path = std::string(optarg);
+            break;
+        case tas_loop_option:
+            p.tas_loop = true;
             break;
         case '?':
             if (optopt == core_option) {
@@ -366,7 +381,10 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             "--edit-nup <file.nup> [--nup-name NAME --nup-icon PATH --nup-version VER"
             " --nup-publisher NAME --clear-nup-name --clear-nup-icon --clear-nup-version"
             " --clear-nup-publisher]"
-            " Rewrite default-language NUP metadata in place and exit\n",
+            " Rewrite default-language NUP metadata in place and exit\n"
+            "--tas-record <file>   Start recording TAS input to <file> on boot\n"
+            "--tas-play <file>     Play back TAS script <file> on boot\n"
+            "--tas-loop            Loop TAS script playback\n",
             lp.argv0
         );
         LOG_INFO(Frontend, "{}", help_text);

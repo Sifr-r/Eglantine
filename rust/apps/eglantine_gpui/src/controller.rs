@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -74,11 +74,10 @@ struct Switch2Bridge {
 
 impl Switch2Bridge {
     fn start(ble_handoff: Option<&str>) -> Option<Self> {
-        let executable = eglantine_gpui::host_tool::executable_for_core(
-            eglantine_gpui::emulator_config::CoreBackend::Nx1,
+        let (_executable, mut command) = eglantine_gpui::host_tool::worker_command(
+            eglantine_gpui::core_worker::CoreWorker::Nx1,
         )
         .ok()?;
-        let mut command = Command::new(executable);
         command
             .arg("--gpui-controller")
             .stdin(Stdio::piped())

@@ -185,7 +185,7 @@ static int RunDolphinHost(int argc, char* argv[]) {
     const CliArgs args = ParseArgs(argc, argv);
 
     if (args.show_help && !args.gpui_session) {
-        std::printf("Usage: eden-dolphin [--gpui-session] [-g <game>] [-f] [-u <profile>] [--null-render]\n");
+        std::printf("Usage: eglantine --core-worker dolphin [--gpui-session] [-g <game>] [-f] [-u <profile>] [--null-render]\n");
         return 0;
     }
 
@@ -193,7 +193,7 @@ static int RunDolphinHost(int argc, char* argv[]) {
     if (args.gpui_session) {
         gpui = EglantineDolphin::GpuiSession::Open();
         if (!gpui) {
-            std::fprintf(stderr, "eden-dolphin: Could not open GPUI session pipes\n");
+            std::fprintf(stderr, "eglantine (--core-worker dolphin): Could not open GPUI session pipes\n");
             return 1;
         }
     }
@@ -382,18 +382,12 @@ static int RunDolphinHost(int argc, char* argv[]) {
     return 0;
 }
 
-#ifdef _WIN32
-int wmain(int, wchar_t*[], wchar_t*[]) {
-    std::vector<std::string> args = Common::CommandLineToUtf8Argv(GetCommandLineW());
-    std::vector<char*> argv;
-    argv.reserve(args.size());
-    for (auto& s : args) {
-        argv.push_back(s.data());
-    }
-    return RunDolphinHost(static_cast<int>(argv.size()), argv.data());
-}
+#if defined(_WIN32)
+#define EGLANTINE_CORE_EXPORT __declspec(dllexport)
 #else
-int main(int argc, char* argv[]) {
+#define EGLANTINE_CORE_EXPORT __attribute__((visibility("default")))
+#endif
+
+extern "C" EGLANTINE_CORE_EXPORT int eglantine_core_main(int argc, char** argv) {
     return RunDolphinHost(argc, argv);
 }
-#endif

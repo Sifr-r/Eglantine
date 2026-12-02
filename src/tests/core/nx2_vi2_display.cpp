@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -70,4 +71,17 @@ TEST_CASE("NX2 VI2 available refresh rates validates buffer bounds and rates",
     REQUIRE(Vi2Display::WriteAvailableRefreshRates(exact, 90) == 1);
     std::memcpy(&parsed, exact.data(), sizeof(parsed));
     REQUIRE(parsed.refresh_rate_hz == 60);
+}
+
+TEST_CASE("NX2 VI2 timestamp history reply packs byte count and more flag",
+          "[core][nx2_vi2_display]") {
+    REQUIRE(Vi2Display::PackTimestampHistoryReply(0, false) == std::array<u32, 3>{0U, 0U, 0U});
+    REQUIRE(Vi2Display::PackTimestampHistoryReply(3, true) == std::array<u32, 3>{24U, 0U, 1U});
+
+    const auto clamped =
+        Vi2Display::PackTimestampHistoryReply((std::numeric_limits<u64>::max)(), false);
+    const u64 expected_bytes = Vi2Display::MaxTimestampHistoryEntries * sizeof(u64);
+    REQUIRE(clamped[0] == static_cast<u32>(expected_bytes));
+    REQUIRE(clamped[1] == static_cast<u32>(expected_bytes >> 32));
+    REQUIRE(clamped[2] == 0U);
 }

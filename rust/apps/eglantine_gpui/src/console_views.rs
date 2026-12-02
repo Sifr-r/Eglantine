@@ -102,7 +102,7 @@ impl Shell {
         let list = if count == 0 {
             list.child(div().p_4().child(if !self.search.trim().is_empty() {
                 "No games match your search."
-            } else if Self::is_classic(console) {
+            } else if console.supported() {
                 "Add games or rescan a folder to browse your collection here."
             } else {
                 "This console is planned."
@@ -199,7 +199,7 @@ impl Shell {
             }))
     }
 
-    fn console_game_preview(&self, scope: &'static str, cover_height: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn console_game_preview(&self, scope: &'static str, cover_height: f32, cx: &Context<Self>) -> Div {
         let style = self.console_component(ThemeComponent::Preview);
         let theme = &self.appearance.package().theme.style;
         let mut view = column().gap_3().min_h_0().p(px(f32::from(style.padding.unwrap_or(14))))

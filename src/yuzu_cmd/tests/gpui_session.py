@@ -3,6 +3,7 @@
 
 """Cross-platform smoke and protocol tests for GPUI's private JSONL subprocess modes."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -77,8 +78,12 @@ def build_cli_env(cli_source):
         env["LD_LIBRARY_PATH"] = parent + os.pathsep + env.get("LD_LIBRARY_PATH", "")
         if sys.platform == "darwin":
             env["DYLD_LIBRARY_PATH"] = parent + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
+    env["EGLANTINE_CORES_DIR"] = str(cli_source.parent / "cores")
     env["EDEN_NX2_HIDE_WINDOW"] = "1"
     return env
+
+
+CORE = "nx1"
 
 
 class SessionTests(unittest.TestCase):
@@ -98,7 +103,7 @@ class SessionTests(unittest.TestCase):
 
     def run_cli(self, *args, env=None, cwd=None):
         result = subprocess.run(
-            [self.cli, *args], input="", capture_output=True, encoding="utf-8",
+            [self.cli, "--core-worker", CORE, *args], input="", capture_output=True, encoding="utf-8",
             env=self.env if env is None else env, cwd=self.root if cwd is None else cwd,
             timeout=30, check=False,
         )
@@ -118,7 +123,7 @@ class SessionTests(unittest.TestCase):
         stderr = diagnostics.open("wb")
         self.addCleanup(stderr.close)
         process = subprocess.Popen(
-            [self.cli, "--gpui-session", "-g", rom or self.rom, "--null-render"],
+            [self.cli, "--core-worker", CORE, "--gpui-session", "-g", rom or self.rom, "--null-render"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
             encoding="utf-8", env=env or self.env, cwd=self.root,
         )
@@ -495,7 +500,7 @@ class SessionTests(unittest.TestCase):
         stderr = diagnostics.open("wb")
         self.addCleanup(stderr.close)
         process = subprocess.Popen(
-            [self.cli, "--gpui-swkbd-test", scenario],
+            [self.cli, "--core-worker", CORE, "--gpui-swkbd-test", scenario],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
             encoding="utf-8", env=self.env, cwd=self.root,
         )
@@ -663,6 +668,44 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(receive("state")["state"], "stopped")
         self.assertEqual(process.wait(timeout=20), 0)
 
+    def test_tas_session_commands(self):
+        process, receive = self.start_session()
+        receive("ready")
+        self.assertEqual(receive("state")["state"], "running")
+
+        def send(command, req_id):
+            process.stdin.write(json.dumps({"version": 1, "id": req_id, "command": command}) + "\n")
+            process.stdin.flush()
+
+        def wait_reply(req_id):
+            seen = []
+            while True:
+                msg = receive()
+                if msg["event"] == "reply" and msg["id"] == req_id:
+                    return msg, seen
+                seen.append(msg)
+
+        # Start recording -> expect tas_status recording event and ok reply.
+        send("tas_record_toggle", 1)
+        reply, seen = wait_reply(1)
+        self.assertTrue(reply["ok"], reply)
+        self.assertTrue(
+            any(e.get("event") == "tas_status" and e.get("state") == "recording" for e in seen),
+            seen,
+        )
+
+        # Wait briefly and reset TAS (stops recording/playback or reloads cleanly).
+        send("tas_reset", 2)
+        reply, _ = wait_reply(2)
+        self.assertTrue(reply["ok"], reply)
+
+        send("stop", 3)
+        self.assertEqual(receive("state")["state"], "stopping")
+        reply, _ = wait_reply(3)
+        self.assertTrue(reply["ok"])
+        self.assertEqual(receive("state")["state"], "stopped")
+        self.assertEqual(process.wait(timeout=20), 0)
+
     @staticmethod
     def reap(process):
         if process.poll() is None:
@@ -675,7 +718,10 @@ class SessionTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python -I gpui_session.py path/to/eden-cli")
-    CLI = Path(sys.argv[1]).resolve(strict=True)
-    unittest.main(argv=sys.argv[:1])
+    parser = argparse.ArgumentParser(description="Eglantine GPUI session tests")
+    parser.add_argument("eglantine_bin", type=Path, help="Path to eglantine executable")
+    parser.add_argument("--core", choices=("nx1", "nx2"), default="nx1", help="Core worker to test")
+    ns, remaining = parser.parse_known_args()
+    CLI = ns.eglantine_bin.resolve(strict=True)
+    CORE = ns.core
+    unittest.main(argv=[sys.argv[0]] + remaining)

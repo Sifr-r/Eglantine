@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::core_worker::CoreWorker;
 use crate::emulator_config::{CoreBackend, EmulatorConfig};
 use crate::host_tool;
 use crate::library::parse_system_console;
@@ -21,6 +22,23 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const LIBRETRO_ENV: &str = "EGLANTINE_GPUI_LIBRETRO";
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TasState {
+    #[default]
+    Stopped,
+    Recording,
+    Running,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TasStatus {
+    pub state: TasState,
+    pub frame: u64,
+    pub total_frames: u64,
+    pub last_saved: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     Running,
@@ -30,6 +48,7 @@ pub enum SessionEvent {
     HomeReleased,
     ControllerClaimed,
     ActionCompleted,
+    TasStatus(TasStatus),
     SoftwareKeyboardShow(SwkbdShowRequest),
     SoftwareKeyboardTextCheck {
         request_id: u64,
@@ -67,6 +86,13 @@ enum WireEvent {
     HomeRequested,
     HomeReleased,
     ControllerClaimed,
+    TasStatus {
+        state: TasState,
+        frame: u64,
+        total_frames: u64,
+        #[serde(default)]
+        last_saved: Option<String>,
+    },
     SwkbdShow {
         request_id: u64,
         #[serde(default)]
@@ -167,10 +193,11 @@ impl GameplayCore {
         Ok(None)
     }
 
-    fn executable_backend(self) -> CoreBackend {
+    fn worker(self) -> CoreWorker {
         match self {
-            Self::BuiltIn(backend) => backend,
-            Self::Dolphin | Self::Cemu => CoreBackend::Nx1,
+            Self::BuiltIn(backend) => host_tool::worker_for_core(backend),
+            Self::Dolphin => CoreWorker::Dolphin,
+            Self::Cemu => CoreWorker::Nx1,
         }
     }
 }
@@ -426,6 +453,34 @@ impl SessionClient {
         self.send("reset", None)
     }
 
+    pub fn tas_record_toggle(&mut self) -> Result<(), String> {
+        self.send("tas_record_toggle", None)
+    }
+
+    pub fn tas_play_toggle(&mut self) -> Result<(), String> {
+        self.send("tas_play_toggle", None)
+    }
+
+    pub fn tas_reset(&mut self) -> Result<(), String> {
+        self.send("tas_reset", None)
+    }
+
+    pub fn is_switch_session(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| {
+            matches!(host.launch.core, GameplayCore::BuiltIn(_))
+                && !host
+                    .launch
+                    .game
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("gb")
+                            || ext.eq_ignore_ascii_case("gbc")
+                            || ext.eq_ignore_ascii_case("gba")
+                    })
+        })
+    }
+
     pub fn restart(&mut self) -> Result<(), String> {
         self.stop()?;
         self.restart = true;
@@ -572,6 +627,14 @@ fn drain_events(host: &mut Host, events: &mut Vec<SessionEvent>, restart: &mut b
             Ok(WireEvent::HomeRequested) => events.push(SessionEvent::HomeRequested),
             Ok(WireEvent::HomeReleased) => events.push(SessionEvent::HomeReleased),
             Ok(WireEvent::ControllerClaimed) => events.push(SessionEvent::ControllerClaimed),
+            Ok(WireEvent::TasStatus { state, frame, total_frames, last_saved }) => {
+                events.push(SessionEvent::TasStatus(TasStatus {
+                    state,
+                    frame,
+                    total_frames,
+                    last_saved,
+                }));
+            }
             Ok(WireEvent::SwkbdShow {
                 request_id,
                 header_text,
@@ -663,20 +726,11 @@ impl Drop for SessionClient {
 }
 
 fn build_command(launch: &Launch, current_exe: Option<&Path>) -> Result<(PathBuf, Command), String> {
-    let executable = match launch.core {
-        GameplayCore::Dolphin => match current_exe {
-            Some(path) => host_tool::executable_for_dolphin_from(path),
-            None => host_tool::executable_for_dolphin()?,
-        },
-        GameplayCore::Cemu | GameplayCore::BuiltIn(_) => {
-            let backend = launch.core.executable_backend();
-            match current_exe {
-                Some(path) => host_tool::executable_for_core_from(path, backend),
-                None => host_tool::executable_for_core(backend)?,
-            }
-        }
+    let worker = launch.core.worker();
+    let (executable, mut command) = match current_exe {
+        Some(path) => host_tool::worker_command_from(path, worker),
+        None => host_tool::worker_command(worker)?,
     };
-    let mut command = Command::new(&executable);
     command.arg("--gpui-session").arg("-g").arg(&launch.game);
     match launch.core {
         GameplayCore::Cemu => command.env(LIBRETRO_ENV, "cemu"),
@@ -778,6 +832,17 @@ mod tests {
         assert!(read_event(&mut &b"{\"version\":2,\"event\":\"ready\"}\n"[..]).is_err());
         assert!(read_event(&mut &b"{\"version\":1,\"event\":\"ready\"}"[..]).is_err());
         assert!(read_event(&mut &vec![b' '; MAX_FRAME as usize + 1][..]).is_err());
+
+        let tas_line = &b"{\"version\":1,\"event\":\"tas_status\",\"state\":\"recording\",\"frame\":42,\"total_frames\":42}\n"[..];
+        assert!(matches!(
+            read_event(&mut &tas_line[..]),
+            Ok(Some(WireEvent::TasStatus { state: TasState::Recording, frame: 42, total_frames: 42, last_saved: None }))
+        ));
+        let tas_saved = &b"{\"version\":1,\"event\":\"tas_status\",\"state\":\"stopped\",\"frame\":0,\"total_frames\":42,\"last_saved\":\"record.txt\"}\n"[..];
+        assert!(matches!(
+            read_event(&mut &tas_saved[..]),
+            Ok(Some(WireEvent::TasStatus { state: TasState::Stopped, frame: 0, total_frames: 42, last_saved: Some(_) }))
+        ));
     }
 
     #[test]
@@ -916,37 +981,43 @@ mod tests {
 
         let (nx2_exe, nx2_cmd) =
             build_command(&make_launch(GameplayCore::BuiltIn(CoreBackend::Nx2)), Some(&current)).unwrap();
-        assert_eq!(
-            nx2_exe.file_name().unwrap().to_string_lossy(),
-            format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
-        );
-        assert_eq!(nx2_cmd.get_program(), nx2_exe.as_os_str());
+        assert_eq!(nx2_exe, current);
+        assert_eq!(nx2_cmd.get_program(), current.as_os_str());
         let args: Vec<_> = nx2_cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["--gpui-session", "-g", "games/demo.nsp"]);
+        assert_eq!(args, vec!["--core-worker", "nx2", "--gpui-session", "-g", "games/demo.nsp"]);
 
         let (nx1_exe, nx1_cmd) =
             build_command(&make_launch(GameplayCore::BuiltIn(CoreBackend::Nx1)), Some(&current)).unwrap();
-        assert_eq!(
-            nx1_exe.file_name().unwrap().to_string_lossy(),
-            format!("eden-cli{}", std::env::consts::EXE_SUFFIX)
-        );
-        assert_eq!(nx1_cmd.get_program(), nx1_exe.as_os_str());
+        assert_eq!(nx1_exe, current);
+        assert_eq!(nx1_cmd.get_program(), current.as_os_str());
+        let nx1_args: Vec<_> = nx1_cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(nx1_args, vec!["--core-worker", "nx1", "--gpui-session", "-g", "games/demo.nsp"]);
 
         assert!(nx1_cmd.get_envs().any(|(name, value)| name == LIBRETRO_ENV && value.is_none()));
         let (dolphin_exe, dolphin_cmd) =
             build_command(&make_launch(GameplayCore::Dolphin), Some(&current)).unwrap();
-        assert_eq!(
-            dolphin_exe.file_name().unwrap().to_string_lossy(),
-            format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
-        );
+        assert_eq!(dolphin_exe, current);
+        let dolphin_args: Vec<_> = dolphin_cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(dolphin_args, vec!["--core-worker", "dolphin", "--gpui-session", "-g", "games/demo.nsp"]);
         assert!(dolphin_cmd.get_envs().any(|(name, value)| name == LIBRETRO_ENV && value.is_none()));
 
         let (cemu_exe, cemu_cmd) =
             build_command(&make_launch(GameplayCore::Cemu), Some(&current)).unwrap();
-        assert_eq!(cemu_exe, nx1_exe);
+        assert_eq!(cemu_exe, current);
+        let cemu_args: Vec<_> = cemu_cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(cemu_args, vec!["--core-worker", "nx1", "--gpui-session", "-g", "games/demo.nsp"]);
         assert!(cemu_cmd.get_envs().any(|(name, value)| {
             name == LIBRETRO_ENV && value == Some(std::ffi::OsStr::new("cemu"))
         }));

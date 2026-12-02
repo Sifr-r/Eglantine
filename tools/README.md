@@ -5,7 +5,7 @@ Run commands from the repository root unless the tool's guide gives a different 
 | Task | Entry point | Prerequisites and effects |
 | --- | --- | --- |
 | Diagnose a running emulator | [Built-in MCP server](./mcp/README.md) | Start an SDL host with `--mcp`. Begin with status and read-only tools. |
-| Diagnose Switch 2 rendering | [NX2 lab automation](../.claude/skills/nx2-lab-automation/SKILL.md) and [shader triage](../.claude/skills/nx2-shader-triage/SKILL.md) | Use an existing live debug session or a bounded `eden-nx2` launch. |
+| Diagnose Switch 2 rendering | [NX2 lab automation](../.claude/skills/nx2-lab-automation/SKILL.md) and [shader triage](../.claude/skills/nx2-shader-triage/SKILL.md) | Use an existing live debug session or a bounded `eglantine --core-worker nx2` launch. |
 | Find an identified native shader | [Shader catalogue](./nx2/catalog/README.md) | Python 3. Lookups read the repo and local copies. |
 | Check release inputs | [CI and release checks](#ci-and-release-checks) | Python 3. Scans paths and archive member names. |
 | Inspect or update dependency pins | [CPMUtil](./cpm/README.md) | POSIX shell and CMake 3.31 or newer. Inspect `cpmfile.json` before changing pins. |
@@ -24,7 +24,7 @@ Enable these CMake targets with `-DENABLE_DEBUG_TOOLS=ON`.
 
 ## Switch 2 and emulator debugging
 
-- [`nx2/lab_ctl.py`](./nx2/lab_ctl.py) manages scripted `eden-nx2` diagnostics runs. Set
+- [`nx2/lab_ctl.py`](./nx2/lab_ctl.py) manages scripted `eglantine --core-worker nx2` diagnostics runs. Set
   `--max-seconds` on `launch` and call `stop` on your instance when finished. Keep the
   same `-d` diagnostics directory for both commands. See the
   [lab automation guide](../.claude/skills/nx2-lab-automation/SKILL.md).

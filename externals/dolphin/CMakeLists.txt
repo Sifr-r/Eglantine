@@ -42,6 +42,7 @@ set(_dolphin_cmake_args
     -DENABLE_VULKAN=ON
     -DENABLE_CUBEB=ON
     -DENABLE_SDL=ON
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 )
 
 if(DEFINED CMAKE_BUILD_TYPE AND NOT "${CMAKE_BUILD_TYPE}" STREQUAL "")
@@ -61,9 +62,9 @@ ExternalProject_Add(eden-dolphin-ep
     BUILD_ALWAYS ON
     CMAKE_GENERATOR "${CMAKE_GENERATOR}"
     CMAKE_ARGS ${_dolphin_cmake_args}
-    BUILD_COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}/externals/dolphin-build" --target eden-dolphin --parallel
+    BUILD_COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}/externals/dolphin-build" --target eglantine-core-dolphin --parallel
     USES_TERMINAL_CONFIGURE ON
     USES_TERMINAL_BUILD ON
 )
 
-add_custom_target(eden-dolphin ALL DEPENDS eden-dolphin-ep)
+add_custom_target(eglantine-core-dolphin ALL DEPENDS eden-dolphin-ep)

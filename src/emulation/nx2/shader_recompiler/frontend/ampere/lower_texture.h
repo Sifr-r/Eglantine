@@ -30,9 +30,10 @@ inline StepOutcome LowerSuld(LoweringState& s) {
     const u32 coordinate = s.insn.Bits(24, 8);
     const u32 channels = s.insn.Bits(72, 4);
     const u32 dimension = s.insn.Bits(61, 3);
-    if ((s.insn.words[2] & ~0xf00U) != 0x001e0000 || channels == 0 || dimension < 3 ||
-        dimension > 5 || binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) ||
-        s.dest == 255 || coordinate > (dimension >= 4 ? 252U : 253U)) {
+    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
+    if ((s.insn.words[2] & ~0xf00U) != 0x001e0000 || channels == 0 || dimension > 5 ||
+        binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) || s.dest == 255 ||
+        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
         return s.Fail("native formatted surface load mode");
     }
     if (!s.BindTextureBuffer(binding)) return s.Fail("native surface descriptor buffer conflict");
@@ -48,11 +49,12 @@ inline StepOutcome LowerSust(LoweringState& s) {
     const u32 coordinate = s.insn.Bits(24, 8);
     const u32 dimension = s.insn.Bits(61, 3);
     const u32 channels = s.insn.Bits(72, 4);
+    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
     const u32 mode = s.insn.words[2] & ~0xf00U;
     const bool strong = mode == 0x0010a000;
-    if ((mode != 0x00100000 && !strong) || channels == 0 || dimension < 3 || dimension > 5 ||
-        binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) || data > 252 ||
-        coordinate > (dimension >= 4 ? 252U : 253U)) {
+    if ((mode != 0x00100000 && !strong) || channels == 0 || dimension > 5 || binding >= 18 ||
+        offset > 0x1fff || s.insn.Bits(59, 2) || data > 252 ||
+        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
         return s.Fail("native formatted surface store mode");
     }
     const bool bindless = !s.BindTextureBuffer(binding);
@@ -75,9 +77,10 @@ inline StepOutcome LowerSuatom(LoweringState& s) {
     const u32 coordinate = s.insn.Bits(24, 8);
     const u32 dimension = s.insn.Bits(61, 3);
     const u32 operation = s.insn.Bits(87, 3);
+    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
     if ((s.insn.words[2] & ~0x03800000U) != 0x001ee000U || (operation != 0 && operation != 6) ||
-        (dimension != 3 && dimension != 5) || binding >= 18 || offset > 0x1fff ||
-        s.insn.Bits(59, 2) || coordinate > (dimension == 5 ? 252U : 253U)) {
+        dimension > 5 || binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) ||
+        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
         return s.Fail("native surface reduction mode");
     }
     if (!s.BindTextureBuffer(binding)) return s.Fail("native surface descriptor buffer conflict");
@@ -436,7 +439,7 @@ inline StepOutcome FindGatherOffsetImm(LoweringState& s, u32 scan_reg, std::opti
                 packed ? (count > 2 ? 1U : 0U) : (count > 2 ? count - 2 : 0U);
             if ((target != 255 && scan_reg >= target && scan_reg < target + first_count) ||
                 (high != 255 && scan_reg >= high && scan_reg < high + second_count)) {
-                return s.Fail("native per-tap gather offset clobber");
+                break;
             }
             continue;
         }
@@ -447,7 +450,7 @@ inline StepOutcome FindGatherOffsetImm(LoweringState& s, u32 scan_reg, std::opti
         if ((!move && !imad) ||
             (def.Bits(12, 4) != 7 && def.Bits(12, 4) != s.native_predicate) ||
             (def.words[3] & 0xc00001ffU)) {
-            return s.Fail("native per-tap gather nonconstant offsets");
+            break;
         }
         for (u32 shift = 0; shift < 32; shift += 8) {
             const u32 value = (def.words[1] >> shift) & 255;

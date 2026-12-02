@@ -2,8 +2,8 @@
 
 Eglantine is a Switch / Switch 2 emulator forked from Eden (Yuzu lineage). Emulation is split into
 two compiled cores: `src/emulation/nx1/` (frozen Switch 1 core: `nx1_*` targets + CMake aliases
-keeping Android untouched, `eden-cli`, `tests`, `shader/nx1/`, preserving loader metadata detection
-for GPUI/CLI routing) and `src/emulation/nx2/` (active Switch 2 core: `nx2_*` targets, `eden-nx2`,
+keeping Android untouched, `eglantine-core-nx1`, `tests`, `shader/nx1/`, preserving loader metadata detection
+for GPUI/CLI routing) and `src/emulation/nx2/` (active Switch 2 core: `nx2_*` targets, `eglantine-core-nx2`,
 `tests-nx2`, `shader/nx2/`, `eglantine_rs` SM86 compute, `tools/nx2/`). Within `nx2`, a title runs
 native Switch 2 (Ampere / NVN2) when `Maxwell3D::GetNativeMacroEngine().native_turing` is active.
 
@@ -30,7 +30,7 @@ native Switch 2 (Ampere / NVN2) when `Maxwell3D::GetNativeMacroEngine().native_t
 ## Build & test commands
 
 ```sh
-cmake --build build --target eglantine yuzu-cmd eden-nx2 tests tests-nx2 --parallel
+cmake --build build --target eglantine tests tests-nx2 --parallel
 ./build/bin/tests "[tag]"                                                 # Switch 1 / shared Catch2 (tests.exe on Windows)
 ./build/bin/tests-nx2 "[ampere]"                                          # Switch 2 Catch2 (tests-nx2.exe on Windows)
 cargo test --manifest-path rust/Cargo.toml --locked --offline             # Core Rust crates (std-only)
@@ -48,9 +48,9 @@ cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml   # GPUI
 | `nx1_video_core` / `nx2_video_core` | `src/emulation/nx{1,2,_shared}/video_core` | GPU state, memory manager, texture/buffer/pipeline caches, renderers (`video_core` alias -> `nx1`; `nx_shared` provides identical files) |
 | `nx1_shader_recompiler` / `nx2_shader_recompiler` | `src/emulation/nx{1,2,_shared}/shader_recompiler` | Maxwell shader translation for both cores. NX2 also translates Ampere shaders to IR, lowers them to Maxwell, and can link `eglantine_rs` for direct SM86 compute SPIR-V. |
 | `audio_core` / `hid_core` / `input_common` / `frontend_common` / `mcp` | `src/{audio_core,hid_core,input_common,frontend_common,mcp}` | Split `nx1_*` (with `ALIAS`) and `nx2_*` targets preventing cross-core header/symbol leakage |
-| `yuzu_cmd` | `src/yuzu_cmd` | SDL hosts (`eden-cli` for NX1/classic/GPUI backend/auto-dispatch; `eden-nx2` for NX2) |
-| `eglantine_gpui` | `rust/apps/eglantine_gpui` | GPUI desktop shell (`eglantine`, separate Cargo workspace, routes Switch 2 to `eden-nx2`, GC/Wii to `eden-dolphin`). [`settings_catalog.rs`](rust/apps/eglantine_gpui/src/settings_catalog.rs) defines settings groups and help text. |
-| `eden-dolphin` | `src/emulation/dolphin`, `externals/dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii gameplay host (`eden-dolphin`) with GPUI viewport embedding |
+| `yuzu_cmd` | `src/yuzu_cmd` | Core shared libraries (`eglantine_nx1` for NX1/classic/GPUI backend/auto-dispatch; `eglantine_nx2` for NX2) loaded via `eglantine --core-worker <nx1|nx2>` |
+| `eglantine_gpui` | `rust/apps/eglantine_gpui` | Single GPUI desktop executable (`eglantine`, separate Cargo workspace) that self-spawns `--core-worker <nx1|nx2|dolphin>` and loads `cores/eglantine_{nx1,nx2,dolphin}` |
+| `eden-dolphin` | `src/emulation/dolphin`, `externals/dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii core module (`cores/eglantine_dolphin`) with GPUI viewport embedding |
 | Desktop Libretro host | [Embedded Nintendo cores](docs/knowledge/frontends.md#embedded-nintendo-cores) | Loads Cemu (Wii U) into Eglantine's SDL gameplay host and presents frames in the GPUI viewport |
 | `updater` / `web_service` | `src/updater`, `src/web_service` | Self-update helper and web/telemetry services |
 | `android` | `src/android` | Android SDL3 + Rust/C++ frontend (Groovy Gradle, links `nx1` via CMake aliases) |
@@ -60,8 +60,8 @@ cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml   # GPUI
 | `eglantine_ctr` | `rust/crates/ctr_core` | Headless 3DSX loading and bounded ARM11 execution |
 | `tests` / `tests-nx2` | `src/tests` | Catch2 unit tests (`tests` for `nx1` + shared; `tests-nx2` for `nx2` + Ampere/NX2 suites) |
 
-C++ owns emulator state, `eden-cli` / `eden-nx2`, desktop game discovery, Ampere IR translation and Ampere-to-Maxwell lowering (`nx2`), NUP
-archives, and the Switch 2 controller protocol. GPUI owns the desktop shell, SDL3 + Rust (`eglantine_android`) + C++
+C++ owns emulator state, the `eglantine_{nx1,nx2,dolphin}` core modules, desktop game discovery, Ampere IR translation and Ampere-to-Maxwell lowering (`nx2`), NUP
+archives, and the Switch 2 controller protocol. GPUI owns the `eglantine` desktop shell and `--core-worker` process dispatch, SDL3 + Rust (`eglantine_android`) + C++
 owns Android (`nx1`), and Rust owns direct SM86 compute SPIR-V (`nx2`) and headless DS and 3DS guest execution. See the
 [language ownership table](docs/knowledge/rust_ffi.md#first-party-language-and-domain-ownership)
 for the crate dependencies and runtime switches.
@@ -74,7 +74,7 @@ for the crate dependencies and runtime switches.
 - [shader_recompiler.md](docs/knowledge/shader_recompiler.md) — Maxwell, native SM86 IR translation, lazy SM86 lowering, direct SM86 compute, warm precache, geometry parity, IR edges
 - [rust_ffi.md](docs/knowledge/rust_ffi.md) — Language ownership, direct SM86 Rust crates, CMake/Cargo dependencies, Android NDK, ISPC kernels, `EDEN_NX2_*` switches
 - [input_common.md](docs/knowledge/input_common.md) — `InputSubsystem`, SDL driver, Switch 2 BLE/USB protocol, `Switch2AutoPair`
-- [frontends.md](docs/knowledge/frontends.md) — GPUI shell, `eden-cli` / `eden-nx2` core routing, `frontend_common` persistence, Android, Sentry crash reporting
-- [build_ci.md](docs/knowledge/build_ci.md) — `tools/nx2/` toolchain (`eden-nx2`), MCP, `ignore/` boundary, CI/release checks
+- [frontends.md](docs/knowledge/frontends.md) — GPUI shell, `eglantine --core-worker` routing, `frontend_common` persistence, Android, Sentry crash reporting
+- [build_ci.md](docs/knowledge/build_ci.md) — `tools/nx2/` toolchain (`eglantine --core-worker nx2`), MCP, `ignore/` boundary, CI/release checks
 - [known_gaps.md](docs/knowledge/known_gaps.md) — Tree conventions and open P0/provenance/benchmark gaps
 - [Historical Archive](docs/archive/README.md) — Dated bring-up logs, migration proposals, and audit snapshots (do not treat as live spec)

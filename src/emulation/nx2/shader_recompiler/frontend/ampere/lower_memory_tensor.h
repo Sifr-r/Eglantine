@@ -218,7 +218,7 @@ inline StepOutcome LowerLdg(LoweringState& s) {
         return s.Fail("native global load mode");
     }
     if (s.opcode == 0x381) {
-        if ((s.insn.words[2] & ~0x2e00U) != 0x001e8100 || (address & 1) || address >= 246) {
+        if ((s.insn.words[2] & ~0x6e00U) != 0x001e8100 || (address & 1) || address >= 246) {
             return s.Fail("native global load mode");
         }
     } else {
@@ -226,7 +226,7 @@ inline StepOutcome LowerLdg(LoweringState& s) {
             s.insn.Bits(38, 2) ? ~0U : s.UniformRegister(s.insn.Bits(32, 6));
         const bool descriptor_address = (s.insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c1e1100;
         if ((!descriptor_address &&
-             (s.insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0x2000U)) != 0x081e8100) ||
+             (s.insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0x6000U)) != 0x081e8100) ||
             uniform_address == ~0U || (uniform_address & 1)) {
             return s.Fail("native global load uniform addressing mode");
         }
@@ -259,7 +259,7 @@ inline StepOutcome LowerStg(LoweringState& s) {
         const u32 uniform_address = s.UniformRegister(s.insn.Bits(64, 6));
         const bool descriptor_address = (s.insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c101100;
         if ((!descriptor_address &&
-             (s.insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U)) != 0x0810a100) ||
+             (s.insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0x4000U)) != 0x0810a100) ||
             uniform_address == ~0U || (uniform_address & 1) || !extended) {
             return s.Fail("native global store uniform addressing mode");
         }
@@ -268,7 +268,7 @@ inline StepOutcome LowerStg(LoweringState& s) {
             StepOutcome::Fail) {
             return StepOutcome::Fail;
         }
-    } else if ((s.insn.words[2] & ~0xe00U) != 0x0010a100) {
+    } else if ((s.insn.words[2] & ~0x4e00U) != 0x0010a100) {
         return s.Fail("native global store register addressing mode");
     }
     s.Emit(0xeed8000000000000ULL | s.predicate | data | (u64{address} << 8) |

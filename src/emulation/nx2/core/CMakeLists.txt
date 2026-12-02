@@ -21,6 +21,7 @@ nx_resolve_sources(_nx2_core_sources "${CMAKE_CURRENT_SOURCE_DIR}" "${NX_SHARED_
     hle/service/am/service/graphics_scaling_parameters_functions.h
     hle/service/am/service/performance_functions.h
     hle/service/audio/nx2_audio_device_manager.h
+    hle/service/audio/nx2_audio_devmgr_policy.h
     hle/service/audio/nx2_hwacod.h
     hle/service/audio/nx2_audio_user_client.h
     hle/service/nvdrv/devices/nx2_stub_device.h
@@ -30,6 +31,7 @@ nx_resolve_sources(_nx2_core_sources "${CMAKE_CURRENT_SOURCE_DIR}" "${NX_SHARED_
     hle/service/nx2_frame_interval.h
     hle/service/nx2_oot_time.h
     hle/service/nx2_vi2_display.h
+    loader/nx2_starfox_pacing.h
 )
 add_library(nx2_core STATIC ${_nx2_core_sources})
 

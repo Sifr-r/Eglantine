@@ -529,6 +529,11 @@ void Session::State::HandleRequests() {
             case Gpui::Command::SwkbdCancel:
                 error = "Software keyboard is not supported in classic sessions";
                 break;
+            case Gpui::Command::TasRecordToggle:
+            case Gpui::Command::TasPlayToggle:
+            case Gpui::Command::TasReset:
+                error = "TAS is not supported in classic sessions";
+                break;
             }
         }
         gpui->Reply(request.id, error);

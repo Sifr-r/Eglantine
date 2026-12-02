@@ -2,18 +2,18 @@
 
 ## Desktop shell
 
-The `eglantine` executable opens the GPUI desktop shell. Keep the bundled `eden-cli` and `eden-nx2` hosts beside it so it can launch games.
+The `eglantine` executable opens the GPUI desktop shell. Keep the bundled `cores/` folder (`eglantine_nx1`, `eglantine_nx2`, `eglantine_dolphin`) beside it so it can launch games.
 
 - `-g <path>` or `--game <path>` opens a game at startup.
 - `-f` or `--fullscreen` opens the shell fullscreen.
 - `-u <index>` or `--user <index>` selects a user profile from `0` to `7` for the launch.
 - `--safe-theme` opens the shell with the built-in theme for the current session. See the [theme guide](GpuiThemes.md#safe-recovery).
 
-## SDL gameplay hosts
+## Core worker launches
 
-Run `eden-cli <path>` or `eden-cli --game <path>` to start a game directly. `eden-cli` handles Switch 1 and classic Game Boy gameplay. Its default `--core auto` routes confirmed Switch 2 titles to the sibling `eden-nx2` executable. Use `--core nx1` or `--core nx2` to choose the core for a Switch title explicitly. You can also launch `eden-nx2 <path>` directly for Switch 2 titles. That host accepts `--core auto` and `--core nx2`.
+Run `eglantine --core-worker nx1 <path>` or `eglantine --core-worker nx1 --game <path>` to start a Switch 1 or classic Game Boy game directly without opening the GPUI shell. Its default `--core auto` routes confirmed Switch 2 titles to `--core-worker nx2`. Use `--core nx1` or `--core nx2` to choose the core for a Switch title explicitly. You can also launch `eglantine --core-worker nx2 <path>` directly for Switch 2 titles (`--core auto` and `--core nx2`), or `eglantine --core-worker dolphin -g <path>` for GameCube/Wii titles.
 
-Both SDL executables support these options:
+The `nx1` and `nx2` core workers support these options:
 
 - `-c <path>` or `--config <path>` loads an alternate configuration.
 - `-f` or `--fullscreen` starts gameplay fullscreen.

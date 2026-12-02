@@ -9,7 +9,7 @@ a trigger fires (crash event, burst of unmapped guest accesses, host fault, devi
 writes a post-mortem when the server goes away. Significant events print one line each, so the
 output can be followed by a person or an agent.
 
-    python3 -I tools/nx2/session_watch.py --out DIR [--binary build/bin/eden-nx2] [--no-pause]
+    python3 -I tools/nx2/session_watch.py --out DIR [--binary build/bin/eglantine] [--no-pause]
 
 Read-only except for two opt-outs: pausing on guest corruption (--no-pause) and IPC tracing
 (--ipc-prefix, off by default). Nothing is written to the emulator otherwise.

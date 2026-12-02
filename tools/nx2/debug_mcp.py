@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MCP server (stdio) for Eglantine's in-process debug server (docs/content/nx2/debug-mcp.md).
 
-Set EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545 before starting eden-nx2.exe or launching Switch 2
+Set EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545 before starting eglantine.exe --core-worker nx2 or launching Switch 2
 through eglantine.exe. Register this script as a stdio MCP server:
   py -I tools/nx2/debug_mcp.py [--server 127.0.0.1:6545]
 or run one request from a shell:

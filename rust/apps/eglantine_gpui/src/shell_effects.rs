@@ -11,7 +11,7 @@ use eglantine_gpui::{
     content::{self, ContentOperation},
     cover_art,
     emulator_config::EmulatorSetting,
-    session::{EmbedTarget, SessionEvent},
+    session::{EmbedTarget, SessionEvent, TasStatus},
     software_keyboard::SoftwareKeyboardState,
 };
 use gpui::{Context, PathPromptOptions, Window};
@@ -116,6 +116,12 @@ impl Shell {
                     self.commit_gba_action(action);
                 }
             }
+            SessionEvent::TasStatus(status) => {
+                if let Some(path) = &status.last_saved {
+                    self.message = Some(format!("Saved TAS ({} frames): {path}", status.total_frames));
+                }
+                self.tas_status = status;
+            }
             SessionEvent::Error(error) => self.on_session_error(error),
         }
     }
@@ -174,6 +180,7 @@ impl Shell {
         self.pending_gba_action = None;
         self.pause_destination = PauseDestination::PauseMenu;
         self.swkbd = None;
+        self.tas_status = TasStatus::default();
         self.overlay = Overlay::None;
         self.target = self.return_target;
         self.session_path = None;

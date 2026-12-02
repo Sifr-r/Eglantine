@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-add_executable(eden-dolphin
+add_library(eglantine-core-dolphin SHARED
     "${CMAKE_CURRENT_LIST_DIR}/config_bootstrap.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/config_bootstrap.h"
     "${CMAKE_CURRENT_LIST_DIR}/gpui_protocol.cpp"
@@ -11,18 +11,18 @@ add_executable(eden-dolphin
     "${CMAKE_CURRENT_LIST_DIR}/platform_window.h"
 )
 
-target_include_directories(eden-dolphin PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_include_directories(eglantine-core-dolphin PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 
-target_compile_features(eden-dolphin PRIVATE cxx_std_23)
+target_compile_features(eglantine-core-dolphin PRIVATE cxx_std_23)
 
-target_link_libraries(eden-dolphin PRIVATE
+target_link_libraries(eglantine-core-dolphin PRIVATE
     core
     uicommon
 )
 
 if(WIN32)
-    target_link_libraries(eden-dolphin PRIVATE dwmapi.lib)
-    target_compile_definitions(eden-dolphin PRIVATE
+    target_link_libraries(eglantine-core-dolphin PRIVATE dwmapi.lib)
+    target_compile_definitions(eglantine-core-dolphin PRIVATE
         WIN32_LEAN_AND_MEAN
         NOMINMAX
         UNICODE
@@ -32,34 +32,38 @@ if(WIN32)
 endif()
 
 if(X11_FOUND)
-    target_link_libraries(eden-dolphin PRIVATE PkgConfig::X11)
+    target_link_libraries(eglantine-core-dolphin PRIVATE PkgConfig::X11)
 endif()
 
 if(APPLE)
-    target_link_libraries(eden-dolphin PRIVATE
+    target_link_libraries(eglantine-core-dolphin PRIVATE
         ${APPKIT_LIBRARY}
         ${COREFOUNDATION_LIBRARY}
         ${IOK_LIBRARY}
     )
 endif()
 
-set_target_properties(eden-dolphin PROPERTIES
-    OUTPUT_NAME "eden-dolphin"
-    RUNTIME_OUTPUT_DIRECTORY "${EGLANTINE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${EGLANTINE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${EGLANTINE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${EGLANTINE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${EGLANTINE_BIN_DIR}"
+set_target_properties(eglantine-core-dolphin PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "eglantine_dolphin"
+    RUNTIME_OUTPUT_DIRECTORY "${EGLANTINE_BIN_DIR}/cores"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${EGLANTINE_BIN_DIR}/cores"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${EGLANTINE_BIN_DIR}/cores"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${EGLANTINE_BIN_DIR}/cores"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${EGLANTINE_BIN_DIR}/cores"
+    LIBRARY_OUTPUT_DIRECTORY "${EGLANTINE_BIN_DIR}/cores"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${EGLANTINE_BIN_DIR}/cores"
+    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${EGLANTINE_BIN_DIR}/cores"
+    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${EGLANTINE_BIN_DIR}/cores"
+    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${EGLANTINE_BIN_DIR}/cores"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/cores"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/lib/cores"
+    ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/lib/cores"
+    ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/lib/cores"
+    ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/lib/cores"
 )
 
-if(WIN32 AND MSVC)
-    set_target_properties(eden-dolphin PROPERTIES
-        LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup"
-        LINK_FLAGS_RELWITHDEBINFO "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup"
-    )
-endif()
-
-add_custom_command(TARGET eden-dolphin POST_BUILD
+add_custom_command(TARGET eglantine-core-dolphin POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${EGLANTINE_DOLPHIN_SOURCE_DIR}/Data/Sys"
         "${EGLANTINE_BIN_DIR}/Sys"

@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -81,6 +83,13 @@ enum class TasState {
     Stopped,
 };
 
+struct TasSaveResult {
+    bool ok{};
+    std::filesystem::path path{};
+    size_t frames{};
+    std::string error{};
+};
+
 class Tas final : public InputEngine {
 public:
     explicit Tas(std::string input_engine_);
@@ -95,7 +104,7 @@ public:
     void RecordInput(u64 buttons, TasAnalog left_axis, TasAnalog right_axis);
 
     // Main loop that records or executes input
-    void UpdateThread();
+    void UpdateThread(bool mirror_p1_to_handheld = false);
 
     // Sets the flag to start or stop the TAS command execution and swaps controllers profiles
     void StartStop();
@@ -105,6 +114,20 @@ public:
 
     // Sets the flag to reload the file and start from the beginning in the next update
     void Reset();
+
+    [[nodiscard]] bool IsRecording() const noexcept;
+    [[nodiscard]] bool IsRunning() const noexcept;
+
+    void SetCustomScriptPath(std::filesystem::path path);
+    void ClearCustomScriptPath();
+    [[nodiscard]] std::filesystem::path GetActiveScriptPath() const;
+
+    void SetRecordOutputPath(std::filesystem::path path);
+    [[nodiscard]] std::filesystem::path GetRecordOutputPath() const;
+
+    bool StartRecording();
+    TasSaveResult StopAndSaveRecording(bool also_update_p1_script = true);
+    bool StartPlayback(bool from_beginning = true);
 
     /**
      * Sets the flag to enable or disable recording of inputs
@@ -145,6 +168,10 @@ private:
      * @param file_index   Script number of the file
      */
     void LoadTasFile(size_t player_index, size_t file_index);
+
+    bool LoadTasFileFromPath(size_t player_index, const std::filesystem::path& path);
+    bool WriteTasFileToPath(const std::filesystem::path& path, const std::vector<TASCommand>& cmds,
+                            std::string& error) const;
 
     /**
      * Writes a TAS file from the recorded commands
@@ -193,6 +220,11 @@ private:
     bool is_recording{false};
     bool is_running{false};
     bool needs_reset{false};
+    bool needs_clear{false};
+    std::atomic<bool> recording_active{false};
+    std::atomic<bool> running_active{false};
+    std::filesystem::path custom_script_path{};
+    std::filesystem::path record_output_path{};
     std::array<std::vector<TASCommand>, PLAYER_NUMBER> commands{};
     std::vector<TASCommand> record_commands{};
     size_t current_command{0};

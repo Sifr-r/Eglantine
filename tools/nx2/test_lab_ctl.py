@@ -17,20 +17,20 @@ import lab_ctl  # noqa: E402
 
 
 class LabCtlBinaryResolutionTests(unittest.TestCase):
-    def test_default_binary_resolves_eden_nx2_per_platform(self):
+    def test_default_binary_resolves_eglantine_per_platform(self):
         with mock.patch.object(lab_ctl.os, "name", "posix"):
-            expected = os.path.join(lab_ctl.REPO, "build", "bin", "eden-nx2")
+            expected = os.path.join(lab_ctl.REPO, "build", "bin", "eglantine")
             self.assertEqual(lab_ctl.default_binary(), expected)
 
         with mock.patch.object(lab_ctl.os, "name", "nt"):
-            expected = os.path.join(lab_ctl.REPO, "build", "bin", "eden-nx2.exe")
+            expected = os.path.join(lab_ctl.REPO, "build", "bin", "eglantine.exe")
             self.assertEqual(lab_ctl.default_binary(), expected)
 
     def test_launch_uses_default_binary_and_respects_explicit_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             for override, expected_bin in (
                 (None, lab_ctl.default_binary()),
-                ("/custom/bin/eden-cli", "/custom/bin/eden-cli"),
+                ("/custom/bin/eglantine", "/custom/bin/eglantine"),
             ):
                 with self.subTest(override=override):
                     diag_dir = os.path.join(tmp, "diag-" + ("override" if override else "default"))
@@ -50,7 +50,7 @@ class LabCtlBinaryResolutionTests(unittest.TestCase):
                     with mock.patch.object(lab_ctl.subprocess, "Popen", return_value=fake_proc) as popen:
                         lab_ctl.command_launch(args)
                     cmd = popen.call_args.args[0]
-                    self.assertEqual(cmd, [expected_bin, "-g", "/roms/game.nsp"])
+                    self.assertEqual(cmd, [expected_bin, "--core-worker", "nx2", "-g", "/roms/game.nsp"])
                     env = popen.call_args.kwargs["env"]
                     self.assertEqual(env["EDEN_NX2_DIAG"], "1")
                     self.assertEqual(env["EDEN_NX2_DIAG_DIR"], diag_dir)

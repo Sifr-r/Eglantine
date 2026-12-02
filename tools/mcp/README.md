@@ -18,7 +18,7 @@ with the separate NX2 debug server, use the [NX2 adapter](../nx2/debug_mcp.py).
 
 ## Enable
 
-Start `eden-cli` (Switch 1) or `eden-nx2` (Switch 2) with `--mcp` to enable the server
+Start `eglantine --core-worker nx1` (Switch 1) or `eglantine --core-worker nx2` (Switch 2) with `--mcp` to enable the server
 for that run. `--mcp-port <port>` also enables it.
 
 It listens on `http://127.0.0.1:6544/mcp` (Streamable HTTP, loopback only, so only programs on
@@ -134,11 +134,11 @@ Crashes (`svcBreak`, fatal) are posted as `crash` timeline events with the threa
 
 With `mcp_token` set, pass `Authorization: Bearer <token>` (or `?token=` in a browser).
 
-## SDL hosts
+## Core worker hosts
 
 For an unattended Switch 2 run, use
-`eden-nx2 --mcp [--mcp-port N] [--mcp-allow-writes] -g <game>`. The same flags apply to
-`eden-cli` for Switch 1. The host opens the game from the command line and exits on
+`eglantine --core-worker nx2 --mcp [--mcp-port N] [--mcp-allow-writes] -g <game>`. The same flags apply to
+`eglantine --core-worker nx1` for Switch 1. The host opens the game from the command line and exits on
 `stop` or `quit_emulator`.
 
 ## Code

@@ -125,7 +125,7 @@ macOS is relatively stable, with only the occasional crash and bug. Compatibilit
 
 ## *BSD, Solaris
 
-BSD and Solaris distributions tend to lag behind Linux in terms of Vulkan and ports. On OpenIndiana, use the SDL host `eden-cli`. Solaris generally works better with OpenGL.
+BSD and Solaris distributions tend to lag behind Linux in terms of Vulkan and ports. On OpenIndiana, use `eglantine --core-worker nx1`. Solaris generally works better with OpenGL.
 
 AMD GPU support on these platforms is limited or nonexistent, bar for OpenBSD which has a dedicated AMD GPU stack.
 

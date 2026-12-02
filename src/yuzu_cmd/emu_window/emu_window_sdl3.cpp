@@ -30,6 +30,7 @@
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/main.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3.h"
+#include "yuzu_cmd/tas_controller.h"
 #include "yuzu_cmd/yuzu_icon.h"
 
 EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Core::System& system_)
@@ -42,7 +43,12 @@ EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Co
     titlebar_timer = SDL_AddTimer(2000, [](void *userdata, SDL_TimerID, Uint32) -> Uint32 {
         auto* this_ = (EmuWindow_SDL3*)userdata;
         auto const results = this_->system.GetAndResetPerfStats();
-        auto* const title = new std::string(fmt::format("{} | {}-{} | FPS: {:.0f} ({:.0f}%)", Common::g_build_fullname, Common::g_scm_branch, Common::g_scm_desc, results.average_game_fps, results.emulation_speed * 100.0f));
+        this_->last_fps.store(results.average_game_fps, std::memory_order_relaxed);
+        this_->last_emulation_speed.store(results.emulation_speed, std::memory_order_relaxed);
+        auto* const title = new std::string(fmt::format(
+            "{} | {}-{} | FPS: {:.0f} ({:.0f}%){}", Common::g_build_fullname, Common::g_scm_branch,
+            Common::g_scm_desc, results.average_game_fps, results.emulation_speed * 100.0f,
+            YuzuCmd::Tas::FormatTitleSuffix(*this_->input_subsystem)));
         // Timers run on their own thread and AppKit throws when a title is set off the main
         // thread: ApplyPendingTitle sets it from the main loop.
         delete this_->pending_title.exchange(title);
@@ -214,14 +220,23 @@ void EmuWindow_SDL3::ApplyPendingTitle() {
     }
 }
 
+void EmuWindow_SDL3::RequestTitleRefresh() {
+    const double fps = last_fps.load(std::memory_order_relaxed);
+    const float speed = last_emulation_speed.load(std::memory_order_relaxed);
+    auto* const title = new std::string(fmt::format(
+        "{} | {}-{} | FPS: {:.0f} ({:.0f}%){}", Common::g_build_fullname, Common::g_scm_branch,
+        Common::g_scm_desc, fps, speed * 100.0f,
+        YuzuCmd::Tas::FormatTitleSuffix(*input_subsystem)));
+    delete pending_title.exchange(title);
+}
+
 bool EmuWindow_SDL3::IsShown() const {
     return is_shown;
 }
 
 /// Called by the renderer on its thread after each presented frame: steps the TAS engine.
 void EmuWindow_SDL3::OnFrameDisplayed() {
-    // Without this TAS scripts never advanced in eden-cli (only the Qt frontend called it).
-    input_subsystem->GetTas()->UpdateThread();
+    YuzuCmd::Tas::OnFrameDisplayed(system, *input_subsystem);
 }
 
 void EmuWindow_SDL3::OnResize() {

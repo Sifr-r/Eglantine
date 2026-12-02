@@ -63,9 +63,10 @@ These options control executables and build flavors.
 
 **Desktop only**:
 
-- `YUZU_CMD` (ON) Build the SDL hosts `eden-cli` and `eden-nx2`
-- `ENABLE_GPUI` (ON when `YUZU_CMD` is enabled) Build the `eglantine` desktop shell
-- `ENABLE_CLASSIC_RUNTIME` (ON when `YUZU_CMD` or `YUZU_TESTS` is enabled) Build the Game Boy runtime used by `eden-cli`
+- `YUZU_CMD` (ON) Build the Switch 1 / classic / Libretro and Switch 2 core shared modules (`eglantine_nx1` and `eglantine_nx2`)
+- `ENABLE_GPUI` (ON when `YUZU_CMD` is enabled) Build the `eglantine` desktop executable
+- `ENABLE_CLASSIC_RUNTIME` (ON when `YUZU_CMD` or `YUZU_TESTS` is enabled) Build the Game Boy runtime used by `eglantine_nx1`
+- `ENABLE_DOLPHIN_RUNTIME` (ON when `YUZU_CMD` is enabled) Build and bundle the GameCube/Wii core module (`eglantine_dolphin`)
 - `YUZU_ROOM` (ON) Enable dedicated room functionality
 - `YUZU_ROOM_STANDALONE` (ON when `YUZU_ROOM` is enabled) Build the `eden-room` executable
 - `YUZU_STATIC_ROOM` (OFF) Compile the room executable *only* as a static, portable executable

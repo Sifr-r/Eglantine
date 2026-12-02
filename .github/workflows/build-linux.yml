@@ -214,21 +214,23 @@ jobs:
         shell: bash
         run: |
           ccache --zero-stats
-          cmake --build build/release --target eglantine yuzu-cmd eden-nx2 --parallel
+          cmake --build build/release --target eglantine --parallel
           ccache --show-stats -vv
 
-      # Plain tar.gz with the three programs. GitHub artifacts drop the executable bit, so a tar is
-      # what keeps it.
+      # Plain tar.gz with the GPUI executable and core modules. GitHub artifacts drop the executable bit,
+      # so a tar is what keeps it.
       - name: Package tar.gz
         shell: bash
         run: |
           set -euo pipefail
           test -x build/release/bin/eglantine
-          test -x build/release/bin/eden-cli
-          test -x build/release/bin/eden-nx2
-          strip build/release/bin/eglantine build/release/bin/eden-cli build/release/bin/eden-nx2
-          entries=(eglantine eden-cli eden-nx2)
-          if [ -d build/release/bin/licenses/classic ]; then entries+=(licenses/classic); fi
+          test -f build/release/bin/cores/eglantine_nx1.so
+          test -f build/release/bin/cores/eglantine_nx2.so
+          strip build/release/bin/eglantine build/release/bin/cores/*.so
+          entries=(eglantine cores)
+          for optional in Sys licenses nx2_switches.txt; do
+            if [ -e "build/release/bin/$optional" ]; then entries+=("$optional"); fi
+          done
           tar -czf "eglantine-${SHA}-${PLATFORM}.tar.gz" \
             -C build/release/bin "${entries[@]}"
           ls -la "eglantine-${SHA}-${PLATFORM}.tar.gz"
@@ -243,8 +245,8 @@ jobs:
         run: |
           set -euo pipefail
           test -x build/release/bin/eglantine
-          test -x build/release/bin/eden-cli
-          test -x build/release/bin/eden-nx2
+          test -f build/release/bin/cores/eglantine_nx1.so
+          test -f build/release/bin/cores/eglantine_nx2.so
           tools="$RUNNER_TEMP/linuxdeploy"
           mkdir -p "$tools"
           arch=$(uname -m)   # aarch64 or x86_64
@@ -275,14 +277,25 @@ jobs:
           export LDAI_OUTPUT="eglantine-${SHA}-${PLATFORM}.AppImage"
           export OUTPUT="$LDAI_OUTPUT"
           export ARCH="$arch"
+          mkdir -p AppDir/usr/bin
+          cp -R build/release/bin/cores AppDir/usr/bin/cores
+          if [ -d build/release/bin/Sys ]; then
+            cp -R build/release/bin/Sys AppDir/usr/bin/Sys
+          fi
+          if [ -f build/release/bin/nx2_switches.txt ]; then
+            cp build/release/bin/nx2_switches.txt AppDir/usr/bin/nx2_switches.txt
+          fi
           if [ -d build/release/bin/licenses/classic ]; then
             mkdir -p AppDir/usr/share/licenses/eglantine
             cp -R build/release/bin/licenses/classic AppDir/usr/share/licenses/eglantine/
           fi
+          if [ -d build/release/bin/licenses/dolphin ]; then
+            mkdir -p AppDir/usr/share/licenses/eglantine
+            cp -R build/release/bin/licenses/dolphin AppDir/usr/share/licenses/eglantine/
+          fi
           "$tools/linuxdeploy-$arch.AppImage" --appdir AppDir \
             --executable build/release/bin/eglantine \
-            --executable build/release/bin/eden-cli \
-            --executable build/release/bin/eden-nx2 \
+            --deploy-deps-only AppDir/usr/bin/cores \
             --desktop-file dist/dev.eglantine.eglantine.desktop \
             --icon-file "$icon" \
             --output appimage

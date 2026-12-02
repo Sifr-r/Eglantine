@@ -73,7 +73,7 @@ console_catalog! {
     Ds => ("ds", "Nintendo DS", Handheld, Grid, false),
     Dsi => ("dsi", "Nintendo DSi", Handheld, Grid, false),
     Nintendo3Ds => ("nintendo-3ds", "Nintendo 3DS", Handheld, Grid, false),
-    GameCube => ("gamecube", "GameCube", Home, Grid, true),
+    GameCube => ("gamecube", "GameCube", Home, SplitPreview, true),
     Wii => ("wii", "Wii", Home, Grid, true),
     WiiU => ("wii-u", "Wii U", Home, SplitPreview, true),
     VirtualBoy => ("virtual-boy", "Virtual Boy", Home, SplitPreview, false),
@@ -111,5 +111,7 @@ mod tests {
         for console in [ConsoleId::GameCube, ConsoleId::Wii, ConsoleId::WiiU] {
             assert!(console.supported(), "{} should be available", console.name());
         }
+        assert_eq!(ConsoleId::GameCube.layout(), LibraryLayout::SplitPreview);
+        assert_eq!(ConsoleId::Wii.layout(), LibraryLayout::Grid);
     }
 }

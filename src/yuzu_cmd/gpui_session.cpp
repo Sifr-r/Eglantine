@@ -334,6 +334,12 @@ void Session::Parse(std::string_view line, std::vector<Request>& requests) {
             .command = Command::SwkbdCancel,
             .swkbd_request_id = message["request_id"].get<std::uint64_t>(),
         });
+    } else if (command == "tas_record_toggle") {
+        requests.push_back({.id = id, .command = Command::TasRecordToggle});
+    } else if (command == "tas_play_toggle") {
+        requests.push_back({.id = id, .command = Command::TasPlayToggle});
+    } else if (command == "tas_reset") {
+        requests.push_back({.id = id, .command = Command::TasReset});
     } else {
         Reply(id, "Unknown session command");
     }
@@ -476,6 +482,21 @@ void Session::ControllerInput(std::uint32_t buttons, float left_x, float left_y)
         {"left_y", left_y},
     };
     Write(payload.dump());
+}
+
+void Session::TasStatus(std::string_view tas_state, std::uint64_t frame, std::uint64_t total_frames,
+                        std::optional<std::string_view> last_saved) {
+    Json payload{
+        {"version", ProtocolVersion},
+        {"event", "tas_status"},
+        {"state", tas_state},
+        {"frame", frame},
+        {"total_frames", total_frames},
+    };
+    if (last_saved) {
+        payload["last_saved"] = *last_saved;
+    }
+    Write(payload.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
 
 bool Session::IsConnected() const {

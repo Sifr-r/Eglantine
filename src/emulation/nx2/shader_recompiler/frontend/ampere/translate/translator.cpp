@@ -6,6 +6,7 @@
 #include "shader_recompiler/frontend/ampere/translate/translator.h"
 #include "shader_recompiler/frontend/ir/attribute.h"
 #include "shader_recompiler/frontend/ir/modifiers.h"
+#include "shader_recompiler/program_header.h"
 
 namespace Shader::Ampere::Translate {
 namespace {
@@ -226,6 +227,61 @@ IR::U32 AmpereTranslator::ReadPackedSrc(const Instruction& insn, u32 bit_offset)
     return ReadReg(sel);
 }
 
+IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, bool is_float,
+                                         bool uniform_op) {
+    const u32 form = insn.Bits(9, 3);
+    IR::U32 raw;
+    bool abs_bit = false;
+    bool neg_bit = false;
+    if (which == 0) {
+        const u32 reg = insn.Bits(24, 8);
+        raw = uniform_op ? ReadUReg(reg) : ReadReg(reg);
+        if (is_float) {
+            abs_bit = insn.Bits(73, 1) != 0;
+            neg_bit = insn.Bits(72, 1) != 0;
+        }
+    } else {
+        const bool wide = (which == 1) ? (form == 4 || form == 5 || form == 6)
+                                       : (form == 2 || form == 3 || form == 7);
+        if (wide) {
+            if (form == 2 || form == 4) {
+                raw = ir.Imm32(insn.words[1]);
+            } else if (form == 3 || form == 5) {
+                const u32 bank = RemapCbufBank(insn.Bits(54, 5));
+                const u32 offset = insn.Bits(38, 16);
+                raw = ir.GetCbuf(ir.Imm32(bank), ir.Imm32(offset));
+                if (is_float) {
+                    abs_bit = insn.Bits(62, 1) != 0;
+                    neg_bit = insn.Bits(63, 1) != 0;
+                }
+            } else {
+                raw = ReadUReg(insn.Bits(32, 8));
+                if (is_float) {
+                    abs_bit = insn.Bits(62, 1) != 0;
+                    neg_bit = insn.Bits(63, 1) != 0;
+                }
+            }
+        } else {
+            const bool upper = (which == 1) ? (form == 2 || form == 3 || form == 7) : true;
+            const u32 reg = insn.Bits(upper ? 64 : 32, 8);
+            raw = uniform_op ? ReadUReg(reg) : ReadReg(reg);
+            if (is_float) {
+                abs_bit = insn.Bits(upper ? 74 : 62, 1) != 0;
+                neg_bit = insn.Bits(upper ? 75 : 63, 1) != 0;
+            }
+        }
+    }
+    if (!is_float) {
+        return raw;
+    }
+    return ir.BitCast<IR::U32>(
+        IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(raw), abs_bit, neg_bit)});
+}
+
+IR::F32 AmpereTranslator::ReadFloatAluOperand(const Instruction& insn, u32 which) {
+    return ir.BitCast<IR::F32>(ReadAluOperand(insn, which, true, false));
+}
+
 TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     const GuardState guard = DecodeGuard(insn);
     if (guard.always_false) {
@@ -296,6 +352,7 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x424:
     case 0x624:
     case 0xc24:
+    case 0xe24:
     case 0x225:
     case 0x825:
     case 0xa25:
@@ -371,20 +428,22 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0xa21:
     case 0x421:
     case 0x621:
+    case 0xe21:
     case 0x220:
     case 0x820:
     case 0xa20:
-    case 0x420:
-    case 0x620:
+    case 0xc20:
     case 0x223:
     case 0x823:
     case 0xa23:
     case 0x423:
     case 0x623:
     case 0xc23:
+    case 0xe23:
     case 0x209:
     case 0x809:
     case 0xa09:
+    case 0xc09:
     case 0x208:
     case 0x808:
     case 0xa08:
@@ -396,7 +455,9 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
         return TranslateFsetp(insn, opcode, guard);
 
     case 0x308:
-        return TranslateMufu(insn, guard);
+    case 0xb08:
+    case 0xd08:
+        return TranslateMufu(insn, opcode, guard);
 
     case 0x306:
     case 0x906:
@@ -645,9 +706,14 @@ TranslateOutcome AmpereTranslator::TranslateIadd3(const Instruction& insn, u32 o
     const u32 dst = insn.Bits(16, 8);
     const u32 form = insn.Bits(9, 3);
     const bool neg_a = insn.Bits(72, 1) != 0;
-    const bool neg_b = insn.Bits(63, 1) != 0;
+    const bool neg_b = (form != 4) && (insn.Bits(63, 1) != 0);
     const bool neg_c = insn.Bits(75, 1) != 0;
     const bool x_mode = insn.Bits(74, 1) != 0;
+    const u32 cout = insn.Bits(81, 3);
+    if (cout < 7 && (neg_a || neg_b || (neg_c && !is_uniform) || x_mode ||
+                     insn.Bits(64, 8) != (is_uniform ? 63U : 255U))) {
+        return Fail("IADD3 complex carry fallback");
+    }
 
     IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
     IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
@@ -665,7 +731,7 @@ TranslateOutcome AmpereTranslator::TranslateIadd3(const Instruction& insn, u32 o
 
     IR::U32 sum = ir.IAdd(ir.IAdd(a, b), c);
     if (x_mode) {
-        const u32 cin_bits = is_uniform ? insn.Bits(87, 4) : insn.Bits(87, 4);
+        const u32 cin_bits = insn.Bits(87, 4);
         const IR::U1 cin = is_uniform ? ReadUPred(cin_bits) : ReadPred(cin_bits);
         sum = ir.IAdd(sum, IR::U32{ir.Select(cin, ir.Imm32(1U), ir.Imm32(0U))});
     } else if (neg_a || neg_b || (neg_c && !is_uniform)) {
@@ -675,15 +741,13 @@ TranslateOutcome AmpereTranslator::TranslateIadd3(const Instruction& insn, u32 o
 
     if (is_uniform) {
         WriteUReg(dst, sum, guard);
-        const u32 cout = insn.Bits(81, 3);
         if (cout < 7) {
             WriteUPred(cout, ir.ILessThan(sum, a, false), guard);
         }
     } else {
         WriteReg(dst, sum, guard);
-        const u32 cout0 = insn.Bits(81, 3);
-        if (cout0 < 7) {
-            WritePred(cout0, ir.ILessThan(sum, a, false), guard);
+        if (cout < 7) {
+            WritePred(cout, ir.ILessThan(sum, a, false), guard);
         }
     }
     return {};
@@ -694,14 +758,21 @@ TranslateOutcome AmpereTranslator::TranslateImad(const Instruction& insn, u32 op
     const bool is_uniform = opcode == 0x2a4 || opcode == 0x8a4 || opcode == 0xaa4;
     const bool is_wide =
         opcode == 0x225 || opcode == 0x825 || opcode == 0xa25 || opcode == 0x425 || opcode == 0x625;
-    const u32 dst = insn.Bits(16, 8);
-    const u32 form = insn.Bits(9, 3);
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    const IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
-    const IR::U32 c = is_uniform ? ReadUReg(insn.Bits(64, 8)) : ReadPackedSrc(insn, 64);
-
     if (is_wide) {
         return Fail("IMAD.WIDE 64-bit multiply fallback");
+    }
+    if (insn.Bits(74, 1) != 0 || insn.Bits(76, 1) != 0 || insn.Bits(81, 3) != 7) {
+        return Fail("IMAD extended/carry mode fallback");
+    }
+    const u32 dst = insn.Bits(16, 8);
+    const u32 form = insn.Bits(9, 3);
+    const IR::U32 a = ReadAluOperand(insn, 0, false, is_uniform);
+    const IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
+    IR::U32 c = ReadAluOperand(insn, 2, false, is_uniform);
+    const bool neg_c = (form == 3 || form == 7) ? (insn.Bits(63, 1) != 0)
+                                                : (form != 2 && insn.Bits(75, 1) != 0);
+    if (neg_c) {
+        c = ir.INeg(c);
     }
 
     const IR::U32 res = ir.IAdd(ir.IMul(a, b), c);
@@ -720,7 +791,7 @@ TranslateOutcome AmpereTranslator::TranslateLea(const Instruction& insn, u32 opc
     const u32 form = insn.Bits(9, 3);
     const u32 scale = insn.Bits(75, 5);
     const bool hi = insn.Bits(80, 1) != 0;
-    const bool neg_b = insn.Bits(63, 1) != 0;
+    const bool neg_b = (form != 4) && (insn.Bits(63, 1) != 0);
     if (hi) {
         return Fail("LEA.HI uses 64-bit shift fallback");
     }
@@ -803,9 +874,15 @@ TranslateOutcome AmpereTranslator::TranslateShf(const Instruction& insn, u32 opc
     const bool is_uniform = opcode == 0x299 || opcode == 0x899 || opcode == 0xa99;
     const u32 dst = insn.Bits(16, 8);
     const u32 form = insn.Bits(9, 3);
+    if (form == 2) {
+        return Fail("SHF form 2 fallback");
+    }
     const bool right = insn.Bits(76, 1) != 0;
-    const bool hi = insn.Bits(75, 1) != 0;
+    const bool hi = insn.Bits(80, 1) != 0;
     const u32 dtype = insn.Bits(73, 2);
+    if (dtype == 1 || (!insn.Bits(75, 1) && (form != 4 || insn.words[1] >= 32))) {
+        return Fail("SHF clamp/64-bit fallback");
+    }
     const bool is_signed = dtype == 2;
     const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
     const IR::U32 shift_raw = ReadSrcOperand(insn, form, is_uniform);
@@ -972,9 +1049,7 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
     const u32 dst = insn.Bits(16, 8);
     const u32 form = insn.Bits(9, 3);
     const bool sat = insn.Bits(77, 1) != 0;
-    const IR::F32 a =
-        IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(24, 8))), insn.Bits(73, 1) != 0,
-                            insn.Bits(72, 1) != 0)};
+    const IR::F32 a = ReadFloatAluOperand(insn, 0);
 
     IR::F32 res;
     switch (opcode) {
@@ -982,17 +1057,22 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
     case 0x821:
     case 0xa21:
     case 0x421:
-    case 0x621: { // FADD
-        const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
+    case 0x621:
+    case 0xe21: { // FADD
+        const IR::F32 b =
+            ReadFloatAluOperand(insn, (form == 2 || form == 3 || form == 7) ? 2U : 1U);
         res = ir.FPAdd(a, b);
         break;
     }
     case 0x220:
     case 0x820:
     case 0xa20:
-    case 0x420:
-    case 0x620: { // FMUL
-        const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
+    case 0xc20: { // FMUL
+        const u32 scale = insn.Bits(84, 3);
+        if (scale != 0 && scale != 4) {
+            return Fail("FMUL scale mode fallback");
+        }
+        const IR::F32 b = ReadFloatAluOperand(insn, 1);
         res = ir.FPMul(a, b);
         break;
     }
@@ -1001,18 +1081,18 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
     case 0xa23:
     case 0x423:
     case 0x623:
-    case 0xc23: { // FFMA
-        const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
-        const IR::F32 c =
-            IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadPackedSrc(insn, 64)),
-                                insn.Bits(74, 1) != 0, insn.Bits(75, 1) != 0)};
+    case 0xc23:
+    case 0xe23: { // FFMA
+        const IR::F32 b = ReadFloatAluOperand(insn, 1);
+        const IR::F32 c = ReadFloatAluOperand(insn, 2);
         res = ir.FPFma(a, b, c);
         break;
     }
     case 0x209:
     case 0x809:
-    case 0xa09: { // FMNMX
-        const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
+    case 0xa09:
+    case 0xc09: { // FMNMX
+        const IR::F32 b = ReadFloatAluOperand(insn, 1);
         const IR::U1 p_min = ReadPred(insn.Bits(87, 4));
         res = IR::F32{ir.Select(p_min, ir.FPMin(a, b), ir.FPMax(a, b))};
         break;
@@ -1020,7 +1100,7 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
     case 0x208:
     case 0x808:
     case 0xa08: { // FSEL
-        const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
+        const IR::F32 b = ReadFloatAluOperand(insn, 1);
         const IR::U1 cond = ReadPred(insn.Bits(87, 4));
         res = IR::F32{ir.Select(cond, a, b)};
         break;
@@ -1038,13 +1118,10 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
 
 TranslateOutcome AmpereTranslator::TranslateFsetp(const Instruction& insn, u32,
                                                   const GuardState& guard) {
-    const u32 form = insn.Bits(9, 3);
     const u32 cmp = insn.Bits(76, 4);
     const u32 comb = insn.Bits(74, 2);
-    const IR::F32 a =
-        IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(24, 8))), insn.Bits(73, 1) != 0,
-                            insn.Bits(72, 1) != 0)};
-    const IR::F32 b = ReadFloatSrc(insn, form, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0);
+    const IR::F32 a = ReadFloatAluOperand(insn, 0);
+    const IR::F32 b = ReadFloatAluOperand(insn, 1);
     const IR::U1 cmp_res = EvaluateFloatCmp(ir, cmp, a, b);
     const IR::U1 accum = ReadPred(insn.Bits(87, 4));
     WritePred(insn.Bits(81, 3), EvaluateBoolComb(ir, comb, cmp_res, accum), guard);
@@ -1052,19 +1129,25 @@ TranslateOutcome AmpereTranslator::TranslateFsetp(const Instruction& insn, u32,
     return {};
 }
 
-TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, const GuardState& guard) {
+TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, u32 opcode,
+                                                 const GuardState& guard) {
+    if (insn.Bits(73, 1) != 0) {
+        return Fail("MUFU half-float fallback");
+    }
     const u32 dst = insn.Bits(16, 8);
-    const u32 op = insn.Bits(74, 4);
+    const u32 op = insn.Bits(74, 6);
     const IR::F32 src =
-        IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(24, 8))), insn.Bits(73, 1) != 0,
-                            insn.Bits(72, 1) != 0)};
+        opcode == 0xd08
+            ? IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadUReg(insn.Bits(32, 8))),
+                                  insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0)}
+            : ReadFloatAluOperand(insn, 1);
     IR::F32 res;
     switch (op) {
     case 0:
-        res = ir.FPCos(src);
+        res = ir.FPCos(ir.FPMul(src, ir.Imm32(6.2831853071795864769f)));
         break;
     case 1:
-        res = ir.FPSin(src);
+        res = ir.FPSin(ir.FPMul(src, ir.Imm32(6.2831853071795864769f)));
         break;
     case 2:
         res = ir.FPExp2(src);
@@ -1078,7 +1161,7 @@ TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, const 
     case 5:
         res = ir.FPRecipSqrt(src);
         break;
-    case 6:
+    case 8:
         res = ir.FPSqrt(src);
         break;
     default:
@@ -1151,6 +1234,10 @@ TranslateOutcome AmpereTranslator::TranslateHalfAlu(const Instruction& insn, u32
                                                     const GuardState& guard) {
     const u32 dst = insn.Bits(16, 8);
     const u32 form = insn.Bits(9, 3);
+    if (form == 2 || form == 3 || insn.Bits(60, 4) != 0 || insn.Bits(72, 19) != 0 ||
+        insn.Bits(91, 1) != 0) {
+        return Fail("half ALU modifier fallback");
+    }
     const IR::Value a_vec = ir.UnpackHalf2x16(ReadReg(insn.Bits(24, 8)));
     const IR::Value b_vec = ir.UnpackHalf2x16(ReadSrcOperand(insn, form, false));
     const IR::F32 a0{ir.CompositeExtract(a_vec, 0)};
@@ -1202,17 +1289,36 @@ TranslateOutcome AmpereTranslator::TranslateGlobalMem(const Instruction& insn, u
     IR::U32 lo;
     IR::U32 hi;
     if (uniform_base) {
-        const u32 ureg = insn.Bits(64, 6);
-        lo = ReadUReg(ureg);
-        hi = ReadUReg(ureg + 1);
-        if (base_reg < 255) {
-            const IR::U32 off_lo = ReadReg(base_reg);
-            lo = IR::U32{ir.IAdd(lo, off_lo)};
-            const IR::U32 carry = IR::U32{
-                ir.Select(ir.ILessThan(lo, off_lo, false), ir.Imm32(1U), ir.Imm32(0U))};
-            hi = IR::U32{ir.IAdd(hi, carry)};
-            if (insn.Bits(90, 1) != 0) {
-                hi = IR::U32{ir.IAdd(hi, ReadReg(base_reg + 1))};
+        const bool descriptor_address =
+            (insn.words[2] & ~(0x3fU | 0xe00U)) == (is_load ? 0x0c1e1100U : 0x0c101100U);
+        if (descriptor_address) {
+            if ((base_reg & 1U) != 0U || base_reg >= 254U) {
+                return Fail("LDG/STG descriptor address pair out of range");
+            }
+            lo = ReadReg(base_reg);
+            hi = ReadReg(base_reg + 1U);
+        } else {
+            if (is_load && insn.Bits(38, 2) != 0U) {
+                return Fail("LDG uniform register mode unsupported");
+            }
+            const u32 ureg = is_load ? insn.Bits(32, 6) : insn.Bits(64, 6);
+            if ((ureg & 1U) != 0U) {
+                return Fail("LDG/STG uniform register pair unaligned");
+            }
+            lo = ReadUReg(ureg);
+            hi = ReadUReg(ureg + 1U);
+            if (base_reg < 255U) {
+                if (insn.Bits(90, 1) != 0U && base_reg >= 254U) {
+                    return Fail("LDG/STG 64-bit offset register out of range");
+                }
+                const IR::U32 off_lo = ReadReg(base_reg);
+                lo = IR::U32{ir.IAdd(lo, off_lo)};
+                const IR::U32 carry = IR::U32{
+                    ir.Select(ir.ILessThan(lo, off_lo, false), ir.Imm32(1U), ir.Imm32(0U))};
+                hi = IR::U32{ir.IAdd(hi, carry)};
+                if (insn.Bits(90, 1) != 0U) {
+                    hi = IR::U32{ir.IAdd(hi, ReadReg(base_reg + 1U))};
+                }
             }
         }
     } else {
@@ -1567,12 +1673,37 @@ TranslateOutcome AmpereTranslator::TranslateAttribute(const Instruction& insn, u
 
 TranslateOutcome AmpereTranslator::TranslateIpa(const Instruction& insn, u32 opcode,
                                                 const GuardState& guard) {
-    if (opcode == 0x526) {
-        return Fail("indexed IPA");
+    if (opcode == 0x526 || insn.Bits(76, 2) > 1 || insn.Bits(79, 1) != 0 ||
+        insn.Bits(81, 3) != 7 || (insn.Bits(32, 8) != 255 && insn.Bits(78, 1) == 0)) {
+        return Fail("IPA mode fallback");
     }
     const u32 attr_idx = insn.Bits(64, 8);
     const IR::Attribute attr = static_cast<IR::Attribute>(attr_idx);
-    const IR::F32 val = ir.GetAttribute(attr);
+    IR::F32 val = ir.GetAttribute(attr);
+    const bool is_legacy = IR::IsLegacyAttribute(attr);
+    if (IR::IsGeneric(attr) || is_legacy) {
+        bool is_perspective = is_legacy;
+        if (!is_legacy) {
+            const ProgramHeader& sph{env.SPH()};
+            const u32 generic_idx{IR::GenericAttributeIndex(attr)};
+            const std::array input_map{sph.ps.GenericInputMap(generic_idx)};
+            Shader::PixelImap effective_imap{Shader::PixelImap::Unused};
+            for (const Shader::PixelImap component : input_map) {
+                if (component != Shader::PixelImap::Unused) {
+                    effective_imap = component;
+                    break;
+                }
+            }
+            is_perspective = effective_imap == Shader::PixelImap::Perspective ||
+                             effective_imap == Shader::PixelImap::Unused;
+        }
+        if (is_perspective) {
+            val = ir.FPMul(val, ir.GetAttribute(IR::Attribute::PositionW));
+        }
+    }
+    if (insn.Bits(78, 1) != 0 && insn.Bits(32, 8) != 255) {
+        val = ir.FPMul(val, ir.BitCast<IR::F32>(ReadReg(insn.Bits(32, 8))));
+    }
     WriteReg(insn.Bits(16, 8), ir.BitCast<IR::U32>(val), guard);
     return {};
 }

@@ -36,7 +36,7 @@ void NormalizePlatformEnv() noexcept;
 /// Switch 2. Never initializes guest RAM, GPU, or networking.
 [[nodiscard]] bool ProbeSwitch2Platform(Core::System& system, const std::string& filepath);
 
-/// Spawns sibling `eden-nx2` forwarding args, stdio, and exit code. No-op error on `EGLANTINE_CORE_NX2`.
+/// Spawns `eglantine --core-worker nx2` forwarding args, stdio, and exit code. No-op error on `EGLANTINE_CORE_NX2`.
 [[nodiscard]] DispatchResult SpawnSiblingNx2(int argc, char* const argv[],
                                              const wchar_t* const argv_w[]);
 

@@ -856,7 +856,7 @@ impl Shell {
     }
 }
 
-fn local_time_label() -> String {
+pub(super) fn local_time_label() -> String {
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -907,6 +907,76 @@ fn local_time_label() -> String {
     }
 }
 
+pub(super) fn local_date_label() -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        let weekday = match st.day_of_week {
+            0 => "Sun",
+            1 => "Mon",
+            2 => "Tue",
+            3 => "Wed",
+            4 => "Thu",
+            5 => "Fri",
+            6 => "Sat",
+            _ => "",
+        };
+        format!("{weekday} {}/{}", st.month, st.day)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let days = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() / 86_400);
+        let weekday = match (days + 4) % 7 {
+            0 => "Sun",
+            1 => "Mon",
+            2 => "Tue",
+            3 => "Wed",
+            4 => "Thu",
+            5 => "Fri",
+            _ => "Sat",
+        };
+        let z = days as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = mp + if mp < 10 { 3 } else { -9 };
+        format!("{weekday} {month}/{day}")
+    }
+}
+
 fn switch_focus_ring(
     hw: SwitchHardware,
     custom_focus: Option<u32>,
@@ -945,7 +1015,7 @@ fn switch_focus_ring_at(
     )
 }
 
-fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
+pub(super) fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |shift: u32| -> u32 {
         let ca = ((a >> shift) & 0xff) as f32;

@@ -31,7 +31,11 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
+#ifdef EGLANTINE_CORE_LIBRARY
+#define SDL_MAIN_HANDLED
+#else
 #define SDL_MAIN_USE_CALLBACKS 1
+#endif
 #include <SDL3/SDL_main.h>
 
 #include <fmt/ostream.h>
@@ -91,6 +95,7 @@
 #include "yuzu_cmd/libretro_session.h"
 #endif
 #include "yuzu_cmd/software_keyboard_applet.h"
+#include "yuzu_cmd/tas_controller.h"
 #ifdef YUZU_ENABLE_MCP
 #include "mcp/server.h"
 #include "yuzu_cmd/mcp_host_cli.h"
@@ -317,6 +322,8 @@ struct SdlState {
     // only reported as gone after it was missing for several passes. The pass has to run on
     // the same object every time, a local would lose that state on every poll.
     InputCommon::Switch2::Switch2AutoPair switch2_auto_pair;
+    std::chrono::steady_clock::time_point last_tas_push{};
+    YuzuCmd::Tas::Snapshot last_tas_snapshot{};
 #ifdef YUZU_ENABLE_MCP
     // Built-in MCP server (only with --mcp): destroyed before the system shuts down.
     std::unique_ptr<CliMcpHost> mcp_host;
@@ -799,9 +806,24 @@ static void AttachParentConsoleIfUnredirected() {
 }
 
 struct WideArgv {
-    WideArgv() noexcept {
+    WideArgv([[maybe_unused]] int argc, [[maybe_unused]] char** argv) noexcept {
 #ifdef _WIN32
+#ifdef EGLANTINE_CORE_LIBRARY
+        if (argc > 0 && argv != nullptr) {
+            storage.reserve(static_cast<std::size_t>(argc));
+            ptrs.reserve(static_cast<std::size_t>(argc) + 1);
+            for (int i = 0; i < argc; ++i) {
+                storage.push_back(argv[i] != nullptr ? Common::UTF8ToUTF16W(argv[i])
+                                                    : std::wstring{});
+                ptrs.push_back(storage.back().data());
+            }
+            ptrs.push_back(nullptr);
+            ptr = ptrs.data();
+            count = argc;
+        }
+#else
         ptr = CommandLineToArgvW(GetCommandLineW(), &count);
+#endif
 #endif
     }
     WideArgv(const WideArgv&) = delete;
@@ -828,14 +850,25 @@ struct WideArgv {
 
     void Reset() noexcept {
 #ifdef _WIN32
+#ifdef EGLANTINE_CORE_LIBRARY
+        ptrs.clear();
+        storage.clear();
+        ptr = nullptr;
+        count = 0;
+#else
         if (ptr != nullptr) {
             LocalFree(ptr);
             ptr = nullptr;
         }
 #endif
+#endif
     }
 
 #ifdef _WIN32
+#ifdef EGLANTINE_CORE_LIBRARY
+    std::vector<std::wstring> storage;
+    std::vector<wchar_t*> ptrs;
+#endif
     wchar_t** ptr{};
     int count{};
 #endif
@@ -1036,7 +1069,7 @@ static std::optional<SDL_AppResult> ValidateLaunchParams(SdlState& state,
             AttachParentConsoleIfUnredirected();
         }
         const std::string error =
-            "eden-nx2 only supports the nx2 core (--core nx1 is not supported; launch eden-cli instead)";
+            "The nx2 core worker only supports the nx2 core (--core nx1 is not supported; launch --core-worker nx1 instead)";
         std::fprintf(stderr, "%s\n", error.c_str());
         return FailSession(state, error);
     }
@@ -1044,6 +1077,14 @@ static std::optional<SDL_AppResult> ValidateLaunchParams(SdlState& state,
     if (gpui_requested && (lp.filepath.empty() || lp.print_help || lp.print_version ||
                            lp.pack_nup_source || lp.unpack_nup_source || lp.edit_nup_source)) {
         return FailSession(state, "A game path is required for a GPUI gameplay session");
+    }
+    if (lp.tas_record_path && lp.tas_play_path) {
+        if (!gpui_requested) {
+            AttachParentConsoleIfUnredirected();
+        }
+        const std::string error = "Cannot combine --tas-record and --tas-play";
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return FailSession(state, error);
     }
     return std::nullopt;
 }
@@ -1492,6 +1533,7 @@ static void StartBootedSession(SdlState& state, const Core::LaunchParams& lp, bo
             state.system.HIDCore().GetEmulatedControllerByIndex(index)->SetHomeButtonEnabled(false);
         }
     }
+    YuzuCmd::Tas::ConfigureFromLaunch(lp, state.input_subsystem);
     void(state.system.Run());
     if (state.system.DebuggerEnabled()) {
         state.system.InitializeDebugger();
@@ -1504,7 +1546,7 @@ static void StartBootedSession(SdlState& state, const Core::LaunchParams& lp, bo
     }
 }
 
-extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+extern "C" SDL_AppResult SDLCALL SDL_AppInit(void **appstate, int argc, char **argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(WriteCrashDump);
     const char* crash_dump_directory = std::getenv("EDEN_NX2_CRASH_DUMP");
@@ -1514,7 +1556,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 #endif
     YuzuCmd::NormalizePlatformEnv();
 
-    WideArgv wide_argv;
+    WideArgv wide_argv{argc, argv};
     wchar_t** matched_argv_w = wide_argv.Matched(argc);
     const GpuiLaunchMode gpui_mode = DetectGpuiLaunchMode(argc, argv);
     const char* libretro_core =
@@ -1789,6 +1831,39 @@ static void UpdateGpuiHome(SdlState& state) {
     }
 }
 
+static std::string_view TasStateName(InputCommon::TasInput::TasState state) noexcept {
+    switch (state) {
+    case InputCommon::TasInput::TasState::Running:
+        return "running";
+    case InputCommon::TasInput::TasState::Recording:
+        return "recording";
+    case InputCommon::TasInput::TasState::Stopped:
+        return "stopped";
+    }
+    return "stopped";
+}
+
+static void EmitGpuiTasStatus(SdlState& state, bool force,
+                              std::optional<std::string_view> saved_path = std::nullopt) {
+    if (!state.gpui_session) {
+        return;
+    }
+    const auto snap = YuzuCmd::Tas::GetSnapshot(state.input_subsystem);
+    const auto now = std::chrono::steady_clock::now();
+    const bool state_changed = snap.state != state.last_tas_snapshot.state ||
+                               snap.total_frames != state.last_tas_snapshot.total_frames;
+    const bool active_tick = snap.state != InputCommon::TasInput::TasState::Stopped &&
+                             snap.frame != state.last_tas_snapshot.frame &&
+                             (now - state.last_tas_push >= std::chrono::milliseconds{250});
+    if (!force && !saved_path && !state_changed && !active_tick) {
+        return;
+    }
+    state.last_tas_push = now;
+    state.last_tas_snapshot = snap;
+    state.gpui_session->TasStatus(TasStateName(snap.state), snap.frame, snap.total_frames,
+                                  saved_path);
+}
+
 static bool RunGpuiSession(SdlState& state) {
     auto& session = *state.gpui_session;
     using enum Gpui::SessionState;
@@ -1878,6 +1953,42 @@ static bool RunGpuiSession(SdlState& state) {
             }
             break;
         }
+        case Gpui::Command::TasRecordToggle: {
+            const auto res = YuzuCmd::Tas::ToggleRecord(state.system, state.input_subsystem);
+            if (!res.ok) {
+                session.Reply(request.id, res.message);
+                continue;
+            }
+            if (state.emu_window) {
+                state.emu_window->RequestTitleRefresh();
+            }
+            EmitGpuiTasStatus(state, true, res.saved_path);
+            break;
+        }
+        case Gpui::Command::TasPlayToggle: {
+            const auto res = YuzuCmd::Tas::TogglePlay(state.system, state.input_subsystem);
+            if (!res.ok) {
+                session.Reply(request.id, res.message);
+                continue;
+            }
+            if (state.emu_window) {
+                state.emu_window->RequestTitleRefresh();
+            }
+            EmitGpuiTasStatus(state, true);
+            break;
+        }
+        case Gpui::Command::TasReset: {
+            const auto res = YuzuCmd::Tas::ResetScript(state.input_subsystem);
+            if (!res.ok) {
+                session.Reply(request.id, res.message);
+                continue;
+            }
+            if (state.emu_window) {
+                state.emu_window->RequestTitleRefresh();
+            }
+            EmitGpuiTasStatus(state, true);
+            break;
+        }
         case Gpui::Command::SaveState:
         case Gpui::Command::LoadState:
         case Gpui::Command::SetFastForward:
@@ -1893,6 +2004,7 @@ static bool RunGpuiSession(SdlState& state) {
     if (state.swkbd_controller) {
         state.swkbd_controller->DrainGpuiEvents(session, state.emu_window.get());
     }
+    EmitGpuiTasStatus(state, false);
     return session.GetState() != Stopping;
 }
 
@@ -1943,7 +2055,7 @@ static bool HandleGpuiHome(SdlState& state, const SDL_Event& event) {
     return false;
 }
 
-extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
+extern "C" SDL_AppResult SDLCALL SDL_AppIterate(void *appstate) {
     SdlState *state = (SdlState *)appstate;
 #ifdef EGLANTINE_LIBRETRO_RUNTIME
     if (state->libretro_session) {
@@ -1993,7 +2105,7 @@ extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
     }
     return state->emu_window && state->emu_window->IsOpen() ? SDL_APP_CONTINUE : SDL_APP_SUCCESS;
 }
-extern "C" SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
+extern "C" SDL_AppResult SDLCALL SDL_AppEvent(void *appstate, SDL_Event *event) {
     SdlState *state = (SdlState *)appstate;
 #ifdef EGLANTINE_LIBRETRO_RUNTIME
     if (state->libretro_session) {
@@ -2019,11 +2131,20 @@ extern "C" SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                 return SDL_APP_CONTINUE;
             }
         }
+        if (YuzuCmd::Tas::ActionResult tas_result;
+            YuzuCmd::Tas::HandleSdlHotkey(*event, state->system, state->input_subsystem,
+                                          &tas_result)) {
+            state->emu_window->RequestTitleRefresh();
+            if (state->gpui_session) {
+                EmitGpuiTasStatus(*state, true, tas_result.saved_path);
+            }
+            return SDL_APP_CONTINUE;
+        }
         state->emu_window->OnEvent(*event);
     }
     return SDL_APP_CONTINUE;
 }
-extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
+extern "C" void SDLCALL SDL_AppQuit(void *appstate, SDL_AppResult result) {
     SdlState *state = (SdlState *)appstate;
     if (!state) {
         return;
@@ -2058,6 +2179,7 @@ extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     if (state->swkbd_controller) {
         state->swkbd_controller->CloseNormal();
     }
+    YuzuCmd::Tas::SaveIfRecording(state->input_subsystem);
     state->system.DetachDebugger();
     // SDL calls this even when SDL_AppInit never powered the system on (no ROM given, --help or
     // --version): the kernel is uninitialised then, and Pause()/ShutdownMainProcess() would
@@ -2088,6 +2210,23 @@ extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
         std::exit(kRestartExitCode);
     }
 }
+
+#ifdef EGLANTINE_CORE_LIBRARY
+static int SDLCALL RunSdlMainCallbacks(int argc, char* argv[]) {
+    return SDL_EnterAppMainCallbacks(argc, argv, SDL_AppInit, SDL_AppIterate, SDL_AppEvent,
+                                     SDL_AppQuit);
+}
+
+#if defined(_WIN32)
+#define EGLANTINE_CORE_EXPORT __declspec(dllexport)
+#else
+#define EGLANTINE_CORE_EXPORT __attribute__((visibility("default")))
+#endif
+
+extern "C" EGLANTINE_CORE_EXPORT int eglantine_core_main(int argc, char** argv) {
+    return SDL_RunApp(argc, argv, RunSdlMainCallbacks, nullptr);
+}
+#endif
 
 #define VMA_IMPLEMENTATION
 #include "video_core/vulkan_common/vma.h"

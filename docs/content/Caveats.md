@@ -169,7 +169,7 @@ If build hangs, use `hammer2 bulkfree`.
 
 Only the `MINGW64` environment is tested (or `CLANGARM64` on ARM); however, all of the others should work (in theory) sans `MINGW32`.
 
-For a dynamically linked MSYS2 package, bundle the non-system DLL dependencies of `eglantine.exe`, `eden-cli.exe`, and `eden-nx2.exe`. The [Windows build workflow](../../.github/workflows/build-windows.yml) contains the MinGW packaging step.
+For a dynamically linked MSYS2 package, bundle the non-system DLL dependencies of `eglantine.exe` and `cores/*.dll`. The [Windows build workflow](../../.github/workflows/build-windows.yml) contains the MinGW packaging step.
 
 ## RedoxOS
 

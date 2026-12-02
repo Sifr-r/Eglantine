@@ -112,11 +112,31 @@ TEST_CASE("Half per-tap gathers prove offsets across an unrelated LEA.HI",
         Instruction{{0x00017802, 0x01000001, 0xf00, 0}},
         lea, gather, Exit,
     };
+    const auto has_mov32i = [](const auto& insns, u32 dst, u32 imm) {
+        return std::ranges::any_of(insns, [dst, imm](u64 word) {
+            return (word >> 52) == 0x010ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffffffffULL) == imm;
+        });
+    };
+    const auto has_mov_reg = [](const auto& insns, u32 dst, u32 src) {
+        return std::ranges::any_of(insns, [dst, src](u64 word) {
+            return (word >> 48) == 0x5c98ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffULL) == src;
+        });
+    };
     const auto lowered = LowerToMaxwell(code);
     INFO(lowered.error);
     REQUIRE(lowered);
+    CHECK(has_mov32i(lowered.instructions, 246U, 0xff00ff00U));
+    CHECK(has_mov32i(lowered.instructions, 247U, 0x01000001U));
+
     code[2].words[0] = 0x08017211;
-    CHECK(LowerToMaxwell(code).error == "native per-tap gather nonconstant offsets");
+    const auto dynamic_fallback = LowerToMaxwell(code);
+    INFO(dynamic_fallback.error);
+    REQUIRE(dynamic_fallback);
+    CHECK(has_mov32i(dynamic_fallback.instructions, 246U, 0xff00ff00U));
+    CHECK_FALSE(has_mov32i(dynamic_fallback.instructions, 247U, 0x01000001U));
+    CHECK(has_mov_reg(dynamic_fallback.instructions, 247U, 1U));
 }
 
 TEST_CASE("Ampere DEPBAR.LE lowers to a no-op without async copies", "[video_core][ampere]") {
@@ -277,19 +297,38 @@ TEST_CASE("Per-tap gather backward scan detects multi-register LDG.E.64 clobberi
     constexpr Instruction MovR5{{0x00057802, 0xff00ff00, 0xf00, 0}};
     constexpr Instruction MovR6{{0x00067802, 0x01000001, 0xf00, 0}};
 
+    const auto has_mov32i = [](const auto& insns, u32 dst, u32 imm) {
+        return std::ranges::any_of(insns, [dst, imm](u64 word) {
+            return (word >> 52) == 0x010ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffffffffULL) == imm;
+        });
+    };
+    const auto has_mov_reg = [](const auto& insns, u32 dst, u32 src) {
+        return std::ranges::any_of(insns, [dst, src](u64 word) {
+            return (word >> 48) == 0x5c98ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffULL) == src;
+        });
+    };
+
     // Unrelated LDG.E.64 R12, [R2] (writes R12..R13) leaves R5..R6 intact.
     const Instruction ldg_unrelated{
         {0x381U | (7U << 12) | (12U << 16) | (2U << 24), 0, 0x001e8100U | (5U << 9), 0}};
     const auto valid = LowerToMaxwell(std::array{MovR5, MovR6, ldg_unrelated, Gather, Exit});
     INFO(valid.error);
     REQUIRE(valid);
+    CHECK(has_mov32i(valid.instructions, 246U, 0xff00ff00U));
+    CHECK(has_mov32i(valid.instructions, 247U, 0x01000001U));
 
-    // LDG.E.64 R4, [R2] writes R4..R5, clobbering R5 (the first offset register).
+    // LDG.E.64 R4, [R2] writes R4..R5, clobbering R5 (the first offset register): falls back to
+    // register MOV R246, R5 while keeping R247 constant.
     const Instruction ldg_clobber_r5{
         {0x381U | (7U << 12) | (4U << 16) | (2U << 24), 0, 0x001e8100U | (5U << 9), 0}};
     const auto clobbered = LowerToMaxwell(std::array{MovR5, MovR6, ldg_clobber_r5, Gather, Exit});
-    CHECK_FALSE(clobbered);
-    CHECK(clobbered.error == "native per-tap gather nonconstant offsets");
+    INFO(clobbered.error);
+    REQUIRE(clobbered);
+    CHECK_FALSE(has_mov32i(clobbered.instructions, 246U, 0xff00ff00U));
+    CHECK(has_mov_reg(clobbered.instructions, 246U, 5U));
+    CHECK(has_mov32i(clobbered.instructions, 247U, 0x01000001U));
 }
 
 TEST_CASE("Half per-tap gathers detect TXD and multi-register offset clobbers",
@@ -318,20 +357,40 @@ TEST_CASE("Half per-tap gathers detect TXD and multi-register offset clobbers",
         }};
     };
 
+    const auto has_mov32i = [](const auto& insns, u32 dst, u32 imm) {
+        return std::ranges::any_of(insns, [dst, imm](u64 word) {
+            return (word >> 52) == 0x010ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffffffffULL) == imm;
+        });
+    };
+    const auto has_mov_reg = [](const auto& insns, u32 dst, u32 src) {
+        return std::ranges::any_of(insns, [dst, src](u64 word) {
+            return (word >> 48) == 0x5c98ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffULL) == src;
+        });
+    };
+
     const auto txd_clean = LowerToMaxwell(
         std::array{MovR0, MovR1, make_txd(20, 22, 0xf), Gather, Exit});
     INFO(txd_clean.error);
     REQUIRE(txd_clean);
+    CHECK(has_mov32i(txd_clean.instructions, 247U, 0xff00ff00U));
+    CHECK(has_mov32i(txd_clean.instructions, 248U, 0x01000001U));
 
     for (const Instruction& clobbering_txd : {
              make_txd(0, 22, 0xf),
              make_txd(20, 0, 0xf),
              make_txd_bindless(4, 20, 0, 0xf),
          }) {
-        const auto rejected = LowerToMaxwell(
+        const auto clobbered = LowerToMaxwell(
             std::array{MovR0, MovR1, clobbering_txd, Gather, Exit});
-        CHECK_FALSE(rejected);
-        CHECK(rejected.error == "native per-tap gather offset clobber");
+        INFO(clobbered.error);
+        REQUIRE(clobbered);
+        const u32 meta0 = clobbered.required_texture_buffer == 0 ? 246U : 247U;
+        CHECK_FALSE(has_mov32i(clobbered.instructions, meta0, 0xff00ff00U));
+        CHECK(has_mov_reg(clobbered.instructions, meta0, 0U));
+        CHECK_FALSE(has_mov32i(clobbered.instructions, meta0 + 1U, 0x01000001U));
+        CHECK(has_mov_reg(clobbered.instructions, meta0 + 1U, 1U));
     }
 
     struct MultiRegWriter {
@@ -396,11 +455,16 @@ TEST_CASE("Half per-tap gathers detect TXD and multi-register offset clobbers",
             std::array{MovR0, MovR1, writer.make(4), Gather, Exit}, 0, {.tensor = true});
         INFO(valid.error);
         REQUIRE(valid);
+        CHECK(has_mov32i(valid.instructions, 246U, 0xff00ff00U));
+        CHECK(has_mov32i(valid.instructions, 247U, 0x01000001U));
 
         const auto clobbered = LowerToMaxwellWith(
             std::array{MovR1, writer.make(0), MovR0, Gather, Exit}, 0, {.tensor = true});
-        CHECK_FALSE(clobbered);
-        CHECK(clobbered.error == "native per-tap gather nonconstant offsets");
+        INFO(clobbered.error);
+        REQUIRE(clobbered);
+        CHECK(has_mov32i(clobbered.instructions, 246U, 0xff00ff00U));
+        CHECK_FALSE(has_mov32i(clobbered.instructions, 247U, 0x01000001U));
+        CHECK(has_mov_reg(clobbered.instructions, 247U, 1U));
     }
 }
 
@@ -602,5 +666,134 @@ TEST_CASE("KeplerCompute native mode classifies memory-writing methods and dispa
     compute.CallMethod(system, 0x107, expected_qmd[63], true);
     CHECK(rasterizer.inline_uploads.size() == 1);
     CHECK(macro_engine.native_execution_failed);
+}
+
+TEST_CASE("Ampere 1D/1D_BUFFER/1D_ARRAY SULD and SUST lower cleanly", "[video_core][ampere]") {
+    for (const u32 dim : {0U, 1U, 2U}) {
+        const Instruction suld{{0x00007b97U, 0x00001000U | (dim << 29), 0x001e0100U, 0x000f6200U}};
+        const auto lowered_load = LowerToMaxwell(std::array{suld, Exit});
+        INFO(lowered_load.error);
+        REQUIRE(lowered_load);
+        REQUIRE(lowered_load.required_texture_buffer == 0);
+        CHECK((lowered_load.instructions[0] >> 56) == 0xebULL);
+        CHECK(((lowered_load.instructions[0] >> 33) & 7ULL) == dim);
+
+        const Instruction sust{{0x00007b9bU, 0x00001002U | (dim << 29), 0x00100100U, 0x000f6200U}};
+        const auto lowered_store = LowerToMaxwell(std::array{sust, Exit});
+        INFO(lowered_store.error);
+        REQUIRE(lowered_store);
+        CHECK((lowered_store.instructions[0] >> 52) == 0xeb2ULL);
+        CHECK(((lowered_store.instructions[0] >> 33) & 7ULL) == dim);
+    }
+
+    // Logged MKW 1D SULD instructions (offsets 0x40 and 0x20, binding 0).
+    for (const Instruction& mkw_suld : {
+             Instruction{{0x00007b97U, 0x00001000U, 0x001e0100U, 0x000f6200U}},
+             Instruction{{0x01007b97U, 0x00000800U, 0x001e0100U, 0x000f6200U}},
+         }) {
+        const auto lowered = LowerToMaxwell(std::array{mkw_suld, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        CHECK(((lowered.instructions[0] >> 33) & 7ULL) == 0ULL);
+    }
+
+    // Dimension 6 remains invalid.
+    const Instruction bad_suld{{0x00007b97U, 0x00001000U | (6U << 29), 0x001e0100U, 0x000f6200U}};
+    CHECK_FALSE(LowerToMaxwell(std::array{bad_suld, Exit}));
+}
+
+TEST_CASE("Ampere LDG accepts bit 78 constant/cache-scope modifier", "[video_core][ampere]") {
+    // Logged MKW 0x981 uniform-address LDG instructions with bit 78 (0x4000) in words[2].
+    for (const Instruction& mkw_ldg : {
+             Instruction{{0xff087981U, 0x00002004U, 0x0c1eed00U, 0x000ea200U}},
+             Instruction{{0xff017981U, 0x00002c04U, 0x0c1ee900U, 0x000ea800U}},
+         }) {
+        const auto lowered = LowerToMaxwell(std::array{mkw_ldg, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        CHECK((lowered.instructions[0] >> 52) == 0xeedULL);
+    }
+
+    // 0x381 with bit 78 (0x4000) set also lowers cleanly.
+    const Instruction ldg381{{0x02087381U, 0x00000000U, 0x001ec900U, 0x000ea200U}};
+    const auto lowered381 = LowerToMaxwell(std::array{ldg381, Exit});
+    INFO(lowered381.error);
+    REQUIRE(lowered381);
+    CHECK((lowered381.instructions[0] >> 52) == 0xeedULL);
+
+    // Unrelated unknown words[2] bit (e.g. bit 80 = 0x10000 in 0x381) is still rejected.
+    Instruction invalid = ldg381;
+    invalid.words[2] |= 0x10000U;
+    CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
+}
+
+TEST_CASE("Dynamic per-tap TLD4.PTP lowers with register offsets", "[video_core][ampere][gather]") {
+    // PRMT (0x816) defines R6 and R7 dynamically before TLD4.PTP (0xb63).
+    const Instruction prmt_r6{{0x0e067816U, 0x00000654U, 0x00000005U, 0x040fe400U}};
+    const Instruction prmt_r7{{0x0e077816U, 0x00000654U, 0x00000007U, 0x000fc800U}};
+    const Instruction tld4_ptp{{0x08087b63U, 0x30000806U, 0x001e2f0aU, 0x000f4200U}};
+    const auto lowered = LowerToMaxwell(std::array{prmt_r6, prmt_r7, tld4_ptp, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    const auto has_mov_reg = [&](u32 dst, u32 src) {
+        return std::ranges::any_of(lowered.instructions, [dst, src](u64 word) {
+            return (word >> 48) == 0x5c98ULL && (word & 0xffULL) == dst &&
+                   ((word >> 20) & 0xffULL) == src;
+        });
+    };
+    CHECK(has_mov_reg(246U, 6U));
+    CHECK(has_mov_reg(247U, 7U));
+    const auto tld4 = std::ranges::find_if(lowered.instructions, [](u64 word) {
+        return (word >> 58) == 0x32ULL; // 0xc800... >> 58 == 0x32
+    });
+    REQUIRE(tld4 != lowered.instructions.end());
+    CHECK(((*tld4 >> 54) & 3ULL) == 2ULL); // offset_mode == 2 (PTP)
+}
+
+TEST_CASE("Ampere 1D/1D_BUFFER/1D_ARRAY/2D_ARRAY SUATOM lowers cleanly", "[video_core][ampere]") {
+    for (const u32 dim : {0U, 1U, 2U, 4U}) {
+        const Instruction suatom{{0x0e090593U, 0x00000c09U | (dim << 29), 0x001ee000U, 0x0022a200U}};
+        const auto lowered = LowerToMaxwell(std::array{suatom, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        REQUIRE(lowered.required_texture_buffer == 0);
+        CHECK((lowered.instructions[0] >> 52) == 0xea0ULL);
+        CHECK(((lowered.instructions[0] >> 33) & 7ULL) == dim);
+    }
+
+    // Logged MKW 1D SUATOM instructions.
+    for (const Instruction& mkw_suatom : {
+             Instruction{{0x0e090593U, 0x00000c09U, 0x001ee000U, 0x0022a200U}},
+             Instruction{{0x030c0593U, 0x00000c0cU, 0x001ee000U, 0x002ea200U}},
+         }) {
+        const auto lowered = LowerToMaxwell(std::array{mkw_suatom, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        CHECK(((lowered.instructions[0] >> 33) & 7ULL) == 0ULL);
+    }
+
+    const Instruction bad_suatom{{0x0e090593U, 0x00000c09U | (6U << 29), 0x001ee000U, 0x0022a200U}};
+    CHECK_FALSE(LowerToMaxwell(std::array{bad_suatom, Exit}));
+}
+
+TEST_CASE("Ampere STG accepts bit 78 constant/cache-scope modifier", "[video_core][ampere]") {
+    // Logged MKW 0x986 uniform-address STG instruction with bit 78 (0x4000) in words[2].
+    const Instruction mkw_stg{{0xff000986U, 0x00003007U, 0x0c10e906U, 0x000fee00U}};
+    const auto lowered = LowerToMaxwell(std::array{mkw_stg, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    CHECK((lowered.instructions[0] >> 52) == 0xeed8ULL >> 4); // 0xeed...
+
+    // 0x386 with bit 78 (0x4000) set also lowers cleanly.
+    const Instruction stg386{{0x02007386U, 0x00000004U, 0x0010e900U, 0x000fee00U}};
+    const auto lowered386 = LowerToMaxwell(std::array{stg386, Exit});
+    INFO(lowered386.error);
+    REQUIRE(lowered386);
+    CHECK((lowered386.instructions[0] >> 52) == 0xeedULL);
+
+    // Unrelated unknown bit (e.g. bit 80 = 0x10000) is still rejected.
+    Instruction invalid = stg386;
+    invalid.words[2] |= 0x10000U;
+    CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
 }
 } // namespace

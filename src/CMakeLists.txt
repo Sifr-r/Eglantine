@@ -252,11 +252,8 @@ else()
     endif()
 
     if(YUZU_STATIC_BUILD AND NOT APPLE AND NOT MSVC)
-        add_compile_options(-static)
-
-        # yuzu-cmd requires us to explicitly link libpthread, libgcc, and libstdc++ as static
-        add_link_options(-Wl,-Bstatic -static -lpthread)
-        add_link_options(-static-libgcc -static-libstdc++)
+        # Apply -static only to executables so core shared libraries can still link cleanly.
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " -static -Wl,-Bstatic -lpthread -static-libgcc -static-libstdc++")
     endif()
 
     if(MINGW)
@@ -322,7 +319,6 @@ endif()
 
 if(YUZU_CMD)
     add_subdirectory(yuzu_cmd)
-    set_target_properties(yuzu-cmd PROPERTIES OUTPUT_NAME "eden-cli")
 endif()
 
 if (WIN32 AND ENABLE_UPDATE_CHECKER)

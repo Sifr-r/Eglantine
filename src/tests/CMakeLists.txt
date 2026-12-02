@@ -96,6 +96,7 @@ add_executable(tests
     frontend_common/config_persistence.cpp
     frontend_common/play_time.cpp
     input_common/calibration_configuration_job.cpp
+    input_common/tas_input.cpp
     network/packet_bounds.cpp
     network/room_information.cpp
 )
@@ -167,6 +168,8 @@ if(TARGET nx2_core)
         core/nx2_guest_ranges.cpp
         core/nx2_movie_pacing.cpp
         core/nx2_oot_time.cpp
+        core/nx2_audio_devmgr.cpp
+        core/nx2_starfox_pacing.cpp
         core/nx2_vi2_display.cpp
         core/nx2_session_state.cpp
         core/operation_mode.cpp
@@ -178,6 +181,7 @@ if(TARGET nx2_core)
         core/sdk_result_codes.cpp
         core/shutdown_ordering.cpp
         core/system_test_context.h
+        input_common/tas_input.cpp
         video_core/ampere_compute_lowering.cpp
         video_core/ampere_depth_compare.cpp
         video_core/ampere_direct_spirv.cpp

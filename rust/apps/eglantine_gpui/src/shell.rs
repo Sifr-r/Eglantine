@@ -7,7 +7,7 @@ use eglantine_gpui::{
     content::ContentOperation,
     emulator_config::{EmulatorConfig, EmulatorSetting},
     library::{self, Library},
-    session::{GbaLaunchConfig, SessionClient},
+    session::{GbaLaunchConfig, SessionClient, TasStatus},
     software_keyboard::SoftwareKeyboardState,
     theme::{ComponentId, HomeMode, LibraryMode, Placement, ThemePackage},
 };
@@ -92,6 +92,9 @@ pub enum Target {
     SwkbdSubmit,
     SwkbdCancel,
     SwkbdEdit,
+    TasRecordToggle,
+    TasPlayToggle,
+    TasReset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,7 +460,8 @@ pub struct Shell {
     pub(super) pause_destination: PauseDestination,
     pub(super) parent_hwnd: Option<u64>,
     pub(crate) swkbd: Option<SoftwareKeyboardState>,
-    client: SessionClient,
+    pub(crate) tas_status: TasStatus,
+    pub(crate) client: SessionClient,
     _polling: Task<()>,
 }
 
@@ -574,6 +578,7 @@ impl Shell {
             pause_destination: PauseDestination::PauseMenu,
             parent_hwnd: None,
             swkbd: None,
+            tas_status: TasStatus::default(),
             client: SessionClient::default(),
             _polling: polling,
         };
@@ -805,6 +810,14 @@ impl Shell {
                     vec![Target::Restart],
                     vec![Target::Stop],
                 ]
+            } else if self.client.is_switch_session() {
+                vec![
+                    vec![Target::Resume],
+                    vec![Target::EmulationSettings],
+                    vec![Target::TasRecordToggle, Target::TasPlayToggle, Target::TasReset],
+                    vec![Target::Restart],
+                    vec![Target::Stop],
+                ]
             } else {
                 vec![vec![Target::Resume], vec![Target::EmulationSettings], vec![Target::Restart], vec![Target::Stop]]
             },
@@ -880,6 +893,66 @@ impl Shell {
                         rows.extend(shortcuts[games.len().div_ceil(columns).min(shortcuts.len())..].iter().map(|item| vec![*item]));
                     }
                 }
+                rows
+            }
+            Screen::Library if self.console == Some(ConsoleId::GameCube) => {
+                let width = self.library_columns();
+                let mut header = Vec::new();
+                if self.has_games_without_cover() {
+                    header.push(Target::CoverArt);
+                }
+                header.push(Target::Fullscreen);
+                let mut tools = vec![
+                    Target::Back,
+                    Target::AddFolder,
+                    Target::OpenGame,
+                    Target::Refresh,
+                    Target::Search,
+                    Target::SortGames,
+                ];
+                if self.alphabetical && !games.is_empty() {
+                    tools.push(Target::Alphabet);
+                }
+                let mut rows = vec![self.rail_targets(), header, tools];
+                rows.extend(games.chunks(width).map(<[_]>::to_vec));
+                if !games.is_empty() {
+                    let mut actions = Vec::new();
+                    if self.can_play_selection() {
+                        actions.push(Target::PlaySelected);
+                    }
+                    actions.push(Target::GameDetails);
+                    actions.push(Target::RefreshMetadata);
+                    rows.push(actions);
+                }
+                rows
+            }
+            Screen::Library if self.console == Some(ConsoleId::Wii) => {
+                let width = self.library_columns();
+                let mut tools = vec![
+                    Target::Back,
+                    Target::AddFolder,
+                    Target::OpenGame,
+                    Target::Refresh,
+                    Target::Search,
+                    Target::SortGames,
+                ];
+                if self.alphabetical && !games.is_empty() {
+                    tools.push(Target::Alphabet);
+                }
+                if self.has_games_without_cover() {
+                    tools.push(Target::CoverArt);
+                }
+                let mut rows = vec![self.rail_targets(), tools];
+                rows.extend(games.chunks(width).map(<[_]>::to_vec));
+                let mut deck = vec![Target::Shortcut(ComponentId::Settings)];
+                if !games.is_empty() {
+                    if self.can_play_selection() {
+                        deck.push(Target::PlaySelected);
+                    }
+                    deck.push(Target::GameDetails);
+                }
+                deck.push(Target::Fullscreen);
+                rows.push(deck);
                 rows
             }
             Screen::Library => {
@@ -1316,7 +1389,8 @@ impl Shell {
             | Target::More | Target::Back => self.activate_frontend_target(target, window, cx),
             Target::EmulationSettings | Target::PauseGame | Target::Resume
             | Target::Stop | Target::Restart | Target::Approve
-            | Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit => {
+            | Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit
+            | Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset => {
                 self.activate_session_target(target);
             }
             Target::SaveState | Target::LoadState | Target::CycleSaveSlot
@@ -1346,7 +1420,12 @@ impl Shell {
             && (matches!(
                 target,
                 Target::EmulationSettings | Target::PauseGame | Target::Stop | Target::Fullscreen
-            ) || (self.overlay == Overlay::SoftwareKeyboard
+            ) || (self.client.is_switch_session()
+                && matches!(
+                    target,
+                    Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset
+                ))
+                || (self.overlay == Overlay::SoftwareKeyboard
                 && matches!(target, Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit)))
     }
 
@@ -1534,7 +1613,23 @@ impl Shell {
                     swkbd.dismiss_confirm();
                 }
             }
-            Target::PauseGame | Target::Resume | Target::Stop | Target::Restart => {}
+            Target::TasRecordToggle if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_record_toggle() {
+                    self.message = Some(error);
+                }
+            }
+            Target::TasPlayToggle if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_play_toggle() {
+                    self.message = Some(error);
+                }
+            }
+            Target::TasReset if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_reset() {
+                    self.message = Some(error);
+                }
+            }
+            Target::PauseGame | Target::Resume | Target::Stop | Target::Restart
+            | Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset => {}
             _ => unreachable!(),
         }
     }

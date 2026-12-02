@@ -63,7 +63,7 @@ See the [User Handbook](docs/content/user/README.md) for setup, settings and tro
 
 See the [General Build Guide](docs/content/Build.md).
 
-The main desktop CMake targets are `eglantine` (GPUI), `yuzu-cmd` (Switch 1 and classic SDL host), and `eden-nx2` (Switch 2 SDL host). The Catch2 targets are `tests` and `tests-nx2`. See the [architecture task map](ARCHITECTURE.md#task-map) for targeted checks. The Android frontend lives in `src/android`. Check its [Gradle configuration](src/android/app/build.gradle) for the SDK, NDK, and CMake pins.
+The main desktop CMake target is `eglantine` (the GPUI desktop executable, which builds and bundles the `eglantine-core-nx1`, `eglantine-core-nx2`, and `eglantine-core-dolphin` shared core modules in `build/bin/cores/`). The Catch2 targets are `tests` and `tests-nx2`. See the [architecture task map](ARCHITECTURE.md#task-map) for targeted checks. The Android frontend lives in `src/android`. Check its [Gradle configuration](src/android/app/build.gradle) for the SDK, NDK, and CMake pins.
 
 ## Download
 

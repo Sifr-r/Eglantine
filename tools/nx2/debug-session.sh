@@ -5,7 +5,7 @@
 # Start Eglantine for an unattended debugging session: the MCP server and the NX2 debug server are
 # on, and tools/nx2/session_watch.py records evidence next to it, including after a crash.
 #
-#   tools/nx2/debug-session.sh [eden-nx2 args...]
+#   tools/nx2/debug-session.sh [nx2 core args...]
 #
 # Evidence goes to <data>/eglantine/debug-sessions/<timestamp>/ (see POSTMORTEM.md there).
 # EGLANTINE_BIN overrides the binary, WATCH_ARGS the watcher options (default: IPC-trace nx2:).
@@ -15,7 +15,7 @@ repo=$(cd "$(dirname "$0")/../.." || exit 1; pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}/eglantine
 root=$data/debug-sessions
 session=$root/$(date +%Y%m%d-%H%M%S)
-exe=${EGLANTINE_BIN:-$repo/build/bin/eden-nx2}
+exe=${EGLANTINE_BIN:-$repo/build/bin/eglantine}
 
 [ -x "$exe" ] || { echo "no binary at $exe" >&2; exit 1; }
 mkdir -p "$session"
@@ -41,7 +41,7 @@ if [ ! -f "$preload" ] || [ "$repo/tools/nx2/crashtrace.c" -nt "$preload" ]; the
 fi
 LD_PRELOAD=${preload:+$preload${LD_PRELOAD:+:$LD_PRELOAD}} CRASHTRACE_FILE=$session/crashtrace.txt \
     EDEN_NX2_DEBUG_SERVER=${EDEN_NX2_DEBUG_SERVER:-127.0.0.1:6545} \
-    "$exe" --mcp "$@" 2> >(tee "$session/stderr.txt" >&2)
+    "$exe" --core-worker nx2 --mcp "$@" 2> >(tee "$session/stderr.txt" >&2)
 status=$?
 echo "emulator exited with status $status" | tee "$session/exit.txt"
 

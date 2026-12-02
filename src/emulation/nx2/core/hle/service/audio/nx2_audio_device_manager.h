@@ -27,6 +27,7 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/service/audio/errors.h"
+#include "core/hle/service/audio/nx2_audio_devmgr_policy.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/service.h"
@@ -94,13 +95,17 @@ public:
           streams{std::move(streams_)} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &IUserSession::ListVirtualOutputDevices, "ListVirtualOutputDevices"},
-            {100, &IUserSession::GetDefaultVirtualOutputDevice, "GetDefaultVirtualOutputDevice"},
-            {300, &IUserSession::IsStreamFormatSupported, "IsVirtualOutputDeviceStreamFormatSupported"},
-            {401, &IUserSession::GetVirtualOutputDeviceProperties, "GetVirtualOutputDeviceProperties"},
-            {500, &IUserSession::AcquireStateChangeEvent, "AcquireVirtualOutputDeviceStateEvent (guessed)"},
+            {0, &IUserSession::ListVirtualDeviceNames, "ListVirtualDeviceNames"},
+            {100, &IUserSession::GetDefaultVirtualDeviceName, "GetDefaultVirtualDeviceName"},
+            {200, &IUserSession::IsVirtualDeviceAvailable, "IsVirtualDeviceAvailable"},
+            {300, &IUserSession::IsStreamFormatSupported, "IsVirtualDeviceStreamFormatSupported"},
+            {401, &IUserSession::GetVirtualOutputDeviceProperties, "GetVirtualDeviceProfile"},
+            {500, &IUserSession::AcquireStateChangeEvent, "AcquireVirtualDeviceStateChangeEvent"},
+            {600, &IUserSession::ReleaseStateChangeEvent, "ReleaseVirtualDeviceStateChangeEvent"},
             {700, &IUserSession::AttachStream, "AttachStream"},
             {800, &IUserSession::DetachStream, "DetachStream"},
+            {900, &IUserSession::GetPhysicalDeviceName, "GetPhysicalDeviceName"},
+            {1000, &IUserSession::GetDeviceStreamFormat, "GetDeviceStreamFormat"},
         };
         // clang-format on
         RegisterHandlers(functions);
@@ -111,33 +116,55 @@ public:
     }
 
 private:
-    static constexpr std::size_t NameSize = 0x100;
-    static constexpr std::string_view DeviceName = "AudioVirtualOutput0";
-    static constexpr std::string_view PhysicalDeviceName = "AudioTvOutput";
+    static constexpr std::size_t NameSize = DevmgrPolicy::DeviceNameSize;
+    static constexpr std::string_view DeviceName = DevmgrPolicy::DefaultVirtualOutputName;
+    static constexpr std::string_view PhysicalDeviceName = DevmgrPolicy::DefaultPhysicalOutputName;
 
     static void CopyName(u8* out, std::string_view name) {
         std::memcpy(out, name.data(), std::min(name.size(), NameSize - 1));
     }
 
-    void ListVirtualOutputDevices(HLERequestContext& ctx) {
-        std::array<u8, NameSize> names{};
-        CopyName(names.data(), DeviceName);
-        const u32 count = ctx.GetWriteBufferSize() >= NameSize ? 1 : 0;
-        if (count) {
+    void ListVirtualDeviceNames(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        [[maybe_unused]] const auto include_unavailable = rp.Pop<u32>();
+        const auto functionality = rp.Pop<u32>();
+        const u32 count =
+            DevmgrPolicy::ListVirtualDeviceCount(functionality, ctx.GetWriteBufferSize());
+        if (count > 0) {
+            std::array<u8, NameSize> names{};
+            CopyName(names.data(), DeviceName);
             ctx.WriteBuffer(names);
         }
-        LOG_DEBUG(Service_Audio, "called, {} device", count);
+        LOG_DEBUG(Service_Audio, "called functionality={}, {} device(s)", functionality, count);
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(ResultSuccess);
         rb.Push(count);
     }
 
-    void GetDefaultVirtualOutputDevice(HLERequestContext& ctx) {
+    void GetDefaultVirtualDeviceName(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto functionality = rp.Pop<u32>();
+        if (!DevmgrPolicy::IsOutputFunctionality(functionality)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(ResultNotFound);
+            return;
+        }
         std::array<u8, NameSize> name{};
         CopyName(name.data(), DeviceName);
         ctx.WriteBuffer(name);
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
+    }
+
+    void IsVirtualDeviceAvailable(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto functionality = rp.Pop<u32>();
+        const auto name_buf = ctx.ReadBuffer(0);
+        const std::string name = Common::StringFromBuffer(name_buf);
+        const Result res =
+            DevmgrPolicy::IsKnownVirtualDevice(functionality, name) ? ResultSuccess : ResultNotFound;
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(res);
     }
 
     void IsStreamFormatSupported(HLERequestContext& ctx) {
@@ -175,6 +202,42 @@ private:
         IPC::ResponseBuilder rb{ctx, 2, 1};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, state_event->GetReadableEvent());
+    }
+
+    void ReleaseStateChangeEvent(HLERequestContext& ctx) {
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void GetPhysicalDeviceName(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto functionality = rp.Pop<u32>();
+        const std::string virtual_name = Common::StringFromBuffer(ctx.ReadBuffer(0));
+        const auto resolved = DevmgrPolicy::ResolvePhysicalDeviceName(functionality, virtual_name);
+        if (!resolved) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(ResultNotFound);
+            return;
+        }
+        std::array<u8, NameSize> out{};
+        CopyName(out.data(), *resolved);
+        ctx.WriteBuffer(out);
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void GetDeviceStreamFormat(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto functionality = rp.Pop<u32>();
+        [[maybe_unused]] const auto name = ctx.ReadBuffer(0);
+        if (!DevmgrPolicy::IsOutputFunctionality(functionality)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(ResultNotFound);
+            return;
+        }
+        IPC::ResponseBuilder rb{ctx, 5};
+        rb.Push(ResultSuccess);
+        rb.PushRaw(DevmgrPolicy::DefaultOutputStreamFormat);
     }
 
     void AttachStream(HLERequestContext& ctx) {

@@ -50,18 +50,21 @@ set(YUZU_CMD_HOST_SOURCES
     sdl_config.h
     software_keyboard_applet.cpp
     software_keyboard_applet.h
+    tas_controller.cpp
+    tas_controller.h
     yuzu.cpp
-    yuzu.rc
     ${OPENGL_SOURCES}
 )
 
 create_resource("../../dist/eden.bmp" "yuzu_cmd/yuzu_icon.h" "yuzu_icon")
 
-function(configure_sdl_host_target target_name core_target video_core_target frontend_common_target input_common_target hid_core_target mcp_target)
+function(configure_sdl_host_target target_name output_name core_target video_core_target frontend_common_target input_common_target hid_core_target mcp_target)
+    target_compile_definitions(${target_name} PRIVATE EGLANTINE_CORE_LIBRARY)
     target_link_libraries(${target_name} PRIVATE
         classic_cartridge
         common
         ${core_target}
+        ${hid_core_target}
         ${input_common_target}
         ${frontend_common_target}
         ${video_core_target}
@@ -70,7 +73,7 @@ function(configure_sdl_host_target target_name core_target video_core_target fro
 
     if (ENABLE_MCP_SERVER)
         target_sources(${target_name} PRIVATE mcp_host_cli.cpp mcp_host_cli.h)
-        target_link_libraries(${target_name} PRIVATE ${mcp_target} ${hid_core_target})
+        target_link_libraries(${target_name} PRIVATE ${mcp_target})
         target_compile_definitions(${target_name} PRIVATE YUZU_ENABLE_MCP)
     endif()
     if (ENABLE_OPENGL)
@@ -79,29 +82,35 @@ function(configure_sdl_host_target target_name core_target video_core_target fro
     target_link_libraries(${target_name} PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads SDL3::SDL3)
     target_include_directories(${target_name} PRIVATE ${RESOURCES_DIR})
 
+    set_target_properties(${target_name} PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "${output_name}"
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin/cores"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${PROJECT_BINARY_DIR}/bin/cores"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${PROJECT_BINARY_DIR}/bin/cores"
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${PROJECT_BINARY_DIR}/bin/cores"
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${PROJECT_BINARY_DIR}/bin/cores"
+        LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin/cores"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${PROJECT_BINARY_DIR}/bin/cores"
+        LIBRARY_OUTPUT_DIRECTORY_DEBUG "${PROJECT_BINARY_DIR}/bin/cores"
+        LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${PROJECT_BINARY_DIR}/bin/cores"
+        LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${PROJECT_BINARY_DIR}/bin/cores"
+        ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib/cores"
+        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${PROJECT_BINARY_DIR}/lib/cores"
+        ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${PROJECT_BINARY_DIR}/lib/cores"
+        ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${PROJECT_BINARY_DIR}/lib/cores"
+        ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${PROJECT_BINARY_DIR}/lib/cores"
+    )
+
     add_custom_command(TARGET ${target_name} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${PROJECT_SOURCE_DIR}/dist/nx2_switches.txt" "$<TARGET_FILE_DIR:${target_name}>/nx2_switches.txt"
+            "${PROJECT_SOURCE_DIR}/dist/nx2_switches.txt" "${PROJECT_BINARY_DIR}/bin/nx2_switches.txt"
         VERBATIM)
 
     if(UNIX AND NOT APPLE)
-        install(TARGETS ${target_name})
-    endif()
-
-    if(WIN32)
-        # compile as a win32 gui application instead of a console application
-        if(MSVC)
-            # SDL's main implementation provides wmain when UNICODE is defined, which src/CMakeLists.txt
-            # does for cl.exe but not for clang-cl; forcing mainCRTStartup failed to link with cl.exe.
-            if(CXX_CLANG)
-                set(YUZU_CMD_ENTRY mainCRTStartup)
-            else()
-                set(YUZU_CMD_ENTRY wmainCRTStartup)
-            endif()
-            set_target_properties(${target_name} PROPERTIES LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:${YUZU_CMD_ENTRY}")
-        elseif(MINGW)
-            set_target_properties(${target_name} PROPERTIES LINK_FLAGS_RELEASE "-Wl,--subsystem,windows")
-        endif()
+        install(TARGETS ${target_name}
+            LIBRARY DESTINATION bin/cores
+            RUNTIME DESTINATION bin/cores)
     endif()
 
     create_target_directory_groups(${target_name})
@@ -116,11 +125,11 @@ function(configure_sdl_host_target target_name core_target video_core_target fro
     endif()
 endfunction()
 
-add_executable(yuzu-cmd ${YUZU_CMD_HOST_SOURCES})
-configure_sdl_host_target(yuzu-cmd nx1_core nx1_video_core nx1_frontend_common nx1_input_common nx1_hid_core nx1_mcp)
+add_library(eglantine-core-nx1 SHARED ${YUZU_CMD_HOST_SOURCES})
+configure_sdl_host_target(eglantine-core-nx1 "eglantine_nx1" nx1_core nx1_video_core nx1_frontend_common nx1_input_common nx1_hid_core nx1_mcp)
 
 if(ENABLE_GPUI AND ENABLE_OPENGL)
-    target_sources(yuzu-cmd PRIVATE
+    target_sources(eglantine-core-nx1 PRIVATE
         ../emulation/libretro/core.cpp
         ../emulation/libretro/core.h
         libretro_output.cpp
@@ -128,23 +137,23 @@ if(ENABLE_GPUI AND ENABLE_OPENGL)
         libretro_session.cpp
         libretro_session.h
     )
-    target_include_directories(yuzu-cmd SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/externals/libretro/include")
-    target_compile_definitions(yuzu-cmd PRIVATE EGLANTINE_LIBRETRO_RUNTIME)
+    target_include_directories(eglantine-core-nx1 SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/externals/libretro/include")
+    target_compile_definitions(eglantine-core-nx1 PRIVATE EGLANTINE_LIBRETRO_RUNTIME)
 endif()
 
 if(TARGET classic_runtime)
-    target_sources(yuzu-cmd PRIVATE classic_session.cpp classic_session.h)
-    target_link_libraries(yuzu-cmd PRIVATE classic_runtime OpenSSL::Crypto)
-    target_compile_definitions(yuzu-cmd PRIVATE EGLANTINE_CLASSIC_RUNTIME)
-    add_custom_command(TARGET yuzu-cmd POST_BUILD
+    target_sources(eglantine-core-nx1 PRIVATE classic_session.cpp classic_session.h)
+    target_link_libraries(eglantine-core-nx1 PRIVATE classic_runtime OpenSSL::Crypto)
+    target_compile_definitions(eglantine-core-nx1 PRIVATE EGLANTINE_CLASSIC_RUNTIME)
+    add_custom_command(TARGET eglantine-core-nx1 POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${PROJECT_BINARY_DIR}/classic-notices" "$<TARGET_FILE_DIR:yuzu-cmd>/licenses/classic"
+            "${PROJECT_BINARY_DIR}/classic-notices" "${PROJECT_BINARY_DIR}/bin/licenses/classic"
         VERBATIM
     )
     install(DIRECTORY "${PROJECT_BINARY_DIR}/classic-notices/" DESTINATION "share/licenses/eglantine/classic")
 endif()
 
 if(TARGET nx2_core)
-    add_executable(eden-nx2 ${YUZU_CMD_HOST_SOURCES})
-    configure_sdl_host_target(eden-nx2 nx2_core nx2_video_core nx2_frontend_common nx2_input_common nx2_hid_core nx2_mcp)
+    add_library(eglantine-core-nx2 SHARED ${YUZU_CMD_HOST_SOURCES})
+    configure_sdl_host_target(eglantine-core-nx2 "eglantine_nx2" nx2_core nx2_video_core nx2_frontend_common nx2_input_common nx2_hid_core nx2_mcp)
 endif()

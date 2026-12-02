@@ -39,6 +39,9 @@ enum class Command {
     SetViewport,
     SwkbdSubmit,
     SwkbdCancel,
+    TasRecordToggle,
+    TasPlayToggle,
+    TasReset,
 };
 
 enum class SwkbdTextCheckKind {
@@ -103,6 +106,8 @@ public:
     void ControllerState(std::optional<std::string_view> name,
                          std::optional<std::string_view> ble_handoff = std::nullopt);
     void ControllerInput(std::uint32_t buttons, float left_x, float left_y);
+    void TasStatus(std::string_view state, std::uint64_t frame, std::uint64_t total_frames,
+                   std::optional<std::string_view> last_saved = std::nullopt);
     [[nodiscard]] bool IsConnected() const;
 
 private:

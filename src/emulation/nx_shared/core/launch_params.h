@@ -38,6 +38,10 @@ struct LaunchParams {
     bool mcp_enable = false;
     std::optional<u16> mcp_port{};
     bool mcp_allow_writes = false;
+    // TAS debugging: --tas-record <file>, --tas-play <file>, --tas-loop
+    std::optional<std::string> tas_record_path{};
+    std::optional<std::string> tas_play_path{};
+    bool tas_loop = false;
     // --pack-nup <dump> [<out.nup>]: packs a loose dump instead of booting a game (eden-cli).
     std::optional<std::string> pack_nup_source{};
     // --unpack-nup <file.nup> [<out_dir>]: extracts a NUP back into a loose dump.

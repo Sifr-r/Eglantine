@@ -103,18 +103,27 @@ inline std::optional<bool> CollectSurfaceOperands(const Instruction& input, u32 
         operand(24, 2);
         operand(32);
         return true;
+    case 0xb97: {
+        const u32 channels = static_cast<u32>(std::popcount(input.Bits(72, 4)));
+        const u32 dimension = input.Bits(61, 3);
+        if (channels == 0 || dimension > 5) return false;
+        operand(16, channels);
+        operand(24, dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U);
+        return true;
+    }
     case 0xb9b: {
         const u32 channels = static_cast<u32>(std::popcount(input.Bits(72, 4)));
-        if (channels == 0) return false;
-        operand(24, input.Bits(61, 3) >= 4 ? 3U : 2U);
+        const u32 dimension = input.Bits(61, 3);
+        if (channels == 0 || dimension > 5) return false;
+        operand(24, dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U);
         operand(32, channels);
         return true;
     }
     case 0x593: {
         const u32 dimension = input.Bits(61, 3);
-        if (dimension != 3 && dimension != 5) return false;
+        if (dimension > 5) return false;
         operand(16);
-        operand(24, dimension == 5 ? 3U : 2U);
+        operand(24, dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U);
         operand(32);
         return true;
     }

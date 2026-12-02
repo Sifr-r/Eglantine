@@ -9,7 +9,9 @@ use super::{Overlay, Screen, Shell, Target, library};
 
 pub(crate) const TABS: &[ConsoleId] = &[
     ConsoleId::GameBoy, ConsoleId::GameBoyColor, ConsoleId::GameBoyAdvance,
-    ConsoleId::Ds, ConsoleId::Nintendo3Ds, ConsoleId::Switch, ConsoleId::Switch2,
+    ConsoleId::Ds, ConsoleId::Nintendo3Ds,
+    ConsoleId::GameCube, ConsoleId::Wii,
+    ConsoleId::Switch, ConsoleId::Switch2,
 ];
 
 #[derive(Default)]
@@ -138,7 +140,10 @@ impl Shell {
     }
 
     pub(crate) fn has_alphabetical_tools(&self) -> bool {
-        self.console == Some(ConsoleId::GameBoyAdvance)
+        matches!(
+            self.console,
+            Some(ConsoleId::GameBoyAdvance | ConsoleId::GameCube | ConsoleId::Wii)
+        )
     }
 
     pub(crate) fn rail_consoles(&self) -> Vec<ConsoleId> {

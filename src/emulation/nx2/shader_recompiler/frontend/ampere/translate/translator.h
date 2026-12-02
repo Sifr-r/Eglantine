@@ -88,6 +88,9 @@ private:
     [[nodiscard]] IR::F32 ReadFloatSrc(const Instruction& insn, u32 form, bool abs_bit,
                                          bool neg_bit);
     [[nodiscard]] IR::U32 ReadPackedSrc(const Instruction& insn, u32 bit_offset);
+    [[nodiscard]] IR::U32 ReadAluOperand(const Instruction& insn, u32 which, bool is_float = false,
+                                         bool uniform_op = false);
+    [[nodiscard]] IR::F32 ReadFloatAluOperand(const Instruction& insn, u32 which);
 
     TranslateOutcome Fail(std::string msg);
 
@@ -108,7 +111,7 @@ private:
     TranslateOutcome TranslateFloatAlu(const Instruction& insn, u32 opcode,
                                        const GuardState& guard);
     TranslateOutcome TranslateFsetp(const Instruction& insn, u32 opcode, const GuardState& guard);
-    TranslateOutcome TranslateMufu(const Instruction& insn, const GuardState& guard);
+    TranslateOutcome TranslateMufu(const Instruction& insn, u32 opcode, const GuardState& guard);
     TranslateOutcome TranslateConvert(const Instruction& insn, u32 opcode,
                                       const GuardState& guard);
     TranslateOutcome TranslateHalfAlu(const Instruction& insn, u32 opcode,

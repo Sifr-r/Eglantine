@@ -185,6 +185,18 @@ fn built_in(console: ConsoleId, part: ThemeComponent) -> ComponentStyle {
         (Ds | Dsi, Play) => surface(0x2858bd, 0xffffff, None, None),
         (Nintendo3Ds, Shell | Toolbar | LibraryTile | Preview | ConsoleTab) => surface(0xf2eee8, 0x43292f, Some(0x94263b), Some(0xfffdf7)),
         (Nintendo3Ds, Play) => surface(0x94263b, 0xffffff, None, None),
+        (GameCube, Shell) => surface(0x14112b, 0xf2f0ff, None, None),
+        (GameCube, ConsoleTab | Toolbar) => surface_with_radius(0x231e47, 0xf2f0ff, Some(0x9b8cff), Some(0x322c63), 8),
+        (GameCube, LibraryList) => surface_with_radius(0x1d183d, 0xf2f0ff, Some(0x9b8cff), Some(0x2f285e), 10),
+        (GameCube, LibraryTile) => surface_with_radius(0x231e47, 0xf2f0ff, Some(0x9b8cff), Some(0x322c63), 10),
+        (GameCube, Preview) => surface_with_radius(0x1c173a, 0xf2f0ff, Some(0x9b8cff), Some(0x2a2454), 12),
+        (GameCube, Play) => surface_with_radius(0x16794b, 0xffffff, None, None, 10),
+        (Wii, Shell) => surface(0xe8eef4, 0x1c2b3a, None, None),
+        (Wii, ConsoleTab | Toolbar) => surface_with_radius(0xffffff, 0x1c2b3a, Some(0x0077b6), Some(0xdcf1fc), 14),
+        (Wii, LibraryTile) => surface_with_radius(0xffffff, 0x1c2b3a, Some(0x0077b6), Some(0xe1f4fd), 18),
+        (Wii, LibraryList) => surface_with_radius(0xffffff, 0x1c2b3a, Some(0x0077b6), Some(0xe1f4fd), 14),
+        (Wii, Preview) => surface_with_radius(0xf7fafd, 0x1c2b3a, Some(0x0077b6), Some(0xdcf1fc), 18),
+        (Wii, Play) => surface_with_radius(0x0077b6, 0xffffff, None, None, 18),
         _ => ComponentStyle::default(),
     }
 }

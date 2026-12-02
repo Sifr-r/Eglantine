@@ -177,3 +177,22 @@ fn switch_and_switch2_have_distinct_accessible_palettes() {
     assert_ne!(sw1_tile.focus, sw2_tile.focus);
     assert!(sw1_tile.radius < sw2_tile.radius);
 }
+
+#[test]
+fn gamecube_and_wii_have_distinct_accessible_palettes() {
+    let theme = Theme::default();
+    theme.validate().unwrap();
+
+    let gc_shell = theme.component(Some(ConsoleId::GameCube), ThemeComponent::Shell);
+    let wii_shell = theme.component(Some(ConsoleId::Wii), ThemeComponent::Shell);
+    assert_ne!(gc_shell.background, wii_shell.background);
+
+    let gc_tile = theme.component(Some(ConsoleId::GameCube), ThemeComponent::LibraryTile);
+    let wii_tile = theme.component(Some(ConsoleId::Wii), ThemeComponent::LibraryTile);
+    assert_ne!(gc_tile.focus, wii_tile.focus);
+    assert!(wii_tile.radius > gc_tile.radius);
+
+    let gc_play = theme.component(Some(ConsoleId::GameCube), ThemeComponent::Play);
+    let wii_play = theme.component(Some(ConsoleId::Wii), ThemeComponent::Play);
+    assert_ne!(gc_play.background, wii_play.background);
+}

@@ -186,7 +186,7 @@ If you are using the `UNIX Makefiles` or `Visual Studio 17 2022` as `<GENERATOR>
 cmake --build build
 ```
 
-The desktop build places `eglantine` (GPUI), `eden-cli` (Switch 1 and classic SDL host), and `eden-nx2` (Switch 2 SDL host) in `build/bin/`. On Windows, each executable has an `.exe` suffix. The macOS release workflow bundles all three executables in `eglantine.app/Contents/MacOS/`.
+The desktop build places `eglantine` (the GPUI desktop executable) in `build/bin/` and its core shared modules (`eglantine_nx1`, `eglantine_nx2`, `eglantine_dolphin`) in `build/bin/cores/`. On Windows, the executable has an `.exe` suffix and the core modules have a `.dll` suffix. The macOS release workflow bundles `eglantine` in `eglantine.app/Contents/MacOS/` and the core `.dylib` modules in `eglantine.app/Contents/MacOS/cores/`.
 
 ## Scripts
 

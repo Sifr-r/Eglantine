@@ -159,20 +159,25 @@ jobs:
         shell: bash
         run: |
           ccache --zero-stats
-          cmake --build build/release --target eglantine yuzu-cmd eden-nx2 --parallel
+          cmake --build build/release --target eglantine --parallel
           ccache --show-stats
 
-      # Self-contained app bundle containing the GPUI shell (`eglantine`) and SDL hosts (`eden-cli`, `eden-nx2`).
+      # Self-contained app bundle containing the GPUI shell (`eglantine`) and core modules (`cores/`).
       # Ad-hoc signed, not notarized.
       - name: Package macOS app
         shell: bash
         run: |
           set -euo pipefail
           app=build/release/bin/eglantine.app
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+          mkdir -p "$app/Contents/MacOS/cores" "$app/Contents/Frameworks" "$app/Contents/Resources"
           cp build/release/bin/eglantine "$app/Contents/MacOS/eglantine"
-          cp build/release/bin/eden-cli "$app/Contents/MacOS/eden-cli"
-          cp build/release/bin/eden-nx2 "$app/Contents/MacOS/eden-nx2"
+          cp build/release/bin/cores/*.dylib "$app/Contents/MacOS/cores/"
+          if [ -d build/release/bin/Sys ]; then
+            cp -R build/release/bin/Sys "$app/Contents/MacOS/Sys"
+          fi
+          if [ -f build/release/bin/nx2_switches.txt ]; then
+            cp build/release/bin/nx2_switches.txt "$app/Contents/MacOS/nx2_switches.txt"
+          fi
           if [ -f dist/eglantine.icns ]; then
             cp dist/eglantine.icns "$app/Contents/Resources/eglantine.icns"
           fi
@@ -180,10 +185,14 @@ jobs:
             mkdir -p "$app/Contents/Resources/licenses"
             cp -R build/release/bin/licenses/classic "$app/Contents/Resources/licenses/"
           fi
+          if [ -d build/release/bin/licenses/dolphin ]; then
+            mkdir -p "$app/Contents/Resources/licenses"
+            cp -R build/release/bin/licenses/dolphin "$app/Contents/Resources/licenses/"
+          fi
           test -x "$app/Contents/MacOS/eglantine"
-          test -x "$app/Contents/MacOS/eden-cli"
-          test -x "$app/Contents/MacOS/eden-nx2"
-          for binary in "$app/Contents/MacOS/eglantine" "$app/Contents/MacOS/eden-cli" "$app/Contents/MacOS/eden-nx2"; do
+          test -f "$app/Contents/MacOS/cores/eglantine_nx1.dylib"
+          test -f "$app/Contents/MacOS/cores/eglantine_nx2.dylib"
+          for binary in "$app/Contents/MacOS/eglantine" "$app/Contents/MacOS/cores/"*.dylib; do
             test "$(lipo -archs "$binary")" = arm64
           done
           binaries=$(find "$app/Contents" -type f \( -perm -u+x -o -name '*.dylib' \) \
@@ -195,9 +204,10 @@ jobs:
               done
           done
           # Libraries that load their dependencies through @rpath find them in the bundle.
-          for program in eglantine eden-cli eden-nx2; do
-            install_name_tool -add_rpath @executable_path/../Frameworks \
-              "$app/Contents/MacOS/$program" 2> /dev/null
+          install_name_tool -add_rpath @executable_path/../Frameworks \
+            "$app/Contents/MacOS/eglantine" 2> /dev/null
+          for corelib in "$app/Contents/MacOS/cores/"*.dylib; do
+            install_name_tool -add_rpath @loader_path/../../Frameworks "$corelib" 2> /dev/null
           done
           leaks=$(for binary in $binaries; do
             otool -L "$binary" | grep -E '^\s+/(opt/homebrew|usr/local)/'
@@ -214,9 +224,7 @@ jobs:
           codesign --force --deep --sign - "$app"
           if [ -f dist/eglantine.entitlements ]; then
             codesign --force --sign - --entitlements dist/eglantine.entitlements \
-              "$app/Contents/MacOS/eden-cli"
-            codesign --force --sign - --entitlements dist/eglantine.entitlements \
-              "$app/Contents/MacOS/eden-nx2"
+              "$app/Contents/MacOS/eglantine"
             codesign --force --sign - --entitlements dist/eglantine.entitlements "$app"
           fi
           codesign --verify --deep --strict "$app"

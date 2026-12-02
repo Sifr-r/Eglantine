@@ -6,21 +6,21 @@ Entry points: `rust/apps/eglantine_gpui/src/main.rs`, `src/yuzu_cmd/yuzu.cpp`, `
 
 | CMake Target | Output (`build/bin/`) | Role |
 |---|---|---|
-| `eglantine` (`eglantine-gpui` alias) | `eglantine` | Default GPUI desktop shell (`ENABLE_GPUI=ON`) |
-| `yuzu-cmd` | `eden-cli` | Switch 1 / classic SDL host (`EGLANTINE_CORE_NX1`, `nx1_*`), GPUI metadata/content/controller backend, CLI Switch 2 auto-dispatcher |
-| `eden-nx2` | `eden-nx2` | Switch 2 SDL host (`EGLANTINE_CORE_NX2`, `nx2_*`, omits classic runtime), NX2 lab runner |
-| `eden-dolphin` | `eden-dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii gameplay host (`src/emulation/dolphin/`, `externals/dolphin/`) |
+| `eglantine` (`eglantine-gpui` alias) | `eglantine` | Single desktop GPUI executable (`ENABLE_GPUI=ON`), self-dispatches `--core-worker <nx1\|nx2\|dolphin>` |
+| `eglantine-core-nx1` | `cores/eglantine_nx1` | Switch 1 / classic / Libretro shared core module (`EGLANTINE_CORE_NX1`, `nx1_*`), GPUI metadata/content/controller backend, CLI Switch 2 auto-dispatcher |
+| `eglantine-core-nx2` | `cores/eglantine_nx2` | Switch 2 shared core module (`EGLANTINE_CORE_NX2`, `nx2_*`, omits classic runtime), NX2 lab runner |
+| `eglantine-core-dolphin` | `cores/eglantine_dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii shared core module (`src/emulation/dolphin/`, `externals/dolphin/`) |
 
 ## GPUI Desktop Frontend (`rust/apps/eglantine_gpui/`)
 
-GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`, `-u`/`--user`) in an isolated Cargo workspace (`rust/apps/eglantine_gpui/Cargo.toml`). It launches `eden-cli` for Switch 1, classic games, and Cemu (Libretro), `eden-nx2` for Switch 2, and `eden-dolphin` for GameCube and Wii.
+GPUI owns the single desktop executable (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`, `-u`/`--user`) in an isolated Cargo workspace (`rust/apps/eglantine_gpui/Cargo.toml`). When invoked with `--core-worker <nx1|nx2|dolphin>`, `eglantine` loads the matching `cores/eglantine_{nx1,nx2,dolphin}` shared library (`eglantine_core_main`) and runs that core in an isolated worker process. Switch 1, classic games, and Cemu (Libretro) run on `nx1`, Switch 2 runs on `nx2`, and GameCube/Wii run on `dolphin`.
 
 | Module(s) | Responsibility |
 |---|---|
 | `main.rs`, `shell.rs`, `shell_effects.rs`, `views.rs`, `navigation.rs` | Startup and CLI, shell state and actions, asynchronous effects, views and overlays, and spatial focus navigation |
 | `settings_catalog.rs` | Group names and contextual help for settings categories, options, and actions |
-| `console_navigation.rs`, `console_views.rs` | Catalog and per-console selection, filter and scroll state, console rail and family library layouts |
-| `controller.rs` | Controller shell navigation (`gilrs` + `eden-cli --gpui-controller` Switch 2 BLE/USB bridge) + remappable Home fallback + Windows `os_text_scale()` |
+| `console_navigation.rs`, `console_views.rs`, `gamecube_home.rs`, `wii_home.rs` | Catalog and per-console selection, filter and scroll state, console rail, family library layouts, and GameCube IPL / Wii System Menu frontends |
+| `controller.rs` | Controller shell navigation (`gilrs` + `eglantine --core-worker nx1 --gpui-controller` Switch 2 BLE/USB bridge) + remappable Home fallback + Windows `os_text_scale()` |
 | `appearance.rs`, `theme.rs` | GPUI theme editor and the shared theme API re-export ([theme guide](../content/user/GpuiThemes.md)) |
 | `rust/crates/eglantine_library/src/lib.rs` | Stable console IDs, catalog order, and default layout families |
 | `rust/crates/eglantine_theme/src/lib.rs`, `components.rs` | Theme manifest validation, component style resolution, and console palettes |
@@ -29,20 +29,20 @@ GPUI owns the desktop shell (`--safe-theme`, `-f`/`--fullscreen`, `-g`/`--game`,
 | `nintendo_game.rs` | Identifies GameCube, Wii, and Wii U files with bounded header checks shared by scanning and direct launch |
 | `cover_art.rs` | On-demand online cover lookup, image validation, and custom cover caching |
 | `emulator_config.rs` | Desktop settings, one-time `qt-config.ini` import, and per-game launch overrides including `CoreBackend` |
-| `session.rs`, `host_tool.rs`, `content.rs` | Resolves `eden-cli` vs `eden-nx2` (`executable_for_core`, `resolve_core`), supervises pipes (`gpui_session.{h,cpp}`, `gpui_controller.{h,cpp}`), and runs one-shot metadata/content ops (`gpui_library.{h,cpp}`, `gpui_content.{h,cpp}`) on `eden-cli` |
+| `core_worker.rs`, `session.rs`, `host_tool.rs`, `content.rs` | Resolves `CoreWorker` (`Nx1`, `Nx2`, `Dolphin`), loads `cores/eglantine_{nx1,nx2,dolphin}` in `--core-worker` mode, supervises pipes (`gpui_session.{h,cpp}`, `gpui_controller.{h,cpp}`), and runs one-shot metadata/content ops (`gpui_library.{h,cpp}`, `gpui_content.{h,cpp}`) on `--core-worker nx1` |
 
-- **Library discovery & core routing:** The shell requests asynchronous `eden-cli --gpui-library` scans (`--gpui-content` and `--gpui-controller` also stay on `eden-cli`). C++ owns traversal, file validation, and metadata discovery (`nx1`'s preserved loader/NUP/metadata layer). The bounded `emulation/classic/cartridge` probe identifies GB, GBC, and GBA library entries and extracts ROM header metadata. The native loader extracts Switch/Switch 2 NACP metadata and tags Switch generations when program metadata confirms them. `parse_system_console()` + `resolve_core()` route confirmed Switch 2 titles to `eden-nx2` and Switch 1 / unclassified / classic entries to `eden-cli`, honoring per-game `CoreBackend` (`Auto`, `Nx1`, `Nx2`) overrides.
+- **Library discovery & core routing:** The shell requests asynchronous `eglantine --core-worker nx1 --gpui-library` scans (`--gpui-content` and `--gpui-controller` also run on `--core-worker nx1`). C++ owns traversal, file validation, and metadata discovery (`nx1`'s preserved loader/NUP/metadata layer). The bounded `emulation/classic/cartridge` probe identifies GB, GBC, and GBA library entries and extracts ROM header metadata. The native loader extracts Switch/Switch 2 NACP metadata and tags Switch generations when program metadata confirms them. `parse_system_console()` + `resolve_core()` route confirmed Switch 2 titles to `--core-worker nx2` and Switch 1 / unclassified / classic entries to `--core-worker nx1`, honoring per-game `CoreBackend` (`Auto`, `Nx1`, `Nx2`) overrides.
 - **Settings drawer:** Value menus support keyboard and controller selection. Per-game menus offer **Use global setting** to remove an override. Hover and focused-row descriptions use the same catalog text. Appearance edits preview in a draft until applied.
 - **Cover art:** On Home or in the library, open **Pull cover art** for titles without covers. Search by title, supply an HTTPS image URL, choose a local image, or pull all missing covers. Online lookup runs through `curl`. Validated PNG, JPEG, or WebP images are cached locally.
-- **In-window gameplay (Windows):** When `EGLANTINE_GPUI_PARENT_HWND` and `EGLANTINE_GPUI_VIEWPORT` are set, `eden-cli` / `eden-nx2` attaches its Switch or classic SDL3 window as a `WS_CHILD` viewport inside the Eglantine GPUI window (`src/yuzu_cmd/emu_window/embedded_window.{h,cpp}`) and resizes via the `set_viewport` session command, keeping an in-window top bar with Emulation settings, Pause/Resume, Fullscreen, and Close Game. Desktop startup disables GPUI's DirectComposition path because its topmost surface covers the SDL child window.
+- **In-window gameplay (Windows):** When `EGLANTINE_GPUI_PARENT_HWND` and `EGLANTINE_GPUI_VIEWPORT` are set, the `--core-worker` process attaches its Switch, classic, or Dolphin window as a `WS_CHILD` viewport inside the Eglantine GPUI window (`src/yuzu_cmd/emu_window/embedded_window.{h,cpp}`, `src/emulation/dolphin/platform_window.cpp`) and resizes via the `set_viewport` session command, keeping an in-window top bar with Emulation settings, Pause/Resume, Fullscreen, and Close Game. Desktop startup disables GPUI's DirectComposition path because its topmost surface covers the SDL child window.
 - **Nintendo disc and executable discovery**. Add a library folder or use **Open File**. The library scan considers ISO, GCM, RVZ, WIA, WBFS, GCZ, CISO, and DOL for GameCube and Wii, and WUD, WUX, RPX, WUA, and WUHB for Wii U. The GPUI probe checks file signatures before listing or launching a title. Select the console in **All systems** to browse its games.
-- **Tests:** `cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml` (add `--no-default-features --lib` for GPUI-free unit tests); `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eden-cli.exe`, `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eden-nx2.exe`, and `python -I src/emulation/dolphin/tests/dolphin_session.py build/bin/eden-dolphin.exe`.
+- **Tests:** `cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml` (add `--no-default-features --lib` for GPUI-free unit tests); `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eglantine.exe --core nx1`, `python -I src/yuzu_cmd/tests/gpui_session.py build/bin/eglantine.exe --core nx2`, and `python -I src/emulation/dolphin/tests/dolphin_session.py build/bin/eglantine.exe`.
 
 ### Embedded Nintendo cores
 
-GameCube and Wii titles run natively in-app via `eden-dolphin` (`src/emulation/dolphin/`, compiled from upstream Dolphin `2606a` via `externals/dolphin/` when `ENABLE_DOLPHIN_RUNTIME=ON`). Upstream `Data/Sys` is staged as `Sys` beside `eden-dolphin`, and per-profile saves, NAND, and config live under `<EdenDir>/dolphin/profiles/<profile>`.
+GameCube and Wii titles run natively in-app via `eglantine --core-worker dolphin` (`cores/eglantine_dolphin`, compiled from upstream Dolphin `2606a` via `externals/dolphin/` when `ENABLE_DOLPHIN_RUNTIME=ON`). Upstream `Data/Sys` is staged as `Sys` beside `eglantine`, and per-profile saves, NAND, and config live under `<EdenDir>/dolphin/profiles/<profile>`.
 
-The desktop Libretro host (`eden-cli` with `EGLANTINE_GPUI_LIBRETRO=cemu`) is reserved for Cemu (Wii U). Place `cemu_libretro.dll` (or the platform library suffix on Linux and macOS) in the `cores` folder beside `eden-cli`. The host requires an OpenGL 4.5 core context. [Cemu core](https://docs.libretro.com/library/cemu/)
+The desktop Libretro host (`eglantine --core-worker nx1` with `EGLANTINE_GPUI_LIBRETRO=cemu`) is reserved for Cemu (Wii U). Place `cemu_libretro.dll` (or the platform library suffix on Linux and macOS) in the `cores` folder beside `eglantine` (alongside `eglantine_nx1`, `eglantine_nx2`, and `eglantine_dolphin`). The host requires an OpenGL 4.5 core context. [Cemu core](https://docs.libretro.com/library/cemu/)
 
 The Cemu system root is `<EdenDir>/libretro/cemu/system` (containing a `Cemu` directory), and the per-profile save root is `<EdenDir>/libretro/cemu/saves/<profile>`.
 
@@ -85,12 +85,12 @@ The Cemu system root is `<EdenDir>/libretro/cemu/system` (containing a `Cemu` di
 - Uses Dynarmic with fastmem disabled when Android runs the ARM64 app through x86 translation. ARM64 devices use the normal core backend defaults.
 - Shares the app-external storage layout (`keys/`, `nand/`, `sdmc/`, `config/`); Android uses `Core::System`'s built-in default C++ applets (`SetDefaultAppletsIfMissing()`, with controller configuration handled in-app and no custom software keyboard, web browser, or NFC/amiibo cabinet applets).
 
-## `frontend_common` & SDL Hosts (`yuzu-cmd`, `eden-nx2`)
+## `frontend_common` & Core Modules (`eglantine-core-nx1`, `eglantine-core-nx2`)
 
 - **Discovery & formats:** `src/emulation/nx1/core/loader/loader.cpp` (preserved alongside `AppLoader_NUP` and `PlatformProfile`) owns extension recognition + separate desktop/Android game/external-content lists (`document_vfs.cpp` filters SAF scans with `Loader::GetFileExtensions(AndroidGame)`; `[loader-formats]`). Native NUP publishes a program ID once ExeFS has both `main` and `main.npdm`. `src/frontend_common/game_list_{discovery.h,metadata.{h,cpp}}` provide shared metadata (`frontend_common` splits into `nx1_frontend_common` with `ALIAS frontend_common` and `nx2_frontend_common`).
-- **CLI auto-dispatch (`src/yuzu_cmd/core_dispatch.{h,cpp}`, `launch_params.{h,cpp}`):** `eden-cli` supports `--core <nx1|nx2|auto>` and `EDEN_NX2_PLATFORM=switch1|switch2|1|2`. The last `--core` option controls selection. An invalid value or missing operand on that option fails before dispatch. Direct game launches on `eden-cli` probe title/update metadata via `YuzuCmd::ProbeSwitch2Platform()` and forward to sibling `eden-nx2` via `SpawnSiblingNx2()` when Switch 2 is confirmed (or `--core nx2`); `eden-nx2` rejects `--core nx1` and guards against re-exec loops.
+- **CLI auto-dispatch (`src/yuzu_cmd/core_dispatch.{h,cpp}`, `launch_params.{h,cpp}`):** `eglantine_nx1` supports `--core <nx1|nx2|auto>` and `EDEN_NX2_PLATFORM=switch1|switch2|1|2`. The last `--core` option controls selection. An invalid value or missing operand on that option fails before dispatch. Direct game launches on `--core-worker nx1` probe title/update metadata via `YuzuCmd::ProbeSwitch2Platform()` and forward to `eglantine --core-worker nx2` via `SpawnSiblingNx2()` when Switch 2 is confirmed (or `--core nx2`); `eglantine_nx2` rejects `--core nx1` and guards against re-exec loops.
 - **INI & play time:** `Config::WriteToIni()` (`config.cpp`) writes via unique temp file + flush/sync (`_commit`/`fsync`) + atomic rename (`[config_persistence]`). `PlayTimeManager` (`play_time_manager.{h,cpp}`) joins its worker before checking `modified` on destruction (`src/tests/frontend_common/play_time.cpp`).
-- **Auto-pair:** `eden-cli` / `eden-nx2` poll a single `Switch2AutoPair` instance ~1/s (`switch2_auto_pair=false` disables).
+- **Auto-pair:** `eglantine_nx1` / `eglantine_nx2` poll a single `Switch2AutoPair` instance ~1/s (`switch2_auto_pair=false` disables).
 
 ## Game Boy runtime
 
@@ -105,7 +105,7 @@ The Cemu system root is `<EdenDir>/libretro/cemu/system` (containing a `Cemu` di
 | `externals/mgba/CMakeLists.txt`, `cpmfile.json` | Pinned mGBA build configuration, archive digest, and notice staging |
 | `dist/classic_runtime_sources.txt` | Sources and rebuild instructions shipped beside the upstream license notices |
 
-- Desktop builds enable `ENABLE_CLASSIC_RUNTIME` on `eden-cli` (`eden-nx2` omits `classic_session`/`classic_runtime`). Use `-DENABLE_CLASSIC_RUNTIME=OFF` for a desktop build without embedded Game Boy gameplay. `eden-cli` sends raw GB, GBC, and GBA files to the classic session before Switch initialization.
+- Desktop builds enable `ENABLE_CLASSIC_RUNTIME` on `eglantine-core-nx1` (`eglantine-core-nx2` omits `classic_session`/`classic_runtime`). Use `-DENABLE_CLASSIC_RUNTIME=OFF` for a desktop build without embedded Game Boy gameplay. `eglantine_nx1` sends raw GB, GBC, and GBA files to the classic session before Switch initialization.
 - Saves use `<EdenDir>/classic/saves/<profile>/<system>/<rom-sha256>.sav`. The host snapshots battery state during play and on pause, then flushes final battery state after stopping. ROM files are opened read-only.
 - Windows archives include `licenses/classic` from the staged binary folder. Linux tarballs include the same directory, and AppImages and installs use `share/licenses/eglantine/classic`. The sources file records how to rebuild with a replacement mGBA checkout.
 - Tests use generated cartridge fixtures in `src/tests/emulation` and the GPUI host protocol harness. Android remains on its native Switch session path.

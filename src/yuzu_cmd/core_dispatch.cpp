@@ -277,28 +277,19 @@ DispatchResult SpawnSiblingNx2(int argc, char* const argv[], const wchar_t* cons
 #if defined(EGLANTINE_CORE_NX1) && !defined(EGLANTINE_CORE_NX2)
     const char* argv0 = (argc > 0 && argv != nullptr) ? argv[0] : nullptr;
     const auto self_path = GetCurrentExecutablePath(argv0);
-#ifdef _WIN32
-    const auto sibling_name = L"eden-nx2.exe";
-#else
-    const auto sibling_name = "eden-nx2";
-#endif
-    const auto sibling =
-        self_path.has_parent_path() ? self_path.parent_path() / sibling_name
-                                    : std::filesystem::path{sibling_name};
 
     std::error_code ec;
-    if (sibling.has_parent_path() && !std::filesystem::exists(sibling, ec)) {
+    if (self_path.empty() || !std::filesystem::exists(self_path, ec)) {
         return {false, 1,
-                fmt::format("Sibling NX2 executable not found: {}",
-                            Common::FS::PathToUTF8String(sibling))};
-    }
-    if (!self_path.empty() && std::filesystem::equivalent(self_path, sibling, ec)) {
-        return {false, 1, "Refusing to re-exec: sibling NX2 resolves to the current executable"};
+                fmt::format("Eglantine host executable not found: {}",
+                            Common::FS::PathToUTF8String(self_path))};
     }
 
 #ifdef _WIN32
     std::wstring cmdline;
-    AppendQuotedWindowsArg(cmdline, sibling.wstring());
+    AppendQuotedWindowsArg(cmdline, self_path.wstring());
+    AppendQuotedWindowsArg(cmdline, L"--core-worker");
+    AppendQuotedWindowsArg(cmdline, L"nx2");
     for (int i = 1; i < argc; ++i) {
         if (argv_w != nullptr && argv_w[i] != nullptr) {
             AppendQuotedWindowsArg(cmdline, argv_w[i]);
@@ -323,7 +314,7 @@ DispatchResult SpawnSiblingNx2(int argc, char* const argv[], const wchar_t* cons
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     const DWORD flags = job != nullptr ? CREATE_SUSPENDED : 0;
-    if (!CreateProcessW(sibling.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags, nullptr,
+    if (!CreateProcessW(self_path.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags, nullptr,
                         nullptr, &si, &pi)) {
         const DWORD err = GetLastError();
         if (job != nullptr) {
@@ -331,7 +322,7 @@ DispatchResult SpawnSiblingNx2(int argc, char* const argv[], const wchar_t* cons
         }
         return {false, 1,
                 fmt::format("Failed to launch {} (Win32 error {})",
-                            Common::FS::PathToUTF8String(sibling), err)};
+                            Common::FS::PathToUTF8String(self_path), err)};
     }
     if (job != nullptr) {
         if (!AssignProcessToJobObject(job, pi.hProcess)) {
@@ -351,28 +342,32 @@ DispatchResult SpawnSiblingNx2(int argc, char* const argv[], const wchar_t* cons
     return {true, static_cast<int>(exit_code), {}};
 #else
     (void)argv_w;
-    std::string sibling_str = sibling.string();
+    std::string self_str = self_path.string();
+    std::string flag = "--core-worker";
+    std::string core_name = "nx2";
     std::vector<char*> exec_argv;
-    exec_argv.reserve(static_cast<std::size_t>(argc) + 1);
-    exec_argv.push_back(sibling_str.data());
+    exec_argv.reserve(static_cast<std::size_t>(argc) + 3);
+    exec_argv.push_back(self_str.data());
+    exec_argv.push_back(flag.data());
+    exec_argv.push_back(core_name.data());
     for (int i = 1; i < argc; ++i) {
         exec_argv.push_back(argv[i]);
     }
     exec_argv.push_back(nullptr);
 
     std::fflush(nullptr);
-    if (sibling.has_parent_path()) {
-        execv(sibling_str.c_str(), exec_argv.data());
+    if (self_path.has_parent_path()) {
+        execv(self_str.c_str(), exec_argv.data());
     } else {
-        execvp(sibling_str.c_str(), exec_argv.data());
+        execvp(self_str.c_str(), exec_argv.data());
     }
-    return {false, 1, fmt::format("Failed to execute {}: {}", sibling_str, std::strerror(errno))};
+    return {false, 1, fmt::format("Failed to execute {}: {}", self_str, std::strerror(errno))};
 #endif
 #else
     (void)argc;
     (void)argv;
     (void)argv_w;
-    return {false, 1, "eden-nx2 cannot re-exec eden-nx2"};
+    return {false, 1, "nx2 core worker cannot re-exec nx2"};
 #endif
 }
 

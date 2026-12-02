@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::core_worker::{CoreWorker, WORKER_FLAG};
 use crate::emulator_config::CoreBackend;
 use serde::Deserialize;
 use std::ffi::OsStr;
@@ -58,45 +59,28 @@ struct Envelope {
     event: Event,
 }
 
-pub fn executable_name_for_core(core: CoreBackend) -> String {
-    let stem = match core {
-        CoreBackend::Nx2 => "eden-nx2",
-        CoreBackend::Auto | CoreBackend::Nx1 => "eden-cli",
-    };
-    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+pub fn worker_for_core(core: CoreBackend) -> CoreWorker {
+    match core {
+        CoreBackend::Nx2 => CoreWorker::Nx2,
+        CoreBackend::Auto | CoreBackend::Nx1 => CoreWorker::Nx1,
+    }
 }
 
-pub fn executable_for_core_from(current_exe: &Path, core: CoreBackend) -> PathBuf {
-    current_exe.with_file_name(executable_name_for_core(core))
+pub fn worker_command_from(current_exe: &Path, worker: CoreWorker) -> (PathBuf, Command) {
+    let mut command = Command::new(current_exe);
+    command.arg(WORKER_FLAG).arg(worker.as_str());
+    (current_exe.to_path_buf(), command)
 }
 
-pub fn executable_for_core(core: CoreBackend) -> Result<PathBuf, String> {
+pub fn worker_command(worker: CoreWorker) -> Result<(PathBuf, Command), String> {
     std::env::current_exe()
         .map_err(|error| error.to_string())
-        .map(|current| executable_for_core_from(&current, core))
-}
-
-pub fn executable_name_for_dolphin() -> String {
-    format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
-}
-
-pub fn executable_for_dolphin_from(current_exe: &Path) -> PathBuf {
-    current_exe.with_file_name(executable_name_for_dolphin())
-}
-
-pub fn executable_for_dolphin() -> Result<PathBuf, String> {
-    std::env::current_exe()
-        .map_err(|error| error.to_string())
-        .map(|current| executable_for_dolphin_from(&current))
-}
-
-pub(crate) fn executable() -> Result<PathBuf, String> {
-    executable_for_core(CoreBackend::Nx1)
+        .map(|current| worker_command_from(&current, worker))
 }
 
 pub(crate) fn run(args: &[&OsStr], timeout: Duration, mut event: impl FnMut(Event) -> Result<(), String>) -> Result<(), String> {
-    let executable = executable()?;
-    let mut child = Command::new(&executable).args(args).stdin(Stdio::piped())
+    let (executable, mut command) = worker_command(CoreWorker::Nx1)?;
+    let mut child = command.args(args).stdin(Stdio::piped())
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         .map_err(|error| format!("Could not start {}: {error}", executable.display()))?;
     let stdout = child.stdout.take().expect("piped host stdout");
@@ -170,43 +154,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn executable_for_core_resolves_sibling_binaries_with_exe_suffix() {
+    fn worker_command_targets_current_exe_with_core_worker_flag() {
         let current = Path::new("/opt/eglantine/bin")
             .join(format!("eglantine{}", std::env::consts::EXE_SUFFIX));
-        let nx1 = executable_for_core_from(&current, CoreBackend::Nx1);
-        let auto = executable_for_core_from(&current, CoreBackend::Auto);
-        let nx2 = executable_for_core_from(&current, CoreBackend::Nx2);
 
-        assert_eq!(nx1.parent(), current.parent());
-        assert_eq!(nx2.parent(), current.parent());
-        assert_eq!(
-            nx1.file_name().unwrap().to_string_lossy(),
-            format!("eden-cli{}", std::env::consts::EXE_SUFFIX)
-        );
-        assert_eq!(auto, nx1);
-        assert_eq!(
-            nx2.file_name().unwrap().to_string_lossy(),
-            format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
-        );
+        for (worker, expected_core) in [
+            (worker_for_core(CoreBackend::Nx1), "nx1"),
+            (worker_for_core(CoreBackend::Auto), "nx1"),
+            (worker_for_core(CoreBackend::Nx2), "nx2"),
+            (CoreWorker::Dolphin, "dolphin"),
+        ] {
+            let (exe, cmd) = worker_command_from(&current, worker);
+            assert_eq!(exe, current);
+            assert_eq!(cmd.get_program(), current.as_os_str());
+            let args: Vec<_> = cmd
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args, vec!["--core-worker", expected_core]);
+        }
 
-        let live_nx1 = executable_for_core(CoreBackend::Nx1).unwrap();
-        let live_nx2 = executable_for_core(CoreBackend::Nx2).unwrap();
-        assert_eq!(live_nx1.parent(), live_nx2.parent());
-        assert_eq!(
-            live_nx1.file_name().unwrap().to_string_lossy(),
-            format!("eden-cli{}", std::env::consts::EXE_SUFFIX)
-        );
-        assert_eq!(
-            live_nx2.file_name().unwrap().to_string_lossy(),
-            format!("eden-nx2{}", std::env::consts::EXE_SUFFIX)
-        );
-
-        let dolphin = executable_for_dolphin_from(&current);
-        assert_eq!(dolphin.parent(), current.parent());
-        assert_eq!(
-            dolphin.file_name().unwrap().to_string_lossy(),
-            format!("eden-dolphin{}", std::env::consts::EXE_SUFFIX)
-        );
+        let live = worker_command(CoreWorker::Nx1).unwrap();
+        assert_eq!(live.0, std::env::current_exe().unwrap());
     }
 
     #[test]

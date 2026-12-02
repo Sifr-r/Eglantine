@@ -59,7 +59,7 @@ class DolphinSessionTests(unittest.TestCase):
         diagnostics = self.root / "dolphin.stderr"
         stderr = diagnostics.open("wb")
         self.addCleanup(stderr.close)
-        cmd = [str(DOLPHIN_BIN), "--gpui-session"]
+        cmd = [str(DOLPHIN_BIN), "--core-worker", "dolphin", "--gpui-session"]
         if null_render:
             cmd.append("--null-render")
         if game_path is not None:
@@ -253,7 +253,7 @@ class DolphinSessionTests(unittest.TestCase):
             (scan_dir / f"sample_{ext}.{ext}").write_bytes(b"\x00" * 32)
 
         lib_res = subprocess.run(
-            [str(CLI_BIN), "--gpui-library", str(scan_dir), "--shallow"],
+            [str(CLI_BIN), "--core-worker", "nx1", "--gpui-library", str(scan_dir), "--shallow"],
             input="",
             capture_output=True,
             encoding="utf-8",
@@ -270,7 +270,7 @@ class DolphinSessionTests(unittest.TestCase):
 
         env = dict(os.environ, EGLANTINE_GPUI_LIBRETRO="dolphin")
         rej_res = subprocess.run(
-            [str(CLI_BIN), "--gpui-session", "-g", "dummy.iso"],
+            [str(CLI_BIN), "--core-worker", "nx1", "--gpui-session", "-g", "dummy.iso"],
             input="",
             capture_output=True,
             encoding="utf-8",
@@ -287,9 +287,9 @@ class DolphinSessionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Eglantine Dolphin GPUI session tests")
-    parser.add_argument("dolphin_bin", type=Path, help="Path to eden-dolphin executable")
-    parser.add_argument("--cli", type=Path, default=None, help="Optional path to eden-cli executable")
+    parser.add_argument("eglantine_bin", type=Path, help="Path to eglantine executable")
+    parser.add_argument("--cli", type=Path, default=None, help="Optional path to eglantine executable for NX1 checks")
     ns, remaining = parser.parse_known_args()
-    DOLPHIN_BIN = ns.dolphin_bin.resolve()
-    CLI_BIN = ns.cli.resolve() if ns.cli else None
+    DOLPHIN_BIN = ns.eglantine_bin.resolve()
+    CLI_BIN = ns.cli.resolve() if ns.cli else DOLPHIN_BIN
     unittest.main(argv=[sys.argv[0]] + remaining)

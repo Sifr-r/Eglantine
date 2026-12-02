@@ -284,10 +284,10 @@ endif()
 cmake_dependent_option(YUZU_ROOM "Enable dedicated room functionality" ON "NOT ANDROID" OFF)
 cmake_dependent_option(YUZU_ROOM_STANDALONE "Enable standalone room executable" ON "YUZU_ROOM" OFF)
 
-cmake_dependent_option(YUZU_CMD "Compile the eden-cli executable" ON "NOT ANDROID" OFF)
+cmake_dependent_option(YUZU_CMD "Compile the Switch 1 / classic / Libretro core module (eglantine_nx1 / eglantine_nx2)" ON "NOT ANDROID" OFF)
 cmake_dependent_option(ENABLE_GPUI "Build the Eglantine GPUI desktop frontend" ON "NOT ANDROID AND YUZU_CMD" OFF)
 cmake_dependent_option(ENABLE_CLASSIC_RUNTIME "Bundle the Game Boy runtime in the desktop gameplay host" ON "(YUZU_CMD OR YUZU_TESTS) AND NOT ANDROID AND NOT YUZU_STATIC_ROOM" OFF)
-cmake_dependent_option(ENABLE_DOLPHIN_RUNTIME "Build and bundle the embedded Dolphin GameCube/Wii gameplay host (eden-dolphin)" ON "YUZU_CMD AND NOT ANDROID AND NOT YUZU_STATIC_ROOM" OFF)
+cmake_dependent_option(ENABLE_DOLPHIN_RUNTIME "Build and bundle the embedded Dolphin GameCube/Wii core module (eglantine_dolphin)" ON "YUZU_CMD AND NOT ANDROID AND NOT YUZU_STATIC_ROOM" OFF)
 
 cmake_dependent_option(YUZU_CRASH_DUMPS "Compile crash dump (Minidump) support" OFF "WIN32 OR LINUX" OFF)
 option(ENABLE_SENTRY "Enable Sentry crash reporting in the desktop frontends" OFF)
@@ -559,6 +559,10 @@ function(create_target_directory_groups target_name)
     endforeach()
 endfunction()
 
+if (NOT YUZU_STATIC_ROOM)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # Platform-specific library requirements
 # Put these BEFORE EXTERNALS or Boost WILL die
 # =============================================
@@ -702,7 +706,7 @@ endif()
 add_subdirectory(src)
 
 if (ENABLE_GPUI)
-    if (NOT TARGET yuzu-cmd)
+    if (NOT TARGET eglantine-core-nx1)
         message(FATAL_ERROR "The GPUI frontend requires YUZU_CMD=ON")
     endif()
     find_program(CARGO_EXECUTABLE cargo REQUIRED)
@@ -710,12 +714,19 @@ if (ENABLE_GPUI)
     set(gpui_target_dir "${PROJECT_BINARY_DIR}/gpui-cargo")
     set(gpui_profile "$<IF:$<CONFIG:Debug>,debug,release>")
     set(gpui_binary "${gpui_target_dir}/${gpui_profile}/eglantine-gpui${CMAKE_EXECUTABLE_SUFFIX}")
+    set(gpui_core_deps eglantine-core-nx1)
+    if (TARGET eglantine-core-nx2)
+        list(APPEND gpui_core_deps eglantine-core-nx2)
+    endif()
+    if (TARGET eglantine-core-dolphin)
+        list(APPEND gpui_core_deps eglantine-core-dolphin)
+    endif()
     add_custom_target(eglantine ALL
         COMMAND "${CARGO_EXECUTABLE}" build --locked --manifest-path "${gpui_manifest}"
             --target-dir "${gpui_target_dir}" $<$<NOT:$<CONFIG:Debug>>:--release>
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${gpui_binary}" "$<TARGET_FILE_DIR:yuzu-cmd>/eglantine${CMAKE_EXECUTABLE_SUFFIX}"
-        DEPENDS yuzu-cmd
+            "${gpui_binary}" "${PROJECT_BINARY_DIR}/bin/eglantine${CMAKE_EXECUTABLE_SUFFIX}"
+        DEPENDS ${gpui_core_deps}
         VERBATIM
     )
     add_custom_target(eglantine-gpui DEPENDS eglantine)
@@ -727,8 +738,8 @@ if (ENABLE_DEBUG_TOOLS)
     add_subdirectory(tools/maxwell-ir)
 endif()
 
-if(TARGET yuzu-cmd)
-    set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT yuzu-cmd)
+if(TARGET eglantine)
+    set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT eglantine)
 endif()
 
 # Installation instructions

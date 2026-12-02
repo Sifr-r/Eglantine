@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use eglantine_gpui::{
+    session::TasState,
     software_keyboard::TextCheckFeedback,
     theme::{ComponentId, HomeMode, LibraryMode, PanelSide, Placement, ThemeComponent, ThemeStyle},
 };
@@ -20,10 +21,14 @@ use crate::{
 
 #[path = "console_views.rs"]
 mod console_views;
+#[path = "gamecube_home.rs"]
+mod gamecube_home;
 #[path = "rounded_image.rs"]
 mod rounded_image;
 #[path = "switch_home.rs"]
 mod switch_home;
+#[path = "wii_home.rs"]
+mod wii_home;
 
 use rounded_image::{inner_radius, rounded_cover_img};
 
@@ -70,7 +75,11 @@ impl Render for Shell {
             Some(eglantine_library::ConsoleId::Nintendo3Ds) => Some(143.0),
             _ => None,
         };
-        self.grid_columns = (grid_width / (family_tile.unwrap_or(tile) + f32::from(style.spacing))).floor().max(1.0) as usize;
+        self.grid_columns = if self.console == Some(eglantine_library::ConsoleId::Wii) {
+            wii_home::wii_columns(width)
+        } else {
+            (grid_width / (family_tile.unwrap_or(tile) + f32::from(style.spacing))).floor().max(1.0) as usize
+        };
 
         let active_session = self.session != Session::Idle;
         let content = if active_session {
@@ -78,6 +87,12 @@ impl Render for Shell {
         } else {
             match self.screen {
                 Screen::Home => self.home(window, cx, tile).into_any_element(),
+                Screen::Library if self.console == Some(eglantine_library::ConsoleId::GameCube) => {
+                    self.gamecube_view(window, cx).into_any_element()
+                }
+                Screen::Library if self.console == Some(eglantine_library::ConsoleId::Wii) => {
+                    self.wii_view(window, cx).into_any_element()
+                }
                 Screen::Library if self.console_layout().is_some() => self.console_library(window, cx).into_any_element(),
                 Screen::Library => self.library(cx, tile.min(210.0)).into_any_element(),
             }
@@ -101,7 +116,7 @@ impl Render for Shell {
         }
         let mut body = column().relative().size_full().child(content);
         if !active_session {
-            body = body.child(self.footer());
+            body = body.child(self.footer(window, cx));
         }
         root = root.child(body);
         if self.overlay != Overlay::None {
@@ -139,11 +154,29 @@ impl Shell {
         let style = &self.appearance.package().theme.style;
         let title = self.session_title();
         let home_key = self.settings.as_ref().map_or("F10", |config| config.home_key());
+        let tas_badge = if self.client.is_switch_session() {
+            match self.tas_status.state {
+                TasState::Recording => Some(format!("TAS REC {}f", self.tas_status.frame)),
+                TasState::Running => Some(format!(
+                    "TAS PLAY {}/{}f",
+                    self.tas_status.frame, self.tas_status.total_frames
+                )),
+                TasState::Stopped => None,
+            }
+        } else {
+            None
+        };
         let status: SharedString = match self.session {
             Session::Starting => "Starting…".into(),
-            Session::Running => format!("Running · {home_key} to pause").into(),
+            Session::Running => match tas_badge {
+                Some(badge) => format!("Running · {badge} · {home_key} to pause").into(),
+                None => format!("Running · {home_key} to pause").into(),
+            },
             Session::Pausing => "Pausing…".into(),
-            Session::Paused => "Paused".into(),
+            Session::Paused => match tas_badge {
+                Some(badge) => format!("Paused · {badge}").into(),
+                None => "Paused".into(),
+            },
             Session::Resuming => "Resuming…".into(),
             Session::Closing => "Closing…".into(),
             Session::Idle => "".into(),
@@ -153,6 +186,26 @@ impl Shell {
         } else {
             self.button(Target::PauseGame, "Pause", cx)
         };
+        let mut actions = row()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(self.button(Target::EmulationSettings, "Emulation settings", cx));
+        if self.client.is_switch_session() {
+            let rec_label = if self.tas_status.state == TasState::Recording {
+                "Stop Rec"
+            } else {
+                "Rec TAS"
+            };
+            let play_label = if self.tas_status.state == TasState::Running {
+                "Stop TAS"
+            } else {
+                "Play TAS"
+            };
+            actions = actions
+                .child(self.button(Target::TasRecordToggle, rec_label, cx))
+                .child(self.button(Target::TasPlayToggle, play_label, cx));
+        }
         let bar = row()
             .w_full()
             .h(px(crate::embed::GAME_TOP_BAR_HEIGHT))
@@ -173,11 +226,7 @@ impl Shell {
                     .child(div().text_sm().text_color(rgb(style.muted.0)).child(status)),
             )
             .child(
-                row()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .child(self.button(Target::EmulationSettings, "Emulation settings", cx))
+                actions
                     .child(pause_or_resume)
                     .child(self.button(
                         Target::Fullscreen,
@@ -463,11 +512,17 @@ impl Shell {
             .hover(|button| button.opacity(0.89))
     }
 
-    fn footer(&self) -> impl IntoElement {
-        if let Some(hw) = self.switch_hardware()
-            && self.session == Session::Idle
-        {
-            return self.switch_footer(hw).into_any_element();
+    fn footer(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        if self.session == Session::Idle {
+            if let Some(hw) = self.switch_hardware() {
+                return self.switch_footer(hw).into_any_element();
+            }
+            if self.console == Some(eglantine_library::ConsoleId::GameCube) {
+                return self.gamecube_footer().into_any_element();
+            }
+            if self.console == Some(eglantine_library::ConsoleId::Wii) {
+                return self.wii_footer(window, cx).into_any_element();
+            }
         }
         let style = &self.appearance.package().theme.style;
         let foreground = self.console_component(ThemeComponent::Shell).foreground;
@@ -559,6 +614,26 @@ impl Shell {
                             .child(self.overlay_button(Target::ToggleGbaColorCorrection, if self.gba_color_correction { "GBA LCD Color: On" } else { "GBA LCD Color: Off" }, cx))
                             .child(self.overlay_button(Target::ToggleGbaBlending, if self.gba_interframe_blending { "Frame Blend: On" } else { "Frame Blend: Off" }, cx)))
                         .child(self.overlay_button(Target::ResetGame, "Reset GBA", cx));
+                } else if self.client.is_switch_session() {
+                    let rec_label = if self.tas_status.state == TasState::Recording {
+                        format!("Stop & Save TAS ({}f)", self.tas_status.frame)
+                    } else {
+                        "Rec TAS".to_owned()
+                    };
+                    let play_label = if self.tas_status.state == TasState::Running {
+                        format!("Stop TAS ({}/{})", self.tas_status.frame, self.tas_status.total_frames)
+                    } else if self.tas_status.total_frames > 0 {
+                        format!("Play TAS ({}f)", self.tas_status.total_frames)
+                    } else {
+                        "Play TAS".to_owned()
+                    };
+                    panel = panel.child(
+                        row()
+                            .gap_2()
+                            .child(self.overlay_button(Target::TasRecordToggle, rec_label, cx))
+                            .child(self.overlay_button(Target::TasPlayToggle, play_label, cx))
+                            .child(self.overlay_button(Target::TasReset, "Reset TAS", cx)),
+                    );
                 }
                 panel
                     .child(self.overlay_button(Target::Restart, "Restart", cx))
