@@ -322,6 +322,8 @@ buildEdenEmulator (
 
       "-DENABLE_WERROR=OFF"
       "-DEGLANTINE_RUST_OFFLINE=ON"
+      # Dolphin source preparation clones over the network, which is disallowed in the Nix sandbox.
+      "-DENABLE_DOLPHIN_RUNTIME=OFF"
       # The plain legs turn this on for release and daily builds; keep it off
       # here. A package manager owns updates, and an in-app download would put a
       # tarball or AppImage inside a store-managed tree that the flake input

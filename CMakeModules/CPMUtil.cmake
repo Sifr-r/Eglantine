@@ -315,6 +315,9 @@ function(fetch_package)
 
     # Download
     set(file ${path_parent}/${base_filename})
+    if ("${file}" STREQUAL "${abs_path}")
+        set(file "${path_parent}/${base_filename}.cpm_download")
+    endif()
     cpm_download(${ARG_URL} ${file} ${ARG_HASH})
     echo("Downloaded ${base_filename}")
 

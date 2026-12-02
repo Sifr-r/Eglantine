@@ -5,6 +5,6 @@
 
 # do NOT use fd in scripts, PLEASE
 if [ "$#" -gt 0 ]; then
-    exec shellcheck "$@"
+    exec shellcheck --norc "$@"
 fi
-find tools -name "*.sh" -exec shellcheck {} +
+find tools -name "*.sh" -exec shellcheck --norc {} +
