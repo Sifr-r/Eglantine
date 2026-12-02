@@ -43,7 +43,7 @@ class ReleasePathTests(unittest.TestCase):
             data=(
                 b"ignore/with space.txt\0.Lab/tool.txt\0dist/title.keys\0Game.XcI.01\0"
                 b"dump/abcd0123456789ef-gfx-1234.bin\0rejected-012abc.bin\0data.NUP\0"
-                b"dist/Assets.car\0"
+                b"dist/Assets.car\0.codex-attachments/img.jpg\0"
             ),
         )
         self.assert_rejected(
@@ -56,6 +56,7 @@ class ReleasePathTests(unittest.TestCase):
             b"'rejected-012abc.bin': emulator capture",
             b"'data.NUP': console content archive",
             b"'dist/Assets.car': quarantined asset",
+            b"'.codex-attachments/img.jpg': private worktree path",
         )
 
     def test_incomplete_tree_input_is_rejected(self):

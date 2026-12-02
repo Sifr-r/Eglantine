@@ -236,6 +236,6 @@ truth. The efficient loop is:
    ("mechanics that break above 30 fps", "the first save only happens at the end of the
    first in-game day").
 
-Per AGENTS.md, console keys, firmware, game files and raw captures stay in local-only
+Console keys, firmware, game files and raw captures stay in local-only
 storage; the catalogue JSON, project trees and READMEs pulled for this card are under
 `ignore/recomp-gg/` and are not tracked.

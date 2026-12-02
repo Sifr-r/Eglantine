@@ -6,9 +6,9 @@ Entry points: `CMakeLists.txt`, `tools/README.md`, `.github/workflows/source-che
 
 | Tool / Interface | Purpose | Guide |
 |---|---|---|
-| `tools/nx2/lab_ctl.py` | Unattended `eglantine --core-worker nx2` runs (`default_binary()` resolves `build/bin/eglantine(.exe)`, `--binary` overrides; `--max-seconds` on `launch`, `stop` when done) | [nx2-lab-automation](../../.claude/skills/nx2-lab-automation/SKILL.md) |
-| `tools/nx2/shader_lab.py` & `catalog.py` | Shader diagnostics UI + per-game shader catalogue (`status` / `merge` pre-commit) | [nx2-shader-triage](../../.claude/skills/nx2-shader-triage/SKILL.md), [catalog README](../../tools/nx2/catalog/README.md) |
-| `tools/nx2/debug_mcp.py` | Live debug server adapter (`EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545`, `eglantine --core-worker nx2`) | [nx2-debug-server](../../.claude/skills/nx2-debug-server/SKILL.md), [debug-mcp doc](../content/nx2/debug-mcp.md) |
+| `tools/nx2/lab_ctl.py` | Unattended `eglantine --core-worker nx2` runs (`default_binary()` resolves `build/bin/eglantine(.exe)`, `--binary` overrides; `--max-seconds` on `launch`, `stop` when done) | — |
+| `tools/nx2/shader_lab.py` & `catalog.py` | Shader diagnostics UI + per-game shader catalogue (`status` / `merge` pre-commit) | [catalog README](../../tools/nx2/catalog/README.md) |
+| `tools/nx2/debug_mcp.py` | Live debug server adapter (`EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545`, `eglantine --core-worker nx2`) | [debug-mcp doc](../content/nx2/debug-mcp.md) |
 | `tools/nx2/nvd_cubin.py` | Disassembles dumped Ampere shader programs | — |
 | `src/mcp/tools/` & `mcp_host_cli.cpp` | Built-in emulator MCP server (`nx1_mcp` with `ALIAS mcp`, and `nx2_mcp` under `ENABLE_MCP_SERVER`; NX2 perf/present hooks guarded by `#ifdef EGLANTINE_CORE_NX2`) | [MCP README](../../tools/mcp/README.md) |
 

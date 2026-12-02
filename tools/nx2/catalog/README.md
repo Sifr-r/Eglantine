@@ -56,8 +56,7 @@ python3 -I tools/nx2/catalog.py status
 
 Exit 0 means the repo already has the local entries. Exit 1 means the local copy has
 newer or missing entries. When it exits 1, run `python3 -I tools/nx2/catalog.py merge`
-and include the JSON changes in a separate catalogue commit alongside your work, as
-described in [AGENTS.md](../../../AGENTS.md). The merge adds or updates entries.
+and include the JSON changes in a separate catalogue commit alongside your work. The merge adds or updates entries.
 
 Keep entries to names, stages and short notes. Shader code, textures, dumps and other game
 data belong outside the catalogue.

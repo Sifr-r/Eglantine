@@ -5,11 +5,10 @@ Run commands from the repository root unless the tool's guide gives a different 
 | Task | Entry point | Prerequisites and effects |
 | --- | --- | --- |
 | Diagnose a running emulator | [Built-in MCP server](./mcp/README.md) | Start an SDL host with `--mcp`. Begin with status and read-only tools. |
-| Diagnose Switch 2 rendering | [NX2 lab automation](../.claude/skills/nx2-lab-automation/SKILL.md) and [shader triage](../.claude/skills/nx2-shader-triage/SKILL.md) | Use an existing live debug session or a bounded `eglantine --core-worker nx2` launch. |
+| Diagnose Switch 2 rendering | [lab_ctl.py](./nx2/lab_ctl.py), [shader_lab.py](./nx2/shader_lab.py), and [debug-mcp](../docs/content/nx2/debug-mcp.md) | Use an existing live debug session or a bounded `eglantine --core-worker nx2` launch. |
 | Find an identified native shader | [Shader catalogue](./nx2/catalog/README.md) | Python 3. Lookups read the repo and local copies. |
 | Check release inputs | [CI and release checks](#ci-and-release-checks) | Python 3. Scans paths and archive member names. |
 | Inspect or update dependency pins | [CPMUtil](./cpm/README.md) | POSIX shell and CMake 3.31 or newer. Inspect `cpmfile.json` before changing pins. |
-| Refresh icons | [icon inputs](../dist/icon_variations/README.md) | Asset scripts rewrite source or generated files. Review the resulting diff. |
 
 Keep shell scripts POSIX compliant and use `#!/bin/sh -e`. Use
 `#!/usr/bin/env <interpreter>` for Python, Ruby, or Perl scripts.
@@ -26,9 +25,8 @@ Enable these CMake targets with `-DENABLE_DEBUG_TOOLS=ON`.
 
 - [`nx2/lab_ctl.py`](./nx2/lab_ctl.py) manages scripted `eglantine --core-worker nx2` diagnostics runs. Set
   `--max-seconds` on `launch` and call `stop` on your instance when finished. Keep the
-  same `-d` diagnostics directory for both commands. See the
-  [lab automation guide](../.claude/skills/nx2-lab-automation/SKILL.md).
-- [`nx2/shader_lab.py`](./nx2/shader_lab.py) opens a browser interface for shader diagnostics. See the [shader triage guide](../.claude/skills/nx2-shader-triage/SKILL.md) and [catalogue format](./nx2/catalog/README.md).
+  same `-d` diagnostics directory for both commands.
+- [`nx2/shader_lab.py`](./nx2/shader_lab.py) opens a browser interface for shader diagnostics. See the [catalogue format](./nx2/catalog/README.md).
 - [`nx2/debug_mcp.py`](./nx2/debug_mcp.py) connects to the [NX2 live debug server](../docs/content/nx2/debug-mcp.md).
 - [Built-in MCP server](./mcp/README.md) documents the emulator's separate MCP endpoint and its command-line client.
 
@@ -50,8 +48,6 @@ python3 -m unittest discover -s tools/ci -p test_check_release_paths.py
 - `shellcheck.sh` runs ShellCheck in POSIX `sh` mode on shell scripts under `tools/`.
 - `llvmpipe-run.sh` sets Mesa environment variables and runs a command with software rendering.
 - `optimize-assets.sh`: Optimizes PNG assets with OptiPng.
-- [`update-icons.sh`](./update-icons.sh) regenerates icons and the built-in avatar. The
-  [icon guide](../dist/icon_variations/README.md) lists inputs, tools, and output paths.
 - `dtrace-tool.pl` profiles a running process with DTrace and generates a FlameGraph.
 - `lanczos-gen.pl`: Generates constants for the Lanczos filter.
 - `clang-format.sh`: Runs `clang-format` on the entire codebase.

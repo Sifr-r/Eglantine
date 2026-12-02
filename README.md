@@ -53,10 +53,9 @@ See the [User Handbook](docs/content/user/README.md) for setup, settings and tro
 
 | If you are working on | Start here |
 | --- | --- |
-| A code or documentation change | [Repository instructions](AGENTS.md) and [contribution guide](CONTRIBUTING.md) |
+| A code or documentation change | [Contribution guide](CONTRIBUTING.md) |
 | A subsystem or test | [Architecture task map](ARCHITECTURE.md#task-map) |
 | A Switch 2 runtime or shader investigation | [Debugging and lab tools](tools/README.md#switch-2-and-emulator-debugging) |
-| The reasoning behind an earlier design | [Historical archive](docs/archive/README.md) ([polyglot guide](docs/archive/POLYGLOT_IMPLEMENTATION_PLAN.md), [Switch 2 notes](docs/archive/NX2_NOTES.md)) |
 | Release history or asset attribution | [Changelog](CHANGELOG.md) and [asset provenance](ASSET_PROVENANCE.md) |
 
 ## Building

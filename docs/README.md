@@ -19,7 +19,6 @@ code it describes.
 - [Development Guidelines](content/Development.md) — PR conventions, settings guidance, and IDE setup
 - [Repository Architecture](../ARCHITECTURE.md) — Slim task router and subsystem map
 - [Domain Knowledge Cards](knowledge/core.md) — Lean per-subsystem invariants (`docs/knowledge/`)
-- [Historical Archive](archive/README.md) — Dated bring-up logs, proposals, and audits (`docs/archive/`)
 - [Contributing](../CONTRIBUTING.md) — How to contribute code, tests, reports, and documentation
 
 ## Policies

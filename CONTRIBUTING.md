@@ -25,7 +25,7 @@ Eglantine is free, open-source, copyleft software, licensed under the terms of t
 
 ### Where do I start?
 
-Read [AGENTS.md](AGENTS.md) for repository constraints and the [architecture task map](ARCHITECTURE.md#task-map) to find the owner, entry point, and relevant tests. If a report or implementation plan names a revision or date, confirm the current behavior in code before applying its instructions.
+Read the [architecture task map](ARCHITECTURE.md#task-map) to find the owner, entry point, and relevant tests. If a report or implementation plan names a revision or date, confirm the current behavior in code before applying its instructions.
 
 Anywhere you like! If you are facing an issue and want to fix it, go ahead. For new features, you are heavily encouraged to open a [feature request](https://github.com/Djihads80/Eglantine/issues) first, discussing the motivations, potential implementation, and user flow of your desired feature.
 

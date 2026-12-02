@@ -7,6 +7,8 @@
 # Local lab and investigation artifacts
 /ignore/
 /.lab/
+/.codex-attachments/
+/docs/superpowers/
 
 # Game images, content archives, and numbered image parts
 *.[nN][cC][aAzZ]
@@ -33,10 +35,12 @@ key_retail.bin
 
 # Build directory
 /[Bb]uild*/
+/CPM_modules/
 doc-build/
-out/
+/out/
 AppDir/
 uruntime
+*.profraw
 
 # dtrace and ktrace stuffs
 [dk]trace-out/
@@ -66,12 +70,9 @@ aqtinstall.log
 # *nix related
 # Common convention for backup or temporary files
 *~
-*.core
-dtrace-out/
 
 # Visual Studio CMake settings
 CMakeSettings.json
-.cache/
 
 # OSX global filetypes
 # Created by Finder or Spotlight in directories for various OS functionality (indexing, etc)
