@@ -224,7 +224,7 @@ TEST_CASE("Built-in real-time patch applies all of its words or none", "[patch_m
         const auto patched = context.Manager().PatchNSO(nso, "main");
         REQUIRE(ModuleWord(patched, 0x3C461E0) == 0x3F800000);
         REQUIRE(ModuleWord(patched, 0x3C461E4) == 0x1CFFFFE8);
-        REQUIRE(ModuleWord(patched, 0x3C461E8) == 0x172A82B8);
+        REQUIRE(ModuleWord(patched, 0x3C461E8) == 0x1C000080);
         REQUIRE(ModuleWord(patched, 0x6E6CC4) == 0x14D57D48);
     }
 
@@ -268,4 +268,38 @@ TEST_CASE("Built-in Max Resolution patch is listed and loaded for Ocarina's main
 
     Settings::values.disabled_addons[OcarinaTitleId] = {std::string{MaxResolution}};
     REQUIRE_FALSE(builtin_enabled());
+}
+
+TEST_CASE("Built-in Ocarina v1.0.0 patches apply at v1.0.0 offsets", "[patch_manager]") {
+    constexpr FileSys::PatchManager::BuildID OcarinaV1BuildId{
+        0x33, 0xFA, 0x6C, 0x2C, 0x23, 0x84, 0x82, 0x82, 0xA7, 0x7E,
+        0x8B, 0x88, 0xA0, 0xA9, 0x3F, 0x48, 0x87, 0xC5, 0x59, 0x20,
+    };
+    PatchManagerTestContext context;
+    const auto manager = context.Manager();
+
+    REQUIRE(manager.HasNSOPatch(OcarinaV1BuildId, "main"));
+
+    std::vector<u8> nso(sizeof(Loader::NSOHeader) + 0x3BE7000);
+    Loader::NSOHeader header{};
+    header.magic = Common::MakeMagic('N', 'S', 'O', '0');
+    header.build_id = OcarinaV1BuildId;
+    std::memcpy(nso.data(), &header, sizeof(header));
+
+    const u32 v1_tbz = 0x36004228;
+    const u32 v1_hook_orig = 0x1E201828;
+    std::memcpy(nso.data() + sizeof(Loader::NSOHeader) + 0x7E7F10, &v1_tbz, sizeof(v1_tbz));
+    std::memcpy(nso.data() + sizeof(Loader::NSOHeader) + 0x6B5A08, &v1_hook_orig,
+                sizeof(v1_hook_orig));
+
+    const auto patched = manager.PatchNSO(nso, "main");
+    CHECK(ModuleWord(patched, 0x7E7F10) == 0x14000211);
+    CHECK(ModuleWord(patched, 0x3BE6860) == 0x3F800000);
+    CHECK(ModuleWord(patched, 0x3BE6864) == 0x1CFFFFE8);
+    CHECK(ModuleWord(patched, 0x3BE6868) == 0x1C000080);
+    CHECK(ModuleWord(patched, 0x3BE686C) == 0x1E201821);
+    CHECK(ModuleWord(patched, 0x3BE6870) == 0x1E210908);
+    CHECK(ModuleWord(patched, 0x3BE6874) == 0x172B3C66);
+    CHECK(ModuleWord(patched, 0x3BE6878) == 0x42700000);
+    CHECK(ModuleWord(patched, 0x6B5A08) == 0x14D4C397);
 }

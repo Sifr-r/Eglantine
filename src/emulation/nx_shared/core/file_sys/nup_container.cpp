@@ -139,10 +139,12 @@ static_assert(sizeof(TlvHeader) == TlvHeaderSize);
 
 enum MetaType : u16 {
     MetaNpdm = 0x0001,
+    MetaNacp = 0x0002,
     MetaIcon = 0x0003,
     MetaDisplayVersion = 0x0004,
     MetaTitleName = 0x0005,
     MetaPublisher = 0x0006,
+    MetaBuildId = 0x0007,
     MetaSourceDump = 0x0008,
     MetaLocalizedTitles = 0x0009,
     MetaLocalizedIcons = 0x000A,
@@ -461,7 +463,7 @@ bool NupContainer::Parse() {
         PackageRecord record{};
         std::memcpy(&record, base + pos, sizeof(record));
         pos += PackageRecordSize;
-        if (record.kind > static_cast<u8>(PackageKind::Addon) ||
+        if (record.kind > static_cast<u8>(PackageKind::System) ||
             (record.flags & ~PackageFlagStandaloneUpdate) != 0 ||
             record.root_dir >= header.dir_count ||
             (record.exefs_dir != NoDir && record.exefs_dir >= header.dir_count) ||
@@ -632,6 +634,9 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
         case MetaNpdm:
             package.npdm.assign(payload, payload + header.size);
             break;
+        case MetaNacp:
+            package.nacp_bytes.assign(payload, payload + header.size);
+            break;
         case MetaIcon:
             package.icon.assign(payload, payload + header.size);
             break;
@@ -640,6 +645,9 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
             break;
         case MetaPublisher:
             package.publisher = std::string(reinterpret_cast<const char*>(payload), header.size);
+            break;
+        case MetaBuildId:
+            package.build_id.assign(payload, payload + header.size);
             break;
         case MetaSourceDump:
             package.source_dump = std::string(reinterpret_cast<const char*>(payload), header.size);

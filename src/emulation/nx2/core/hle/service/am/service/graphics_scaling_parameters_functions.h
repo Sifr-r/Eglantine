@@ -23,6 +23,11 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {10, D<&IGraphicsScalingParametersFunctions::GetGraphicsScalingParameters>, "GetGraphicsScalingParameters"},
+            {1000, &IGraphicsScalingParametersFunctions::StubReplyZeroed, "Unknown1000"},
+            {1010, &IGraphicsScalingParametersFunctions::StubReplyZeroed, "Unknown1010"},
+            {1020, &IGraphicsScalingParametersFunctions::StubReplyZeroed, "Unknown1020"},
+            {1030, &IGraphicsScalingParametersFunctions::StubReplyZeroed, "Unknown1030"},
+            {1040, &IGraphicsScalingParametersFunctions::StubReplyZeroed, "Unknown1040"},
             {1050, D<&IGraphicsScalingParametersFunctions::SetGraphicsScaleChangedNotificationEnabled>, "SetGraphicsScaleChangedNotificationEnabled"},
         };
         // clang-format on

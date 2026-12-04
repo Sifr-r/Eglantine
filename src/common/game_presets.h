@@ -18,6 +18,7 @@ namespace Settings {
 
 inline constexpr u64 MarioKartWorldProgramId = 0x0400C3F00006E000ULL;
 inline constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
+inline constexpr u64 StarFoxProgramId = 0x0400E88025B1A000ULL;
 inline constexpr u64 HyruleWarriorsProgramId = 0x04003F40232DE000ULL;
 
 struct RecommendedSetting {
@@ -59,6 +60,19 @@ inline const std::map<u64, GamePreset> game_presets{
        {"anti_aliasing", AntiAliasing::Fxaa}}}},
     {OcarinaOfTimeProgramId,
      {"Ocarina of Time",
+      {{"backend", RendererBackend::Vulkan},
+       {"resolution_setup", ResolutionSetup::Res1X},
+       {"gpu_accuracy", GpuAccuracy::Low},
+       {"use_asynchronous_shaders", true},
+       {"astc_recompression", AstcRecompression::Bc3},
+       {"vram_usage_mode", VramUsageMode::Conservative},
+       {"use_reactive_flushing", true},
+       {"use_vsync", VSyncMode::FifoRelaxed},
+       {"use_docked_mode", ConsoleMode::Docked},
+       {"scaling_filter", ScalingFilter::ScaleForce},
+       {"anti_aliasing", AntiAliasing::Fxaa}}}},
+    {StarFoxProgramId,
+     {"StarFox",
       {{"backend", RendererBackend::Vulkan},
        {"resolution_setup", ResolutionSetup::Res1X},
        {"gpu_accuracy", GpuAccuracy::Low},

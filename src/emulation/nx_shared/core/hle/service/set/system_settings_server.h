@@ -171,6 +171,8 @@ public:
         Out<u32> out_count,
         OutLargeData<AccountUserSettings, BufferAttr_HipcMapAlias> out_settings);
     Result GetDefaultAccountUserSettings(Out<AccountUserSettings> out_settings);
+    Result GetUnknown298(Out<f32> out_value);
+    Result SetUnknown298(f32 value);
 
 private:
     bool LoadSettingsFile(std::filesystem::path& path, auto&& default_func);
@@ -186,6 +188,7 @@ private:
     ApplnSettings m_appln_settings{};
     std::mutex m_save_needed_mutex;
     bool m_save_needed{false};
+    f32 m_unknown_298{1.0f};
 };
 
 } // namespace Service::Set

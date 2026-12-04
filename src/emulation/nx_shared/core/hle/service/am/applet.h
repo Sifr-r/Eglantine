@@ -91,6 +91,9 @@ struct Applet {
     GamePlayRecordingState game_play_recording_state{GamePlayRecordingState::Disabled};
     bool jit_service_launched{};
     bool application_crash_report_enabled{};
+    bool application_all_thread_dump_on_crash_enabled{};
+    s64 gpu_error_abort_delay_ns{};
+    bool hdcp_authentication_activated{};
 
     // Common state
     bool sleep_lock_enabled{};
@@ -99,6 +102,8 @@ struct Applet {
     bool lcd_backlight_off_enabled{};
     APM::CpuBoostMode boost_mode{};
     bool request_exit_to_library_applet_at_execute_next_program_enabled{};
+    bool performance_configuration_changed_notification_enabled{};
+    bool in_controller_firmware_update_section{};
 
     // Channels
     std::vector<std::vector<u8>> user_channel_launch_parameter{};
@@ -125,6 +130,7 @@ struct Applet {
     bool handles_request_to_display{};
     ScreenshotPermission screenshot_permission{};
     IdleTimeDetectionExtension idle_time_detection_extension{};
+    u32 desirable_keyboard_layout{};
     bool auto_sleep_disabled{};
     u64 suspended_ticks{};
     bool album_image_taken_notification_enabled{};

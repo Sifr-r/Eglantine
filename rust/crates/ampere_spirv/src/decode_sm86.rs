@@ -128,6 +128,9 @@ pub struct HalfSrc {
 pub enum S2rSpecial {
     LaneId,
     InvocationId,
+    NtidX,
+    NtidY,
+    NtidZ,
     TidX,
     TidY,
     TidZ,
@@ -191,6 +194,7 @@ pub enum MufuOp {
     Rcp,
     Rsq,
     Sqrt,
+    Tanh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +339,9 @@ pub enum DecodedOp {
         signed: bool,
         hi: bool,
         wide: bool,
+        x_mode: bool,
+        carry_in: PredGuard,
+        carry_out: u8,
     },
     Uimad {
         dst_ur: u8,
@@ -409,6 +416,8 @@ pub enum DecodedOp {
         signed: bool,
         comb: BoolComb,
         accum: PredGuard,
+        extended: bool,
+        low_pred: PredGuard,
     },
     Uisetp {
         dst_up: u8,
@@ -418,6 +427,53 @@ pub enum DecodedOp {
         signed: bool,
         comb: BoolComb,
         accum: PredGuard,
+        extended: bool,
+        low_pred: PredGuard,
+    },
+    Plop3 {
+        dst_p0: u8,
+        dst_p1: u8,
+        p0: PredGuard,
+        p1: PredGuard,
+        p2: PredGuard,
+        p2_uniform: bool,
+        lut0: u8,
+        lut1: u8,
+    },
+    Uplop3 {
+        dst_up: u8,
+        up0: PredGuard,
+        up1: PredGuard,
+        up2: PredGuard,
+        lut: u8,
+    },
+    P2r {
+        dst: u8,
+        src: u8,
+        mask: u8,
+        byte_lane: u8,
+    },
+    R2p {
+        src: u8,
+        mask: u8,
+        byte_lane: u8,
+    },
+    Up2ur {
+        dst_ur: u8,
+        mask: u8,
+    },
+    Usel {
+        dst_ur: u8,
+        a: SrcOperand,
+        b: SrcOperand,
+        pred: PredGuard,
+    },
+    Idp2a {
+        dst: u8,
+        a: u8,
+        b: u8,
+        c: u8,
+        signed: bool,
     },
     Imnmx {
         dst: u8,
@@ -433,9 +489,19 @@ pub enum DecodedOp {
     Popc {
         dst: u8,
         src: SrcOperand,
+        inv: bool,
+    },
+    Upopc {
+        dst_ur: u8,
+        src: SrcOperand,
+        inv: bool,
     },
     Brev {
         dst: u8,
+        src: SrcOperand,
+    },
+    Ubrev {
+        dst_ur: u8,
         src: SrcOperand,
     },
     Flo {
@@ -473,6 +539,7 @@ pub enum DecodedOp {
         a: FloatSrc,
         b: FloatSrc,
         sat: bool,
+        scale: u8,
     },
     Ffma {
         dst: u8,
@@ -502,6 +569,21 @@ pub enum DecodedOp {
         comb: BoolComb,
         accum: PredGuard,
     },
+    Frnd {
+        dst: u8,
+        src: FloatSrc,
+        round_mode: u8,
+        sat: bool,
+    },
+    Fset {
+        dst: u8,
+        a: FloatSrc,
+        b: FloatSrc,
+        cmp: FloatCmp,
+        logic: BoolComb,
+        accum: PredGuard,
+        bool_float: bool,
+    },
     Mufu {
         dst: u8,
         src: SrcOperand,
@@ -509,6 +591,8 @@ pub enum DecodedOp {
         abs: bool,
         neg: bool,
         sat: bool,
+        half: bool,
+        half_lane: u8,
     },
     I2f {
         dst: u8,
@@ -560,6 +644,43 @@ pub enum DecodedOp {
         c: HalfSrc,
         sat: bool,
         relu: bool,
+        h0_nh1: bool,
+    },
+    F2fp {
+        dst: u8,
+        a: FloatSrc,
+        b: FloatSrc,
+        merge: bool,
+    },
+    I2fp {
+        dst: u8,
+        src: SrcOperand,
+        src_signed: bool,
+        round_mode: u8,
+    },
+    Hmnmx2 {
+        dst: u8,
+        a: HalfSrc,
+        b: HalfSrc,
+        pred_min: PredGuard,
+    },
+    Hset2 {
+        dst: u8,
+        a: HalfSrc,
+        b: HalfSrc,
+        cmp: FloatCmp,
+        comb: BoolComb,
+        accum: PredGuard,
+        bool_float: bool,
+    },
+    Hsetp2 {
+        dst_p0: u8,
+        dst_p1: u8,
+        a: HalfSrc,
+        b: HalfSrc,
+        cmp: FloatCmp,
+        comb: BoolComb,
+        accum: PredGuard,
     },
     Ldc {
         dst: u8,
@@ -629,6 +750,24 @@ pub enum DecodedOp {
         src_a: u8,
         op: AtomicOp,
         is_64bit: bool,
+        signed: bool,
+        inc_stride: u8,
+    },
+    Red {
+        base_reg: u8,
+        uniform_reg: Option<u8>,
+        imm_offset: i32,
+        src_a: u8,
+        op: AtomicOp,
+        signed: bool,
+        is_f32: bool,
+    },
+    Ldgsts {
+        dst_shared_reg: u8,
+        src_global_reg: u8,
+        global_offset: i32,
+        shared_offset: i32,
+        enable: PredGuard,
     },
     AtomsCas {
         dst: u8,
@@ -675,6 +814,77 @@ pub enum DecodedOp {
         rb: u8,
         rc: u8,
         depth: u32,
+    },
+    Movm {
+        dst: u8,
+        src: u8,
+    },
+    Ldsm {
+        dst: u8,
+        base_reg: u8,
+        uniform_reg: Option<u8>,
+        imm_offset: i32,
+        count: u8,
+        transpose: bool,
+    },
+    Tex {
+        dst0: u8,
+        dst1: u8,
+        src_a: u8,
+        src_b: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        dim: u8,
+        mask: u8,
+        lod_mode: u8,
+        packed_f16: bool,
+    },
+    Tld {
+        dst0: u8,
+        dst1: u8,
+        src_a: u8,
+        src_b: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        dim: u8,
+        mask: u8,
+        lod_mode: u8,
+    },
+    Tld4 {
+        dst0: u8,
+        dst1: u8,
+        src_a: u8,
+        src_b: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        dim: u8,
+        mask: u8,
+        comp: u8,
+    },
+    Txq {
+        dst0: u8,
+        dst1: u8,
+        lod_reg: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        mask: u8,
+    },
+    Suld {
+        dst: u8,
+        coord_reg: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        dim: u8,
+        channels: u8,
+    },
+    Sust {
+        data_reg: u8,
+        coord_reg: u8,
+        bank: u32,
+        cbuf_offset: u32,
+        dim: u8,
+        channels: u8,
+        strong: bool,
     },
     Unsupported {
         raw_opcode: u32,
@@ -771,6 +981,13 @@ fn decode_half_operand(insn: &Instruction, which: u32) -> Option<HalfSrc> {
         });
     }
     let form = insn.bits(9, 3);
+    if !(1..=7).contains(&form) {
+        return None;
+    }
+    if form == 6 || (which == 2 && form == 7) {
+        // Uniform register source forms are not valid GPR HalfSrcs.
+        return None;
+    }
     let wide = if which == 1 {
         form == 4 || form == 5
     } else {
@@ -853,6 +1070,9 @@ fn decode_special(special: u32) -> S2rSpecial {
     match special {
         0 => S2rSpecial::LaneId,
         17 => S2rSpecial::InvocationId,
+        29 => S2rSpecial::NtidX,
+        30 => S2rSpecial::NtidY,
+        31 => S2rSpecial::NtidZ,
         33 => S2rSpecial::TidX,
         34 => S2rSpecial::TidY,
         35 => S2rSpecial::TidZ,
@@ -922,14 +1142,15 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
 
     match raw_opcode {
         // Control flow & no-ops
-        0x918 | 0x91a | 0x9ab => DecodedOp::Nop,
+        0x918 | 0x91a | 0x9ab | 0x941 | 0x945 | 0x348 | 0x948 | 0x946 | 0x9af => DecodedOp::Nop,
         0x94d => DecodedOp::Exit,
         0x947 => {
             let mode = insn.bits(32, 2);
             if mode == 2 {
                 return DecodedOp::Nop;
             }
-            if mode != 0 || insn.bits(91, 1) != 0 {
+            let uniform_bra = mode == 3 && insn.bits(91, 1) != 0;
+            if (mode != 0 && !uniform_bra) || (mode == 0 && insn.bits(91, 1) != 0) {
                 return unsup(raw_opcode, "unsupported BRA mode");
             }
             let extra_pred = parse_guard(insn.bits(87, 4));
@@ -952,7 +1173,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             };
             DecodedOp::Mov { dst, src }
         }
-        0x882 | 0xc82 | 0xa82 => {
+        0x282 | 0x882 | 0xc82 | 0xa82 => {
             if unif_dst == 63 {
                 return DecodedOp::Nop;
             }
@@ -972,6 +1193,39 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 }
             };
             DecodedOp::Umov { dst_ur: unif_dst, src }
+        }
+        0x287 | 0x887 | 0xa87 => {
+            if unif_dst == 63 {
+                return DecodedOp::Nop;
+            }
+            let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
+                return unsup(raw_opcode, "invalid USEL a");
+            };
+            let b = match raw_opcode {
+                0x887 => SrcOperand::Imm32(insn.words[1]),
+                0xa87 => {
+                    let Some(cbuf) = cbuf_from_insn(insn) else {
+                        return unsup(raw_opcode, "invalid USEL cbuf");
+                    };
+                    SrcOperand::Cbuf(cbuf)
+                }
+                _ => {
+                    let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                        return unsup(raw_opcode, "invalid USEL b");
+                    };
+                    ur
+                }
+            };
+            let pred_bits = insn.bits(87, 4);
+            DecodedOp::Usel {
+                dst_ur: unif_dst,
+                a,
+                b,
+                pred: PredGuard {
+                    neg: (pred_bits & 8) != 0,
+                    id: (pred_bits & 7) as u8,
+                },
+            }
         }
         0x207 | 0x807 | 0xa07 | 0xc07 => {
             let Some((a, _, _)) = decode_alu_operand(insn, 0) else {
@@ -1002,7 +1256,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             dst_ur: unif_dst,
             special: decode_special(insn.bits(72, 8)),
         },
-        0x3c2 => DecodedOp::R2ur {
+        0x2c2 | 0x3c2 => DecodedOp::R2ur {
             dst_ur: unif_dst,
             src: insn.bits(24, 8) as u8,
         },
@@ -1024,7 +1278,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 b,
                 c,
                 neg_a: insn.bits(72, 1) != 0,
-                neg_b: insn.bits(63, 1) != 0,
+                neg_b: raw_opcode != 0x810 && insn.bits(63, 1) != 0,
                 neg_c: insn.bits(75, 1) != 0,
                 x_mode: insn.bits(74, 1) != 0,
                 carry_in0: insn.bits(87, 4) as u8,
@@ -1033,17 +1287,24 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 carry_out1: insn.bits(84, 3) as u8,
             }
         }
-        0x290 | 0x890 => {
+        0x290 | 0x890 | 0xa90 => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid UIADD3 a");
             };
-            let b = if raw_opcode == 0x890 {
-                SrcOperand::Imm32(insn.words[1])
-            } else {
-                let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
-                    return unsup(raw_opcode, "invalid UIADD3 b");
-                };
-                ur
+            let b = match raw_opcode {
+                0x890 => SrcOperand::Imm32(insn.words[1]),
+                0xa90 => {
+                    let Some(cbuf) = cbuf_from_insn(insn) else {
+                        return unsup(raw_opcode, "invalid UIADD3 cbuf");
+                    };
+                    SrcOperand::Cbuf(cbuf)
+                }
+                _ => {
+                    let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                        return unsup(raw_opcode, "invalid UIADD3 b");
+                    };
+                    ur
+                }
             };
             let Some(c) = SrcOperand::decode_ureg(insn.bits(64, 8)) else {
                 return unsup(raw_opcode, "invalid UIADD3 c");
@@ -1054,14 +1315,14 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 b,
                 c,
                 neg_a: insn.bits(72, 1) != 0,
-                neg_b: insn.bits(63, 1) != 0,
+                neg_b: raw_opcode != 0x890 && insn.bits(63, 1) != 0,
                 x_mode: insn.bits(74, 1) != 0,
                 carry_in: insn.bits(87, 4) as u8,
                 carry_out: insn.bits(81, 3) as u8,
             }
         }
-        0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x227 | 0x625 | 0x825
-        | 0x827 | 0xa27 => {
+        0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x225 | 0x227 | 0x425 | 0x625
+        | 0x825 | 0x827 | 0xa25 | 0xa27 => {
             let Some((a, _, _)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid IMAD a");
             };
@@ -1074,26 +1335,42 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             let low = raw_opcode & 0xff;
             let wide = low == 0x25;
             let hi = low == 0x27;
+            let neg_c = if matches!(form, 3 | 7) {
+                insn.bits(63, 1) != 0
+            } else if form != 2 {
+                insn.bits(75, 1) != 0
+            } else {
+                false
+            };
             DecodedOp::Imad {
                 dst,
                 a,
                 b,
                 c,
-                neg_c: insn.bits(75, 1) != 0,
+                neg_c,
                 signed: insn.bits(73, 1) != 0,
                 hi,
                 wide,
+                x_mode: insn.bits(74, 1) != 0,
+                carry_in: parse_guard(insn.bits(87, 4)),
+                carry_out: insn.bits(81, 3) as u8,
             }
         }
-        0x2a4 | 0x4a4 | 0x8a4 | 0x2a5 => {
+        0x2a4 | 0x4a4 | 0x8a4 | 0xaa4 | 0x2a5 | 0x8a5 => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid UIMAD a");
             };
             let wide = (raw_opcode & 0xff) == 0xa5;
-            let imm_b = raw_opcode == 0x8a4 || form == 4;
+            let imm_b = raw_opcode == 0x8a4 || raw_opcode == 0x8a5 || form == 4;
+            let cbuf_b = raw_opcode == 0xaa4;
             let imm_c = form == 2;
             let b = if imm_b {
                 SrcOperand::Imm32(insn.words[1])
+            } else if cbuf_b {
+                let Some(cbuf) = cbuf_from_insn(insn) else {
+                    return unsup(raw_opcode, "invalid UIMAD cbuf");
+                };
+                SrcOperand::Cbuf(cbuf)
             } else {
                 let Some(ur) = SrcOperand::decode_ureg(insn.bits(if imm_c { 64 } else { 32 }, 8)) else {
                     return unsup(raw_opcode, "invalid UIMAD b");
@@ -1118,7 +1395,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 wide,
             }
         }
-        0x211 | 0x811 | 0xc11 => {
+        0x211 | 0x811 | 0xa11 | 0xc11 => {
             let Some((a, _, _)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid LEA a");
             };
@@ -1135,22 +1412,29 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 c_hi,
                 scale: insn.bits(75, 5) as u8,
                 hi: insn.bits(80, 1) != 0,
-                neg_b: insn.bits(63, 1) != 0,
+                neg_b: raw_opcode != 0x811 && insn.bits(63, 1) != 0,
                 x_mode: insn.bits(74, 1) != 0,
                 carry_out: insn.bits(81, 3) as u8,
             }
         }
-        0x291 | 0x891 => {
+        0x291 | 0x891 | 0xa91 => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid ULEA a");
             };
-            let b = if raw_opcode == 0x891 {
-                SrcOperand::Imm32(insn.words[1])
-            } else {
-                let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
-                    return unsup(raw_opcode, "invalid ULEA b");
-                };
-                ur
+            let b = match raw_opcode {
+                0x891 => SrcOperand::Imm32(insn.words[1]),
+                0xa91 => {
+                    let Some(cbuf) = cbuf_from_insn(insn) else {
+                        return unsup(raw_opcode, "invalid ULEA cbuf");
+                    };
+                    SrcOperand::Cbuf(cbuf)
+                }
+                _ => {
+                    let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                        return unsup(raw_opcode, "invalid ULEA b");
+                    };
+                    ur
+                }
             };
             DecodedOp::Ulea {
                 dst_ur: unif_dst,
@@ -1158,7 +1442,19 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 b,
                 scale: insn.bits(75, 5) as u8,
                 hi: insn.bits(80, 1) != 0,
-                neg_b: insn.bits(63, 1) != 0,
+                neg_b: raw_opcode != 0x891 && insn.bits(63, 1) != 0,
+            }
+        }
+        0x226 => {
+            if (insn.words[2] & !0xffu32) != 0x1000 {
+                return unsup(raw_opcode, "unsupported IDP2A mode");
+            }
+            DecodedOp::Idp2a {
+                dst,
+                a: insn.bits(24, 8) as u8,
+                b: insn.bits(32, 8) as u8,
+                c: insn.bits(64, 8) as u8,
+                signed: insn.bits(73, 1) != 0,
             }
         }
         0x212 | 0x812 | 0xa12 | 0xc12 => {
@@ -1180,17 +1476,24 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 pred_out: insn.bits(81, 3) as u8,
             }
         }
-        0x292 | 0x892 => {
+        0x292 | 0x892 | 0xa92 => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid ULOP3 a");
             };
-            let b = if raw_opcode == 0x892 {
-                SrcOperand::Imm32(insn.words[1])
-            } else {
-                let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
-                    return unsup(raw_opcode, "invalid ULOP3 b");
-                };
-                ur
+            let b = match raw_opcode {
+                0x892 => SrcOperand::Imm32(insn.words[1]),
+                0xa92 => {
+                    let Some(cbuf) = cbuf_from_insn(insn) else {
+                        return unsup(raw_opcode, "invalid ULOP3 cbuf");
+                    };
+                    SrcOperand::Cbuf(cbuf)
+                }
+                _ => {
+                    let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                        return unsup(raw_opcode, "invalid ULOP3 b");
+                    };
+                    ur
+                }
             };
             let Some(c) = SrcOperand::decode_ureg(insn.bits(64, 8)) else {
                 return unsup(raw_opcode, "invalid ULOP3 c");
@@ -1215,9 +1518,6 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 return unsup(raw_opcode, "invalid SHF c");
             };
             let ty = insn.bits(73, 2);
-            if ty < 2 {
-                return unsup(raw_opcode, "unsupported 64-bit SHF type");
-            }
             DecodedOp::Shf {
                 dst,
                 a,
@@ -1225,17 +1525,22 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 c,
                 right: insn.bits(76, 1) != 0,
                 hi: insn.bits(80, 1) != 0,
-                signed: ty == 2,
+                signed: ty == 0 || ty == 2,
                 wrap: insn.bits(75, 1) != 0,
             }
         }
-        0x299 | 0x499 | 0x899 => {
+        0x299 | 0x499 | 0x899 | 0xa99 => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid USHF a");
             };
             let c_is_imm = raw_opcode == 0x499 || form == 2;
             let shift = if raw_opcode == 0x899 || form == 4 {
                 SrcOperand::Imm32(insn.words[1])
+            } else if raw_opcode == 0xa99 {
+                let Some(cbuf) = cbuf_from_insn(insn) else {
+                    return unsup(raw_opcode, "invalid USHF cbuf");
+                };
+                SrcOperand::Cbuf(cbuf)
             } else {
                 let Some(ur) = SrcOperand::decode_ureg(insn.bits(if c_is_imm { 64 } else { 32 }, 8)) else {
                     return unsup(raw_opcode, "invalid USHF shift");
@@ -1251,9 +1556,6 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 ur
             };
             let ty = insn.bits(73, 2);
-            if ty < 2 {
-                return unsup(raw_opcode, "unsupported 64-bit USHF type");
-            }
             DecodedOp::Ushf {
                 dst_ur: unif_dst,
                 a,
@@ -1261,14 +1563,11 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 c,
                 right: insn.bits(76, 1) != 0,
                 hi: insn.bits(80, 1) != 0,
-                signed: ty == 2,
+                signed: ty == 0 || ty == 2,
                 wrap: insn.bits(75, 1) != 0,
             }
         }
         0x20c | 0x80c | 0xa0c | 0xc0c => {
-            if insn.bits(72, 1) != 0 {
-                return unsup(raw_opcode, "extended 64-bit ISETP.EX");
-            }
             let Some((a, _, _)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid ISETP a");
             };
@@ -1290,22 +1589,28 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 signed: insn.bits(73, 1) != 0,
                 comb,
                 accum: parse_guard(insn.bits(87, 4)),
+                extended: insn.bits(72, 1) != 0,
+                low_pred: parse_guard(insn.bits(68, 4)),
             }
         }
-        0x28c | 0x88c => {
-            if insn.bits(72, 1) != 0 {
-                return unsup(raw_opcode, "extended UISETP.EX");
-            }
+        0x28c | 0x88c | 0xa8c => {
             let Some(a) = SrcOperand::decode_ureg(insn.bits(24, 8)) else {
                 return unsup(raw_opcode, "invalid UISETP a");
             };
-            let b = if raw_opcode == 0x88c {
-                SrcOperand::Imm32(insn.words[1])
-            } else {
-                let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
-                    return unsup(raw_opcode, "invalid UISETP b");
-                };
-                ur
+            let b = match raw_opcode {
+                0x88c => SrcOperand::Imm32(insn.words[1]),
+                0xa8c => {
+                    let Some(cbuf) = cbuf_from_insn(insn) else {
+                        return unsup(raw_opcode, "invalid UISETP cbuf");
+                    };
+                    SrcOperand::Cbuf(cbuf)
+                }
+                _ => {
+                    let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                        return unsup(raw_opcode, "invalid UISETP b");
+                    };
+                    ur
+                }
             };
             let Some(cmp) = decode_int_cmp(insn.bits(76, 3)) else {
                 return unsup(raw_opcode, "invalid UISETP cmp");
@@ -1321,6 +1626,60 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 signed: insn.bits(73, 1) != 0,
                 comb,
                 accum: parse_guard(insn.bits(87, 4)),
+                extended: insn.bits(72, 1) != 0,
+                low_pred: parse_guard(insn.bits(68, 4)),
+            }
+        }
+        0x81c => {
+            if insn.words[1] != 0 {
+                return unsup(raw_opcode, "unsupported PLOP3 mode");
+            }
+            DecodedOp::Plop3 {
+                dst_p0: insn.bits(81, 3) as u8,
+                dst_p1: insn.bits(84, 3) as u8,
+                p0: parse_guard(insn.bits(87, 4)),
+                p1: parse_guard(insn.bits(77, 4)),
+                p2: parse_guard(insn.bits(68, 4)),
+                p2_uniform: insn.bits(67, 1) != 0,
+                lut0: (insn.bits(64, 3) | (insn.bits(72, 5) << 3)) as u8,
+                lut1: insn.bits(16, 8) as u8,
+            }
+        }
+        0x89c => {
+            if insn.bits(84, 3) != 7 || insn.bits(67, 1) != 0 || insn.bits(16, 8) != 0 || insn.words[1] != 0 {
+                return unsup(raw_opcode, "unsupported UPLOP3 mode");
+            }
+            DecodedOp::Uplop3 {
+                dst_up: insn.bits(81, 3) as u8,
+                up0: parse_guard(insn.bits(87, 4)),
+                up1: parse_guard(insn.bits(77, 4)),
+                up2: parse_guard(insn.bits(68, 4)),
+                lut: (insn.bits(64, 3) | (insn.bits(72, 5) << 3)) as u8,
+            }
+        }
+        0x803 => DecodedOp::P2r {
+            dst,
+            src: insn.bits(24, 8) as u8,
+            mask: insn.bits(32, 7) as u8,
+            byte_lane: insn.bits(76, 2) as u8,
+        },
+        0x804 => {
+            if insn.bits(16, 8) != 0 {
+                return unsup(raw_opcode, "unsupported R2P destination");
+            }
+            DecodedOp::R2p {
+                src: insn.bits(24, 8) as u8,
+                mask: insn.bits(32, 7) as u8,
+                byte_lane: insn.bits(76, 2) as u8,
+            }
+        }
+        0x883 => {
+            if insn.bits(24, 8) != 63 || insn.words[2] != 0x0800_0000 {
+                return unsup(raw_opcode, "unsupported UP2UR mode");
+            }
+            DecodedOp::Up2ur {
+                dst_ur: unif_dst,
+                mask: insn.bits(32, 7) as u8,
             }
         }
         0x217 | 0x817 | 0xa17 | 0xc17 => {
@@ -1338,13 +1697,13 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 signed: insn.bits(73, 1) != 0,
             }
         }
-        0x213 | 0xa13 | 0xc13 => {
+        0x213 | 0x813 | 0xa13 | 0xc13 => {
             let Some((src, _, _)) = decode_alu_operand(insn, 1) else {
                 return unsup(raw_opcode, "invalid IABS src");
             };
             DecodedOp::Iabs { dst, src }
         }
-        0x309 | 0xd09 => {
+        0x309 | 0x909 | 0xb09 | 0xd09 => {
             let src = if raw_opcode == 0xd09 {
                 let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
                     return unsup(raw_opcode, "invalid POPC uniform register");
@@ -1356,15 +1715,38 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 };
                 s
             };
-            DecodedOp::Popc { dst, src }
+            DecodedOp::Popc {
+                dst,
+                src,
+                inv: raw_opcode != 0x909 && insn.bits(63, 1) != 0,
+            }
         }
-        0x301 => {
+        0x2bf => {
+            let Some(src) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                return unsup(raw_opcode, "invalid UPOPC uniform register");
+            };
+            DecodedOp::Upopc {
+                dst_ur: unif_dst,
+                src,
+                inv: insn.bits(63, 1) != 0,
+            }
+        }
+        0x301 | 0x901 | 0xb01 => {
             let Some((src, _, _)) = decode_alu_operand(insn, 1) else {
                 return unsup(raw_opcode, "invalid BREV src");
             };
             DecodedOp::Brev { dst, src }
         }
-        0x300 | 0xd00 => {
+        0x2be => {
+            let Some(src) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
+                return unsup(raw_opcode, "invalid UBREV uniform register");
+            };
+            DecodedOp::Ubrev {
+                dst_ur: unif_dst,
+                src,
+            }
+        }
+        0x300 | 0x900 | 0xb00 | 0xd00 => {
             let src = if raw_opcode == 0xd00 {
                 let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
                     return unsup(raw_opcode, "invalid FLO uniform register");
@@ -1380,7 +1762,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 dst,
                 src,
                 signed: insn.bits(73, 1) != 0,
-                inv: insn.bits(63, 1) != 0,
+                inv: raw_opcode != 0x900 && insn.bits(63, 1) != 0,
                 shamt: insn.bits(74, 1) != 0,
             }
         }
@@ -1394,12 +1776,21 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 shamt: insn.bits(74, 1) != 0,
             }
         }
-        0x81a => DecodedOp::Sgxt {
-            dst,
-            src: SrcOperand::reg(insn.bits(24, 8)),
-            width: insn.words[1] & 0x3f,
-            signed: insn.bits(73, 1) != 0,
-        },
+        0x21a | 0x81a | 0xa1a => {
+            let Some((width_src, _, _)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid SGXT width");
+            };
+            let width = match width_src {
+                SrcOperand::Imm32(imm) => imm & 0x3f,
+                _ => return unsup(raw_opcode, "non-immediate SGXT width"),
+            };
+            DecodedOp::Sgxt {
+                dst,
+                src: SrcOperand::reg(insn.bits(24, 8)),
+                width,
+                signed: insn.bits(73, 1) != 0,
+            }
+        }
         0x216 | 0x816 | 0xc16 => {
             let Some((a, _, _)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid PRMT a");
@@ -1432,9 +1823,6 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             }
         }
         0x220 | 0x820 | 0xa20 | 0xc20 => {
-            if insn.bits(84, 3) != 4 {
-                return unsup(raw_opcode, "non-unit FMUL scale");
-            }
             let Some((a, abs_a, neg_a)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid FMUL a");
             };
@@ -1446,6 +1834,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 a: FloatSrc { op: a, abs: abs_a, neg: neg_a },
                 b: FloatSrc { op: b, abs: abs_b, neg: neg_b },
                 sat: insn.bits(77, 1) != 0,
+                scale: insn.bits(84, 3) as u8,
             }
         }
         0x223 | 0x423 | 0x623 | 0x823 | 0xa23 | 0xc23 | 0xe23 => {
@@ -1480,7 +1869,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 pred_min: parse_guard(insn.bits(87, 4)),
             }
         }
-        0x208 | 0x808 | 0xa08 => {
+        0x208 | 0x808 | 0xa08 | 0xc08 => {
             let Some((a, abs_a, neg_a)) = decode_alu_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid FSEL a");
             };
@@ -1492,6 +1881,43 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 a: FloatSrc { op: a, abs: abs_a, neg: neg_a },
                 b: FloatSrc { op: b, abs: abs_b, neg: neg_b },
                 pred: parse_guard(insn.bits(87, 4)),
+            }
+        }
+        0x307 | 0xb07 => {
+            let Some((src, abs, neg)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid FRND src");
+            };
+            if insn.bits(75, 2) != 2 || insn.bits(84, 2) != 2 {
+                return unsup(raw_opcode, "unsupported FRND format");
+            }
+            DecodedOp::Frnd {
+                dst,
+                src: FloatSrc { op: src, abs, neg },
+                round_mode: insn.bits(78, 2) as u8,
+                sat: insn.bits(80, 1) != 0,
+            }
+        }
+        0x20a | 0x80a | 0xa0a | 0xc0a => {
+            let Some((a, abs_a, neg_a)) = decode_alu_operand(insn, 0) else {
+                return unsup(raw_opcode, "invalid FSET a");
+            };
+            let Some((b, abs_b, neg_b)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid FSET b");
+            };
+            let Some(cmp) = decode_float_cmp(insn.bits(76, 4)) else {
+                return unsup(raw_opcode, "invalid FSET cmp");
+            };
+            let Some(logic) = decode_bool_comb(insn.bits(74, 2)) else {
+                return unsup(raw_opcode, "invalid FSET logic");
+            };
+            DecodedOp::Fset {
+                dst,
+                a: FloatSrc { op: a, abs: abs_a, neg: neg_a },
+                b: FloatSrc { op: b, abs: abs_b, neg: neg_b },
+                cmp,
+                logic,
+                accum: parse_guard(insn.bits(87, 4)),
+                bool_float: insn.bits(80, 1) != 0,
             }
         }
         0x20b | 0x80b | 0xa0b | 0xc0b => {
@@ -1527,16 +1953,24 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 4 => MufuOp::Rcp,
                 5 => MufuOp::Rsq,
                 8 => MufuOp::Sqrt,
+                9 => MufuOp::Tanh,
                 _ => return unsup(raw_opcode, "unsupported MUFU operation"),
             };
-            if insn.bits(73, 1) != 0 {
-                return unsup(raw_opcode, "half MUFU mode");
+            let half = insn.bits(73, 1) != 0;
+            if half && (raw_opcode != 0x308 || op == MufuOp::Tanh || insn.bits(60, 2) > 1) {
+                return unsup(raw_opcode, "unsupported half MUFU mode");
             }
             let (src, abs, neg) = if raw_opcode == 0xd08 {
                 let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
                     return unsup(raw_opcode, "invalid MUFU uniform register");
                 };
-                (ur, false, false)
+                (ur, insn.bits(62, 1) != 0, insn.bits(63, 1) != 0)
+            } else if half {
+                (
+                    SrcOperand::reg(insn.bits(32, 8)),
+                    insn.bits(62, 1) != 0,
+                    insn.bits(63, 1) != 0,
+                )
             } else {
                 let Some(s) = decode_alu_operand(insn, 1) else {
                     return unsup(raw_opcode, "invalid MUFU src");
@@ -1549,10 +1983,12 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 op,
                 abs,
                 neg,
-                sat: insn.bits(77, 1) != 0,
+                sat: insn.bits(78, 1) != 0,
+                half,
+                half_lane: insn.bits(60, 1) as u8,
             }
         }
-        0x306 | 0x906 | 0xd06 => {
+        0x306 | 0x906 | 0xb06 | 0xd06 => {
             let dst_f16 = match insn.bits(75, 2) {
                 1 => true,
                 2 => false,
@@ -1566,6 +2002,10 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             };
             let src = match raw_opcode {
                 0x906 => SrcOperand::Imm32(insn.words[1]),
+                0xb06 => SrcOperand::Cbuf(match cbuf_from_insn(insn) {
+                    Some(c) => c,
+                    None => return unsup(raw_opcode, "invalid I2F cbuf"),
+                }),
                 0xd06 => {
                     let Some(ur) = SrcOperand::decode_ureg(insn.bits(32, 8)) else {
                         return unsup(raw_opcode, "invalid I2F uniform register");
@@ -1584,8 +2024,9 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 abs: raw_opcode != 0x906 && insn.bits(62, 1) != 0,
             }
         }
-        0x305 | 0xb05 | 0xd05 => {
+        0x305 | 0x905 | 0xb05 | 0xd05 => {
             let src = match raw_opcode {
+                0x905 => SrcOperand::Imm32(insn.words[1]),
                 0xb05 => SrcOperand::Cbuf(match cbuf_from_insn(insn) {
                     Some(c) => c,
                     None => return unsup(raw_opcode, "invalid F2I cbuf"),
@@ -1608,40 +2049,54 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             if dst_bits == 64 {
                 return unsup(raw_opcode, "F2I 64-bit destination");
             }
+            let src_fmt = insn.bits(84, 2);
+            if src_fmt != 1 && src_fmt != 2 {
+                return unsup(raw_opcode, "unsupported F2I src format");
+            }
             DecodedOp::F2i {
                 dst,
                 src,
                 dst_signed: insn.bits(72, 1) != 0,
                 dst_bits,
-                src_f16: insn.bits(84, 1) != 0,
-                half_lane: insn.bits(60, 2) as u8,
-                abs: insn.bits(62, 1) != 0,
-                neg: insn.bits(63, 1) != 0,
+                src_f16: src_fmt == 1,
+                half_lane: if raw_opcode == 0x905 { 0 } else { insn.bits(60, 2) as u8 },
+                abs: raw_opcode != 0x905 && insn.bits(62, 1) != 0,
+                neg: raw_opcode != 0x905 && insn.bits(63, 1) != 0,
                 round_mode: insn.bits(78, 2) as u8,
             }
         }
-        0x304 => {
-            if insn.words[2] != 0x0020_0800 {
-                return unsup(raw_opcode, "unsupported F2F conversion mode");
-            }
+        0x304 | 0x904 | 0xb04 => {
+            let dst_bits = match insn.bits(75, 2) {
+                1 => 16,
+                2 => 32,
+                _ => return unsup(raw_opcode, "unsupported F2F dst format"),
+            };
+            let src_bits = match insn.bits(84, 2) {
+                1 => 16,
+                2 => 32,
+                _ => return unsup(raw_opcode, "unsupported F2F src format"),
+            };
+            let Some((src, abs, neg)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid F2F src");
+            };
             DecodedOp::F2f {
                 dst,
-                src: SrcOperand::reg(insn.bits(32, 8)),
-                src_bits: 16,
-                dst_bits: 32,
-                half_lane: insn.bits(60, 2) as u8,
-                sat: false,
-                abs: insn.bits(62, 1) != 0,
-                neg: insn.bits(63, 1) != 0,
+                src,
+                src_bits,
+                dst_bits,
+                half_lane: if raw_opcode == 0x904 { 0 } else { insn.bits(60, 2) as u8 },
+                sat: insn.bits(80, 1) != 0,
+                abs,
+                neg,
             }
         }
 
         // Packed FP16x2 ALU
-        0x230 | 0x430 | 0x630 => {
+        0x230 | 0x430 | 0x630 | 0x830 | 0xa30 => {
             let Some(a) = decode_half_operand(insn, 0) else {
                 return unsup(raw_opcode, "invalid HADD2 a");
             };
-            let b_which = if raw_opcode == 0x230 { 1 } else { 2 };
+            let b_which = if matches!(raw_opcode, 0x230 | 0x830 | 0xa30) { 1 } else { 2 };
             let Some(b) = decode_half_operand(insn, b_which) else {
                 return unsup(raw_opcode, "invalid HADD2 b");
             };
@@ -1684,6 +2139,93 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 c,
                 sat: insn.bits(77, 1) != 0,
                 relu: insn.bits(79, 1) != 0,
+                h0_nh1: insn.bits(86, 1) != 0,
+            }
+        }
+        0x23e | 0xa3e => {
+            let merge = insn.bits(78, 1) != 0;
+            let Some((a_op, abs_a, neg_a)) = decode_alu_operand(insn, if merge { 2 } else { 0 }) else {
+                return unsup(raw_opcode, "invalid F2FP a");
+            };
+            let Some((b_op, abs_b, neg_b)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid F2FP b");
+            };
+            DecodedOp::F2fp {
+                dst,
+                a: FloatSrc { op: a_op, abs: abs_a, neg: neg_a },
+                b: FloatSrc { op: b_op, abs: abs_b, neg: neg_b },
+                merge,
+            }
+        }
+        0x245 | 0x845 | 0xa45 | 0xc45 => {
+            let Some((src, _, _)) = decode_alu_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid I2FP src");
+            };
+            DecodedOp::I2fp {
+                dst,
+                src,
+                src_signed: insn.bits(74, 1) != 0,
+                round_mode: insn.bits(78, 2) as u8,
+            }
+        }
+        0x240 | 0x840 => {
+            let Some(a) = decode_half_operand(insn, 0) else {
+                return unsup(raw_opcode, "invalid HMNMX2 a");
+            };
+            let Some(b) = decode_half_operand(insn, 1) else {
+                return unsup(raw_opcode, "invalid HMNMX2 b");
+            };
+            DecodedOp::Hmnmx2 {
+                dst,
+                a,
+                b,
+                pred_min: parse_guard(insn.bits(87, 4)),
+            }
+        }
+        0x233 | 0x433 | 0x633 => {
+            let Some(a) = decode_half_operand(insn, 0) else {
+                return unsup(raw_opcode, "invalid HSET2 a");
+            };
+            let Some(b) = decode_half_operand(insn, if raw_opcode == 0x233 { 1 } else { 2 }) else {
+                return unsup(raw_opcode, "invalid HSET2 b");
+            };
+            let Some(cmp) = decode_float_cmp(insn.bits(76, 4)) else {
+                return unsup(raw_opcode, "invalid HSET2 cmp");
+            };
+            let Some(comb) = decode_bool_comb(insn.bits(69, 2)) else {
+                return unsup(raw_opcode, "invalid HSET2 comb");
+            };
+            DecodedOp::Hset2 {
+                dst,
+                a,
+                b,
+                cmp,
+                comb,
+                accum: parse_guard(insn.bits(87, 4)),
+                bool_float: insn.bits(71, 1) != 0,
+            }
+        }
+        0x234 | 0x434 | 0x634 => {
+            let Some(a) = decode_half_operand(insn, 0) else {
+                return unsup(raw_opcode, "invalid HSETP2 a");
+            };
+            let Some(b) = decode_half_operand(insn, if raw_opcode == 0x234 { 1 } else { 2 }) else {
+                return unsup(raw_opcode, "invalid HSETP2 b");
+            };
+            let Some(cmp) = decode_float_cmp(insn.bits(76, 4)) else {
+                return unsup(raw_opcode, "invalid HSETP2 cmp");
+            };
+            let Some(comb) = decode_bool_comb(insn.bits(69, 2)) else {
+                return unsup(raw_opcode, "invalid HSETP2 comb");
+            };
+            DecodedOp::Hsetp2 {
+                dst_p0: insn.bits(81, 3) as u8,
+                dst_p1: insn.bits(84, 3) as u8,
+                a,
+                b,
+                cmp,
+                comb,
+                accum: parse_guard(insn.bits(87, 4)),
             }
         }
 
@@ -1865,18 +2407,41 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             }
         }
 
-        // Atomics
-        0x38c => {
-            let Some(op) = decode_atomic_op(insn.bits(87, 4)) else {
-                return unsup(raw_opcode, "unsupported ATOMS op");
+        // Atomics & Async Copy
+        0x38c | 0xf8c => {
+            let (op, inc_stride) = if raw_opcode == 0xf8c {
+                (AtomicOp::Inc, insn.bits(78, 2) as u8)
+            } else {
+                let Some(op) = decode_atomic_op(insn.bits(87, 4)) else {
+                    return unsup(raw_opcode, "unsupported ATOMS op");
+                };
+                (op, 0)
             };
+            let signed = insn.bits(73, 1) != 0;
             DecodedOp::Atoms {
                 dst,
                 base_reg: insn.bits(24, 8) as u8,
                 imm_offset: ((insn.bits(40, 24) as i32) << 8) >> 8,
                 src_a: insn.bits(32, 8) as u8,
                 op,
-                is_64bit: insn.bits(73, 1) != 0,
+                is_64bit: false,
+                signed,
+                inc_stride,
+            }
+        }
+        0xfae => {
+            if (insn.words[2] & 0x001e_1f00) != 0x0010_1c00 {
+                return unsup(raw_opcode, "unsupported LDGSTS mode");
+            }
+            let global_offset = ((insn.bits(32, 12) as i32) << 20) >> 20;
+            let shared_offset = (insn.bits(48, 16) as i16 as i32) * 16;
+            let en_bits = insn.bits(87, 3) | (insn.bits(70, 1) << 3);
+            DecodedOp::Ldgsts {
+                dst_shared_reg: dst,
+                src_global_reg: insn.bits(24, 8) as u8,
+                global_offset,
+                shared_offset,
+                enable: parse_guard(en_bits),
             }
         }
         0x38d => {
@@ -1897,7 +2462,37 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
         }
         0x3a8 | 0x9a8 | 0x98e => {
             if raw_opcode == 0x98e {
-                return unsup(raw_opcode, "RED atomic requires dedicated opcode check");
+                let op = match insn.bits(87, 3) {
+                    0 => AtomicOp::Add,
+                    1 => AtomicOp::Min,
+                    2 => AtomicOp::Max,
+                    5 => AtomicOp::And,
+                    6 => AtomicOp::Or,
+                    7 => AtomicOp::Xor,
+                    _ => return unsup(raw_opcode, "unsupported RED op"),
+                };
+                let (signed, is_f32) = match insn.bits(73, 3) {
+                    0 => (false, false),
+                    1 => (true, false),
+                    3 => (false, true),
+                    _ => return unsup(raw_opcode, "unsupported RED type/width"),
+                };
+                let base_reg = insn.bits(24, 8) as u8;
+                let uniform_reg = if base_reg == 255 {
+                    let u = insn.bits(64, 6) as u8;
+                    if u == 63 { None } else { Some(u) }
+                } else {
+                    None
+                };
+                return DecodedOp::Red {
+                    base_reg,
+                    uniform_reg,
+                    imm_offset: ((insn.bits(40, 24) as i32) << 8) >> 8,
+                    src_a: insn.bits(32, 8) as u8,
+                    op,
+                    signed,
+                    is_f32,
+                };
             }
             let mode_ok = if raw_opcode == 0x9a8 {
                 (insn.words[2] & !0x0780_0e3fu32) == 0x081e_e140u32
@@ -1936,6 +2531,38 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
         }
 
         // Warp ops & barriers
+        0x389 => {
+            if insn.bits(78, 1) != 0 {
+                return unsup(raw_opcode, "unsupported SHFL mode");
+            }
+            let mode = match insn.bits(76, 2) {
+                0 => ShflMode::Idx,
+                1 => ShflMode::Up,
+                2 => ShflMode::Down,
+                3 => ShflMode::Bfly,
+                _ => unreachable!(),
+            };
+            let lane_imm = insn.bits(80, 1) != 0;
+            let clamp_imm = insn.bits(79, 1) != 0;
+            let lane = if lane_imm {
+                SrcOperand::Imm32(insn.bits(32, 5))
+            } else {
+                SrcOperand::reg(insn.bits(32, 8))
+            };
+            let mask = if clamp_imm {
+                SrcOperand::Imm32(insn.bits(40, 13))
+            } else {
+                SrcOperand::reg(insn.bits(64, 8))
+            };
+            DecodedOp::Shfl {
+                dst,
+                pred_out: insn.bits(81, 3) as u8,
+                src: insn.bits(24, 8) as u8,
+                lane,
+                mask,
+                mode,
+            }
+        }
         0x589 | 0x989 | 0xf89 => {
             let mode = match insn.bits(58, 2) {
                 0 => ShflMode::Idx,
@@ -1991,7 +2618,35 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
             DecodedOp::Membar { scope }
         }
 
-        // Tensor core (HMMA)
+        // Tensor core (HMMA / MOVM / LDSM)
+        0x23a => {
+            if insn.words[1] != 0 || insn.words[2] != 0 {
+                return unsup(raw_opcode, "unsupported MOVM mode");
+            }
+            DecodedOp::Movm {
+                dst,
+                src: insn.bits(24, 8) as u8,
+            }
+        }
+        0x83b => {
+            let size_bits = insn.bits(72, 2);
+            if size_bits == 3 {
+                return unsup(raw_opcode, "unsupported LDSM count");
+            }
+            let uniform_offset = insn.bits(91, 1) != 0;
+            let ur_off = insn.bits(32, 8) as u8;
+            if (insn.words[2] & !0x0800_4300) != 0 || (!uniform_offset && ur_off != 0) {
+                return unsup(raw_opcode, "unsupported LDSM mode");
+            }
+            DecodedOp::Ldsm {
+                dst,
+                base_reg: insn.bits(24, 8) as u8,
+                uniform_reg: uniform_offset.then_some(ur_off),
+                imm_offset: ((insn.bits(40, 24) as i32) << 8) >> 8,
+                count: 1u8 << size_bits,
+                transpose: insn.bits(78, 1) != 0,
+            }
+        }
         0x23c => {
             let shape = insn.words[2] & !0xffu32;
             if shape != 0 && shape != 0x800 {
@@ -2003,6 +2658,155 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> DecodedOp {
                 rb: insn.bits(32, 8) as u8,
                 rc: insn.bits(64, 8) as u8,
                 depth: if shape == 0 { 8 } else { 16 },
+            }
+        }
+
+        // Bound Compute Textures & Surfaces
+        0xb60 | 0xb63 | 0xb66 | 0xb6f => {
+            let Some(bank) = bank_from_insn(insn) else {
+                return unsup(raw_opcode, "invalid texture cbuf bank");
+            };
+            let cbuf_offset = insn.bits(40, 14) * 4;
+            let mask = insn.bits(72, 4) as u8;
+            if mask == 0 {
+                return unsup(raw_opcode, "empty texture mask");
+            }
+            let dst1 = insn.bits(64, 8) as u8;
+            let src_a = insn.bits(24, 8) as u8;
+            let src_b = insn.bits(32, 8) as u8;
+            let dim = insn.bits(61, 3) as u8;
+            match raw_opcode {
+                0xb60 => {
+                    let lod_mode = insn.bits(87, 3) as u8;
+                    let offsets = insn.bits(76, 1) != 0;
+                    let depth_compare = insn.bits(78, 1) != 0;
+                    let packed_f16 = insn.bits(79, 1) != 0;
+                    if dim == 6
+                        || insn.bits(59, 1) != 0
+                        || insn.bits(77, 1) != 0
+                        || insn.bits(81, 3) != 7
+                        || offsets
+                        || depth_compare
+                        || !matches!(lod_mode, 0 | 1 | 3)
+                    {
+                        return unsup(raw_opcode, "unsupported TEX mode");
+                    }
+                    DecodedOp::Tex {
+                        dst0: dst,
+                        dst1,
+                        src_a,
+                        src_b,
+                        bank: u32::from(bank),
+                        cbuf_offset,
+                        dim,
+                        mask,
+                        lod_mode,
+                        packed_f16,
+                    }
+                }
+                0xb66 => {
+                    let lod_mode = insn.bits(87, 3) as u8;
+                    let offsets = insn.bits(76, 1) != 0;
+                    if !matches!(dim, 0 | 1 | 2 | 5)
+                        || insn.bits(59, 1) != 0
+                        || insn.bits(60, 1) == 0
+                        || offsets
+                        || insn.bits(81, 3) != 7
+                        || !matches!(lod_mode, 1 | 3)
+                    {
+                        return unsup(raw_opcode, "unsupported TLD mode");
+                    }
+                    DecodedOp::Tld {
+                        dst0: dst,
+                        dst1,
+                        src_a,
+                        src_b,
+                        bank: u32::from(bank),
+                        cbuf_offset,
+                        dim,
+                        mask,
+                        lod_mode,
+                    }
+                }
+                0xb63 => {
+                    let offset_mode = insn.bits(76, 2);
+                    let depth = insn.bits(78, 1) != 0;
+                    let comp = insn.bits(87, 2) as u8;
+                    if !matches!(dim, 1 | 5)
+                        || insn.bits(59, 1) != 0
+                        || offset_mode != 0
+                        || depth
+                        || insn.bits(79, 1) != 0
+                        || insn.bits(81, 3) != 7
+                        || insn.bits(89, 1) != 0
+                    {
+                        return unsup(raw_opcode, "unsupported TLD4 mode");
+                    }
+                    DecodedOp::Tld4 {
+                        dst0: dst,
+                        dst1,
+                        src_a,
+                        src_b,
+                        bank: u32::from(bank),
+                        cbuf_offset,
+                        dim,
+                        mask,
+                        comp,
+                    }
+                }
+                _ => {
+                    if insn.bits(59, 5) != 0 || insn.bits(76, 14) != 0 || insn.bits(91, 1) != 0 {
+                        return unsup(raw_opcode, "unsupported TXQ mode");
+                    }
+                    DecodedOp::Txq {
+                        dst0: dst,
+                        dst1,
+                        lod_reg: src_a,
+                        bank: u32::from(bank),
+                        cbuf_offset,
+                        mask,
+                    }
+                }
+            }
+        }
+        0xb97 | 0xb9b => {
+            let Some(bank) = bank_from_insn(insn) else {
+                return unsup(raw_opcode, "invalid surface cbuf bank");
+            };
+            let cbuf_offset = insn.bits(40, 14) * 4;
+            let coord_reg = insn.bits(24, 8) as u8;
+            let dim = insn.bits(61, 3) as u8;
+            let channels = insn.bits(72, 4) as u8;
+            if channels == 0 || dim == 1 || dim > 5 || insn.bits(59, 2) != 0 {
+                return unsup(raw_opcode, "unsupported surface mode");
+            }
+            if raw_opcode == 0xb97 {
+                if (insn.words[2] & !0xf00) != 0x001e_0000 {
+                    return unsup(raw_opcode, "unsupported SULD mode");
+                }
+                DecodedOp::Suld {
+                    dst,
+                    coord_reg,
+                    bank: u32::from(bank),
+                    cbuf_offset,
+                    dim,
+                    channels,
+                }
+            } else {
+                let mode = insn.words[2] & !0xf00;
+                let strong = mode == 0x0010_a000;
+                if mode != 0x0010_0000 && !strong {
+                    return unsup(raw_opcode, "unsupported SUST mode");
+                }
+                DecodedOp::Sust {
+                    data_reg: insn.bits(32, 8) as u8,
+                    coord_reg,
+                    bank: u32::from(bank),
+                    cbuf_offset,
+                    dim,
+                    channels,
+                    strong,
+                }
             }
         }
 

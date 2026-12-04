@@ -9,11 +9,13 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <mutex>
 
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_shared_memory.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/kernel.h"
@@ -259,12 +261,12 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {3013, &IHidServer::StubReplyZeroed, "SetDebugPadGenericPadMap"}, //21.0.0+
         {3014, &IHidServer::StubReplyZeroed, "GetDebugPadKeyboardMap"}, //21.0.0+
         {3015, &IHidServer::StubReplyZeroed, "SetDebugPadKeyboardMap"}, //21.0.0+
-        {3110, &IHidServer::StubReplyZeroed, "InitializeJcms"},
+        {3110, &IHidServer::InitializeJcms, "InitializeJcms"},
         {3111, &IHidServer::StubReplyZeroed, "FinalizeJcms"},
         {3112, &IHidServer::StubReplyZeroed, "StartJcms"},
         {3113, &IHidServer::StubReplyZeroed, "StopJcms"},
         {3114, &IHidServer::StubReplyZeroed, "Unknown3114"},
-        {3130, &IHidServer::StubReplyZeroed, "InitializeNmouse"},
+        {3130, &IHidServer::InitializeNmouse, "InitializeNmouse"},
         {3131, &IHidServer::StubReplyZeroed, "FinalizeNmouse"},
         {3132, C<&IHidServer::SetNmousePointerRanges>, "SetNmousePointerRanges"},
         {3133, C<&IHidServer::GetNmousePointerRanges>, "GetNmousePointerRanges"},
@@ -1192,14 +1194,92 @@ Result IHidServer::GetSceneIdForPrivateApp(Out<u64> out_scene_id,
     R_SUCCEED();
 }
 
+namespace {
+
+void InitializeTransferMemoryLifos(Kernel::KTransferMemory* t_mem, std::size_t reported_size,
+                                   std::size_t array_offset, std::size_t stride,
+                                   std::size_t max_slots, std::size_t entry_count,
+                                   const char* name) {
+    if (t_mem == nullptr || t_mem->GetOwner() == nullptr) {
+        LOG_WARNING(Service_HID, "{}: missing or unowned KTransferMemory handle", name);
+        return;
+    }
+
+    const std::size_t backing_size = t_mem->GetSize();
+    const std::size_t usable_size =
+        reported_size == 0 ? backing_size : std::min(backing_size, reported_size);
+    if (reported_size > backing_size) {
+        LOG_WARNING(Service_HID,
+                    "{}: reported t_mem_size ({:#x}) exceeds backing size ({:#x}); clamping",
+                    name, reported_size, backing_size);
+    }
+    if (usable_size == 0) {
+        return;
+    }
+
+    auto& memory = t_mem->GetOwner()->GetMemory();
+    const Common::ProcessAddress base_addr = t_mem->GetSourceAddress();
+    memory.ZeroBlock(base_addr, usable_size);
+
+    const TransferMemoryLifoHeader initial_header{
+        .timestamp = 0,
+        .buffer_count = static_cast<s64>(entry_count),
+        .tail = 0,
+        .count = 1,
+    };
+
+    for (std::size_t i = 0; i < max_slots; ++i) {
+        const std::size_t offset = array_offset + i * stride;
+        if (offset > usable_size || stride > usable_size - offset) {
+            break;
+        }
+        memory.WriteBlock(base_addr + offset, &initial_header, sizeof(initial_header));
+    }
+}
+
+void InitializeTransferMemoryFromContext(HLERequestContext& ctx, std::size_t array_offset,
+                                         std::size_t stride, std::size_t max_slots,
+                                         std::size_t entry_count, const char* name) {
+    const Handle copy_handle = ctx.GetCopyHandle(0);
+    if (copy_handle != 0) {
+        auto t_mem = ctx.GetObjectFromHandle<Kernel::KTransferMemory>(copy_handle);
+        InitializeTransferMemoryLifos(t_mem.GetPointerUnsafe(), 0, array_offset, stride, max_slots,
+                                      entry_count, name);
+    } else {
+        LOG_WARNING(Service_HID, "{}: called without copy handle", name);
+    }
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(ResultSuccess);
+}
+
+} // namespace
+
+void IHidServer::InitializeJcms(HLERequestContext& ctx) {
+    LOG_DEBUG(Service_HID, "called");
+    InitializeTransferMemoryFromContext(ctx, 0, JcmsLayout::SlotStride,
+                                        std::numeric_limits<std::size_t>::max(),
+                                        JcmsLayout::EntryCount, "InitializeJcms");
+}
+
+void IHidServer::InitializeNmouse(HLERequestContext& ctx) {
+    LOG_DEBUG(Service_HID, "called");
+    InitializeTransferMemoryFromContext(
+        ctx, NmouseLayout::StateArrayOffset, NmouseLayout::StateLifoStride,
+        NmouseLayout::StateLifoCount, NmouseLayout::EntryCount, "InitializeNmouse");
+}
+
 Result IHidServer::InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                                      ClientAppletResourceUserId aruid, u64 t_mem_size,
                                      InCopyHandle<Kernel::KTransferMemory> t_mem) {
-    LOG_WARNING(Service_HID,
-                "(STUBBED) called, pointer_type={}, width={}, height={}, unknown={:#x}, "
-                "applet_resource_user_id={}, t_mem_size={:#x}",
-                pointer_type, width, height, unknown, aruid.pid, t_mem_size);
+    LOG_DEBUG(Service_HID,
+              "called, pointer_type={}, width={}, height={}, unknown={:#x}, "
+              "applet_resource_user_id={}, t_mem_size={:#x}",
+              pointer_type, width, height, unknown, aruid.pid, t_mem_size);
     nmouse_pointer_ranges[aruid.pid] = {width, height};
+    InitializeTransferMemoryLifos(t_mem.Get(), static_cast<std::size_t>(t_mem_size),
+                                  NmouseLayout::StateArrayOffset, NmouseLayout::StateLifoStride,
+                                  NmouseLayout::StateLifoCount, NmouseLayout::EntryCount,
+                                  "InitializeNmouse2");
     R_SUCCEED();
 }
 

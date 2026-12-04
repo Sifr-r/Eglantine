@@ -192,6 +192,7 @@ struct NPadSystemProperties {
         BitField<13, 1, s64> use_plus;
         BitField<14, 1, s64> use_minus;
         BitField<15, 1, s64> use_directional_buttons;
+        BitField<18, 1, u64> has_c_button;
     };
 };
 static_assert(sizeof(NPadSystemProperties) == 0x8, "NPadSystemProperties is an invalid size");

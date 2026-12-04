@@ -196,7 +196,7 @@ fn decode_gpui_image(image: &Image, cx: &mut App) -> Option<Arc<RenderImage>> {
     let mut rgba = image::load_from_memory_with_format(&image.bytes, format)
         .ok()?
         .into_rgba8();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let frame = image::Frame::new(rgba);

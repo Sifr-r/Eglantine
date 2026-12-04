@@ -1036,6 +1036,7 @@ NativeShaderSnapshot GenericEnvironment::BuildNativeSnapshot() {
     snap.mesh_registers = mesh_registers;
     snap.mesh_primitive_header = mesh_primitive_header;
 
+    std::vector<u64> cbuf_word_loads;
     for (const auto& insn : snap.native_code) {
         if (insn.Bits(12, 4) == 15U) {
             continue;
@@ -1045,6 +1046,7 @@ NativeShaderSnapshot GenericEnvironment::BuildNativeSnapshot() {
             return raw_bank == 24U ? 17U : raw_bank;
         };
         if ((op == 0xab9U && insn.Bits(24, 8) == 63U) ||
+            (op == 0xabbU && insn.Bits(24, 8) == 63U) ||
             (op == 0xb82U && insn.Bits(24, 8) == 255U)) {
             const u32 bank = normalize_bank(insn.Bits(54, 5));
             const u32 offset = insn.Bits(38, 16) & ~3U;
@@ -1053,6 +1055,8 @@ NativeShaderSnapshot GenericEnvironment::BuildNativeSnapshot() {
                 PreprobeNativeCbuf(bank, offset, width == 5U && (offset % 8U) == 0U);
                 if (width == 5U) {
                     PreprobeNativeCbuf(bank, offset + 4U, false);
+                } else if (width == 4U) {
+                    cbuf_word_loads.push_back((u64{bank} << 32) | offset);
                 }
             }
             continue;
@@ -1082,6 +1086,15 @@ NativeShaderSnapshot GenericEnvironment::BuildNativeSnapshot() {
             if (bank < Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) {
                 PreprobeNativeCbuf(bank, offset, false);
             }
+        }
+    }
+    for (const u64 packed : cbuf_word_loads) {
+        const u32 bank = static_cast<u32>(packed >> 32);
+        const u32 offset = static_cast<u32>(packed & 0xFFFFFFFFULL);
+        if ((offset % 8U) == 0U &&
+            std::ranges::find(cbuf_word_loads, (u64{bank} << 32) | (offset + 4U)) !=
+                cbuf_word_loads.end()) {
+            PreprobeNativeCbuf(bank, offset, true);
         }
     }
 
@@ -1543,30 +1556,35 @@ ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_com
 }
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
-    const auto& qmd{kepler_compute->launch_description};
-    ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
-    const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
     u32 value{};
-    if (cbuf_offset < cbuf.size) {
-        value = gpu_memory->Read<u32>(cbuf.Address() + cbuf_offset);
+    if (snapshot) {
+        ASSERT(cbuf_index < snapshot->const_buffers.size());
+        const auto& cbuf{snapshot->const_buffers[cbuf_index]};
+        ASSERT(cbuf.enabled);
+        if (cbuf_offset < cbuf.size) {
+            std::memcpy(&value, cbuf.bytes.data() + cbuf_offset, sizeof(value));
+        }
+    } else {
+        const auto& qmd{kepler_compute->launch_description};
+        ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
+        const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
+        if (cbuf_offset < cbuf.size) {
+            value = gpu_memory->Read<u32>(cbuf.Address() + cbuf_offset);
+        }
     }
     cbuf_values.emplace(MakeCbufKey(cbuf_index, cbuf_offset), value);
     return value;
 }
 
 Shader::TextureType ComputeEnvironment::ReadTextureType(u32 handle) {
-    const auto& regs{kepler_compute->regs};
-    const auto& qmd{kepler_compute->launch_description};
-    auto entry = ReadTextureInfo(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0, handle);
+    const auto entry{ReadTextureDescriptor(handle)};
     const Shader::TextureType result{ConvertTextureType(entry)};
     texture_types.emplace(handle, result);
     return result;
 }
 
 Shader::TexturePixelFormat ComputeEnvironment::ReadTexturePixelFormat(u32 handle) {
-    const auto& regs{kepler_compute->regs};
-    const auto& qmd{kepler_compute->launch_description};
-    auto entry = ReadTextureInfo(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0, handle);
+    const auto entry{ReadTextureDescriptor(handle)};
     const Shader::TexturePixelFormat result(ConvertTexturePixelFormat(entry));
     texture_pixel_formats.emplace(handle, result);
     return result;
@@ -1581,36 +1599,167 @@ u32 ComputeEnvironment::ReadViewportTransformState() {
     return viewport_transform_state;
 }
 
+Tegra::Texture::TICEntry ComputeEnvironment::ReadTextureDescriptor(u32 handle) {
+    if (!snapshot) {
+        const auto& regs{kepler_compute->regs};
+        const auto& qmd{kepler_compute->launch_description};
+        return ReadTextureInfo(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0, handle);
+    }
+    return ReadSnapshotDescriptor(handle);
+}
+
+Tegra::Texture::TICEntry ComputeEnvironment::ReadSnapshotDescriptor(u32 handle) const {
+    const auto pair{Tegra::Texture::TexturePair(handle, snapshot->via_header_index)};
+    const u32 index{Tegra::Texture::TextureHeaderIndex(pair.first, snapshot->texture_pool_limit,
+                                                       snapshot->native_tiling)};
+    ASSERT(index <= snapshot->texture_pool_limit);
+    Tegra::Texture::TICEntry entry{};
+    if (index <= snapshot->texture_pool_limit) {
+        // Only the pool's own range was checked to be contiguous: never read past it.
+        snapshot->device_memory->ReadBlockUnsafe(snapshot->texture_pool + index * sizeof(entry),
+                                                 &entry, sizeof(entry));
+    }
+    return entry;
+}
+
+bool ComputeEnvironment::Detach(Tegra::MaxwellDeviceMemoryManager& device_memory) {
+    if (kepler_compute == nullptr || gpu_memory == nullptr) {
+        return false;
+    }
+    // A handle indexes at most 2^20 descriptors; a larger limit is not a real pool and would make
+    // the checks below walk gigabytes of page table.
+    constexpr u32 MaxTexturePoolLimit = (1U << 20) - 1;
+    const auto& regs{kepler_compute->regs};
+    if (regs.tic.limit > MaxTexturePoolLimit) {
+        return false;
+    }
+    const GPUVAddr pool_address{regs.tic.Address()};
+    const size_t pool_size{(size_t{regs.tic.limit} + 1) * sizeof(Tegra::Texture::TICEntry)};
+    const std::optional<DAddr> pool_device_address{gpu_memory->GpuToCpuAddress(pool_address)};
+    if (!pool_device_address || !gpu_memory->IsContinuousRange(pool_address, pool_size) ||
+        gpu_memory->IsMemoryDirty(pool_address, pool_size)) {
+        return false;
+    }
+    ComputeSnapshot copy;
+    const auto& qmd{kepler_compute->launch_description};
+    static_assert(std::tuple_size_v<decltype(copy.const_buffers)> ==
+                  Tegra::Engines::KeplerCompute::NumConstBuffers);
+    const u32 enable_mask = qmd.const_buffer_enable_mask.Value();
+    for (size_t i = 0; i < copy.const_buffers.size(); ++i) {
+        const bool enabled = ((enable_mask >> i) & 1U) != 0U;
+        auto& copied{copy.const_buffers[i]};
+        copied.enabled = enabled;
+        const auto& live{qmd.const_buffer_config[i]};
+        if (!enabled || live.size.Value() == 0) {
+            continue;
+        }
+        // The size register can exceed what a constant buffer holds; never copy more than that.
+        copied.size = (std::min)(static_cast<u32>(live.size.Value()), u32{0x10000U});
+        const GPUVAddr cbuf_address{live.Address()};
+        if (!gpu_memory->IsFullyMappedRange(cbuf_address, copied.size)) {
+            return false;
+        }
+        copied.bytes.resize(copied.size + sizeof(u32));
+        gpu_memory->ReadBlockUnsafe(cbuf_address, copied.bytes.data(), copied.size);
+    }
+    copy.device_memory = &device_memory;
+    copy.texture_pool_gpu = pool_address;
+    copy.texture_pool = *pool_device_address;
+    copy.texture_pool_limit = regs.tic.limit;
+    copy.via_header_index = qmd.linked_tsc != 0;
+    copy.native_tiling = gpu_memory->UsesNativeTiling();
+    snapshot = std::move(copy);
+    kepler_compute = nullptr;
+    return true;
+}
+
+size_t ComputeEnvironment::SnapshotSizeBytes() const noexcept {
+    if (!snapshot) {
+        return 0;
+    }
+    size_t total{};
+    for (const auto& cbuf : snapshot->const_buffers) {
+        total += cbuf.bytes.size();
+    }
+    return total;
+}
+
+void ComputeEnvironment::ReleaseSnapshotBuffers() noexcept {
+    if (!snapshot) {
+        return;
+    }
+    for (auto& cbuf : snapshot->const_buffers) {
+        std::vector<u8>{}.swap(cbuf.bytes);
+        cbuf.size = 0;
+    }
+}
+
+bool ComputeEnvironment::IsDetached() const noexcept {
+    return snapshot.has_value();
+}
+
 void ComputeEnvironment::PreprobeNativeCbuf(u32 cbuf_index, u32 cbuf_offset,
                                             bool probe_pointer_slot) {
-    if (kepler_compute == nullptr || gpu_memory == nullptr) {
+    if (cbuf_index >= Tegra::Engines::KeplerCompute::NumConstBuffers) {
         return;
     }
-    const auto& qmd{kepler_compute->launch_description};
-    if (cbuf_index >= qmd.const_buffer_config.size() ||
-        ((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1U) == 0U) {
-        return;
+    u32 cbuf_size = 0;
+    bool can_read = false;
+    bool can_read_u64 = false;
+    if (snapshot) {
+        const auto& cbuf{snapshot->const_buffers[cbuf_index]};
+        if (cbuf.enabled) {
+            cbuf_size = cbuf.size;
+            can_read = cbuf_offset + sizeof(u32) <= cbuf_size;
+            can_read_u64 = cbuf_offset + sizeof(u64) <= cbuf_size;
+        }
+    } else if (kepler_compute != nullptr && gpu_memory != nullptr) {
+        const auto& qmd{kepler_compute->launch_description};
+        if (((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1U) != 0U) {
+            const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
+            cbuf_size = cbuf.size;
+            can_read = cbuf_offset + sizeof(u32) <= cbuf_size &&
+                       gpu_memory->IsFullyMappedRange(cbuf.Address() + cbuf_offset, sizeof(u32));
+            can_read_u64 =
+                cbuf_offset + sizeof(u64) <= cbuf_size &&
+                gpu_memory->IsFullyMappedRange(cbuf.Address() + cbuf_offset, sizeof(u64));
+        }
     }
-    const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
-    if (cbuf_offset + sizeof(u32) > cbuf.size ||
-        !gpu_memory->IsFullyMappedRange(cbuf.Address() + cbuf_offset, sizeof(u32))) {
+    if (!can_read) {
         return;
     }
     static_cast<void>(ReadCbufValue(cbuf_index, cbuf_offset));
-    if (probe_pointer_slot && cbuf_offset + sizeof(u64) <= cbuf.size &&
-        gpu_memory->IsFullyMappedRange(cbuf.Address() + cbuf_offset, sizeof(u64))) {
+    if (probe_pointer_slot && can_read_u64) {
         static_cast<void>(IsCbufStorageBufferPointer(cbuf_index, cbuf_offset));
     }
 }
 
 void ComputeEnvironment::PreprobeNativeTexture(u32 cbuf_index, u32 cbuf_offset) {
-    if (kepler_compute == nullptr) {
-        return;
+    if (snapshot) {
+        const auto it = cbuf_values.find(MakeCbufKey(cbuf_index, cbuf_offset));
+        if (it == cbuf_values.end()) {
+            return;
+        }
+        const u32 handle = it->second;
+        const auto pair{Tegra::Texture::TexturePair(handle, snapshot->via_header_index)};
+        const u32 index{Tegra::Texture::TextureHeaderIndex(
+            pair.first, snapshot->texture_pool_limit, snapshot->native_tiling)};
+        if (index > snapshot->texture_pool_limit) {
+            return;
+        }
+        const Tegra::Texture::TICEntry entry = ReadSnapshotDescriptor(handle);
+        if (static_cast<u32>(entry.texture_type.Value()) >
+            static_cast<u32>(Tegra::Texture::TextureType::TextureCubeArray)) {
+            return;
+        }
+        static_cast<void>(ReadTextureType(handle));
+        static_cast<void>(ReadTexturePixelFormat(handle));
+    } else if (kepler_compute != nullptr) {
+        const auto& regs{kepler_compute->regs};
+        const auto& qmd{kepler_compute->launch_description};
+        TryPreprobeTextureFromPool(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0U,
+                                   cbuf_index, cbuf_offset);
     }
-    const auto& regs{kepler_compute->regs};
-    const auto& qmd{kepler_compute->launch_description};
-    TryPreprobeTextureFromPool(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0U,
-                               cbuf_index, cbuf_offset);
 }
 
 void FileEnvironment::Deserialize(std::ifstream& file, bool with_mesh_state) {

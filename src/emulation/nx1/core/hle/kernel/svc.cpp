@@ -2510,7 +2510,6 @@ void Call(Core::System& system, u32 imm) {
     auto& process = GetCurrentProcess(kernel);
     std::array<uint64_t, 8> args;
     kernel.CurrentPhysicalCore().SaveSvcArguments(process, args);
-    GetCurrentThread(kernel).SetEnteredKernel();
     // Inputs for a trace observer (the call overwrites args with its outputs); only copied when
     // one listens, so an unset hook costs one relaxed load per SVC.
     const auto svc_hook = Core::Trace::g_svc_hook.load(std::memory_order_relaxed);

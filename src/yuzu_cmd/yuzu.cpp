@@ -711,7 +711,7 @@ static bool RunGpuiSwkbdTest(Gpui::Session& session, std::string_view scenario) 
             if (request.command == Gpui::Command::SwkbdSubmit) {
                 std::string error;
                 if (!controller->Submit(request.swkbd_request_id, request.swkbd_text,
-                                        request.swkbd_confirmed, error)) {
+                                        request.swkbd_confirmed, error, request.swkbd_edit)) {
                     session.Reply(request.id, error);
                 } else {
                     session.Reply(request.id);
@@ -1935,7 +1935,7 @@ static bool RunGpuiSession(SdlState& state) {
             }
             std::string error;
             if (!state.swkbd_controller->Submit(request.swkbd_request_id, request.swkbd_text,
-                                                request.swkbd_confirmed, error)) {
+                                                request.swkbd_confirmed, error, request.swkbd_edit)) {
                 session.Reply(request.id, error);
                 continue;
             }

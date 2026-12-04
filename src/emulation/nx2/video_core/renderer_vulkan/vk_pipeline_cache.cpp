@@ -461,7 +461,8 @@ bool TryCompileDirectSm86Snapshot(const VideoCommon::NativeShaderSnapshot& snap,
                                   Shader::Backend::Bindings& io_bindings, Shader::Info& io_info,
                                   std::vector<u32>& out_code, bool replace_full_info,
                                   u32 max_shared_memory = 0) {
-    if (snap.native_code.empty()) {
+    if (snap.native_code.empty() || !snap.cbuf_replacements.empty() ||
+        !profile.support_vulkan_memory_model) {
         return false;
     }
 
@@ -1217,7 +1218,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .has_broken_robust =
             device.IsNvidia() && device.GetNvidiaArch() <= NvidiaArchitecture::Arch_Pascal,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
-        .max_user_clip_distances = device.GetMaxUserClipDistances()};
+        .max_user_clip_distances = device.GetMaxUserClipDistances(),
+        .support_vulkan_memory_model = device.IsVulkanMemoryModelSupported()};
     const CoopHmmaProfile coop_profile = ProbeCooperativeHmma(device);
     profile.support_cooperative_hmma = coop_profile.supported;
     profile.coop_tile_m = coop_profile.tile_m;
@@ -1629,6 +1631,9 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
 }
 
 ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
+    if (num_translated_compute.load(std::memory_order_acquire) != 0) {
+        AdoptTranslatedComputePipelines();
+    }
 
     const ShaderInfo* const shader{ComputeShader()};
     if (!shader) {
@@ -1680,8 +1685,9 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
             compute_cache.erase(pair);
             return nullptr;
         }
-    } else if (!entry.pending && !entry.null_pointer_slots.empty() &&
-               entry.rebuilds < MaxComputeRebuilds && StaleNullPointerSlot(entry)) {
+    } else if (!entry.pending && !translating_compute.contains(key) &&
+               !entry.null_pointer_slots.empty() && entry.rebuilds < MaxComputeRebuilds &&
+               StaleNullPointerSlot(entry)) {
         bool swapped_alternate = false;
         if (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::ComputePreloadVariants)) {
             for (auto& alt : entry.alternates) {
@@ -1702,6 +1708,10 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
             // The translation dropped accesses through a pointer that was null back then. Which
             // slots the game fills depends on the area, so the new one keeps binding every pointer
             // this one binds, null now or not: a null pointer binds nothing.
+            if (rebuild_async && entry.pipeline && translation_workers && shader->lowered_native &&
+                QueueComputeRebuild(key, shader, entry.mapped_pointers)) {
+                return entry.pipeline.get();
+            }
             auto rebuilt{CreateComputePipeline(key, shader, entry.mapped_pointers)};
             if (rebuilt.pipeline) {
                 if (rebuild_async && entry.pipeline && !rebuilt.pipeline->IsBuilt()) {
@@ -2618,6 +2628,9 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath(bool is_indexed
 
 void PipelineCache::TickFrame() {
     DrainReadyDiskPipelines();
+    if (num_translated_compute.load(std::memory_order_acquire) != 0) {
+        AdoptTranslatedComputePipelines();
+    }
     if (deferred_candidate_count != 0) {
         const auto span = std::span{deferred_candidates.data(), deferred_candidate_count};
         std::ranges::sort(span, [](const DeferredCandidate& lhs, const DeferredCandidate& rhs) {
@@ -3420,7 +3433,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         }
     }
     // Mesh emulation without VK_EXT_mesh_shader (prototype): a mesh program, after an optional
-    // task program, drawing triangles without per-primitive outputs, before a pixel program only.
+    // task program, drawing primitives without per-primitive outputs, before a pixel program only.
     std::optional<MeshEmulationSetup> mesh_emulation;
     size_t mesh_index{};
     if (mesh_unsupported) {
@@ -3435,7 +3448,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         bool eligible{mesh_index != 0 && (mesh_index == 1 || has_task) &&
                       layer_source_program == nullptr};
         const Shader::IR::Program& mesh{programs[mesh_index]};
-        eligible = eligible && mesh.mesh.topology == 4 && mesh.mesh.primitive_lines.empty() &&
+        eligible = eligible && (mesh.mesh.topology == 0 || mesh.mesh.topology == 1 ||
+                                mesh.mesh.topology == 4) && mesh.mesh.primitive_lines.empty() &&
                    !mesh.mesh.vertex_lines.empty() && mesh.mesh.max_vertices != 0 &&
                    mesh.mesh.max_primitives != 0;
         for (size_t index = 1; index < Maxwell::MaxShaderProgram && eligible; ++index) {
@@ -3502,6 +3516,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         mesh_emulation->block_words = Shader::Backend::SPIRV::MeshEmulationBlockWords(mesh.mesh);
         mesh_emulation->max_primitives = mesh.mesh.max_primitives;
         mesh_emulation->max_vertices = mesh.mesh.max_vertices;
+        mesh_emulation->corners = mesh.mesh.PrimitiveVertices();
         mesh_emulation->vertex_lines = static_cast<u32>(mesh.mesh.vertex_lines.size());
         for (u32 line = 0; line < mesh.mesh.vertex_lines.size(); ++line) {
             const u32 attribute{mesh.mesh.vertex_lines[line]};
@@ -3525,7 +3540,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 }
             }
             LOG_INFO(Render_Vulkan,
-                     "Mesh emulation #{}: pipeline {:016x}, {} vertices x {} lines, {} triangles "
+                     "Mesh emulation #{}: pipeline {:016x}, {} vertices x {} lines, {} primitives "
                      "per workgroup, output binding {}, task {} (payload {} words), input "
                      "reads:{}",
                      count, hash, mesh.mesh.max_vertices, mesh.mesh.vertex_lines.size(),
@@ -3637,7 +3652,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                         Shader::Backend::SPIRV::EmitMeshEmulationVertex(
                             profile, program.mesh, mesh_emulation->output_binding,
                             mesh_emulation->has_task ? mesh_emulation->args_binding : ~0U,
-                            runtime_info.convert_depth_mode && !profile.support_native_ndc);
+                            runtime_info.convert_depth_mode && !profile.support_native_ndc,
+                            runtime_info.fixed_state_point_size.value_or(1.0f));
                 }
             }
             ConvertLegacyToGeneric(program, runtime_info);
@@ -4203,6 +4219,97 @@ void PipelineCache::AdoptTranslatedGraphicsPipelines() {
     report.Log();
 }
 
+void PipelineCache::AdoptTranslatedComputePipelines() {
+    std::vector<TranslatedComputePipeline> finished;
+    {
+        std::scoped_lock lock{translated_compute_mutex};
+        finished.swap(translated_compute);
+        num_translated_compute.store(0, std::memory_order_relaxed);
+    }
+    for (TranslatedComputePipeline& translated : finished) {
+        translating_compute.erase(translated.key);
+        auto it = compute_cache.find(translated.key);
+        if (it == compute_cache.end()) {
+            if (translated.entry.pipeline) {
+                retired_compute_pipelines.emplace_back(scheduler.CurrentTick(),
+                                                       std::move(translated.entry.pipeline));
+            }
+            continue;
+        }
+        auto& cached = it->second;
+        if (translated.entry.pipeline) {
+            if (translated.entry.pipeline->IsBuilt()) {
+                if (cached.pipeline) {
+                    retired_compute_pipelines.emplace_back(scheduler.CurrentTick(),
+                                                           std::move(cached.pipeline));
+                }
+                cached.pipeline = std::move(translated.entry.pipeline);
+            } else {
+                if (cached.pending) {
+                    retired_compute_pipelines.emplace_back(scheduler.CurrentTick(),
+                                                           std::move(cached.pending));
+                }
+                cached.pending = std::move(translated.entry.pipeline);
+            }
+            cached.null_pointer_slots = std::move(translated.entry.null_pointer_slots);
+            cached.mapped_pointers = std::move(translated.entry.mapped_pointers);
+            ++cached.rebuilds;
+            if (!pipeline_cache_filename.empty()) {
+                serialization_thread.QueueWork(
+                    [this, key = translated.key, env_ = std::move(translated.env)] {
+                        SerializePipeline(key, std::array<const GenericEnvironment*, 1>{&env_},
+                                          pipeline_cache_filename, CACHE_VERSION);
+                    });
+                QueueVulkanPipelineCacheFlush();
+            }
+        } else {
+            LOG_WARNING(Render_Vulkan, "Keeping compute shader {:016x}: async rebuild failed: {}",
+                        translated.key.unique_hash, translated.entry.failure);
+            cached.rebuilds = MaxComputeRebuilds;
+        }
+    }
+}
+
+bool PipelineCache::QueueComputeRebuild(const ComputePipelineCacheKey& key,
+                                        const ShaderInfo* shader,
+                                        std::span<const u64> keep_pointers) {
+    const GPUVAddr program_base{kepler_compute->regs.code_loc.Address()};
+    const auto& qmd{kepler_compute->launch_description};
+    ComputeEnvironment env{*kepler_compute, *gpu_memory, program_base, qmd.program_start,
+                           shader->lowered_native};
+    env.SetCachedSize(shader->size_bytes);
+    env.KeepStoragePointers(keep_pointers);
+    if (!env.Detach(device_memory)) {
+        return false;
+    }
+    translating_compute.insert(key);
+    last_runtime_build.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                             std::memory_order_relaxed);
+    translation_workers->QueueWork([this, key, env = std::move(env)]() mutable {
+        ComputePipelineCacheEntry entry;
+        {
+            ShaderPools pools;
+            try {
+                entry = CreateComputePipeline(pools, key, env, nullptr, true, true);
+            } catch (const std::exception& exception) {
+                LOG_ERROR(Render_Vulkan, "Compute pipeline rebuild failed: {}", exception.what());
+                entry.failure = exception.what();
+            }
+        }
+        env.ReleaseSnapshotBuffers();
+        {
+            std::scoped_lock lock{translated_compute_mutex};
+            translated_compute.push_back({
+                .key = key,
+                .entry = std::move(entry),
+                .env = std::move(env),
+            });
+            num_translated_compute.fetch_add(1, std::memory_order_release);
+        }
+    });
+    return true;
+}
+
 ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(const ComputePipelineCacheKey& key,
                                                                const ShaderInfo* shader,
                                                                std::span<const u64> keep_pointers) {
@@ -4280,7 +4387,6 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
     std::vector<u32> code = std::move(compiled.spirv);
     Shader::Info direct_info = std::move(compiled.info);
     device.SaveShader(code);
-    vk::ShaderModule spv_module{BuildShader(device, code)};
 
     // Text log + .spv dump. Same split as the graphics path.
     const bool should_log = GPU::Logging::IsActive();
@@ -4298,10 +4404,6 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
         }
     }
 
-    if (device.HasDebuggingToolAttached()) {
-        const auto name{fmt::format("Shader {:016x}", key.unique_hash)};
-        spv_module.SetObjectNameEXT(name.c_str());
-    }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
     const u64 native_key = is_generic_env
                                ? static_cast<const GenericEnvironment&>(env).NativeProgramKey()
@@ -4309,7 +4411,7 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(ShaderPools& pool
     return {.pipeline = std::make_unique<ComputePipeline>(
                 device, scheduler, vulkan_pipeline_cache, descriptor_pool, guest_descriptor_queue,
                 descriptor_buffer_ring, thread_worker, statistics, &shader_notify, direct_info,
-                std::move(spv_module), key.unique_hash, native_key),
+                std::move(code), key.unique_hash, native_key),
             .null_pointer_slots = env.IsNativeProgram() ? env.NullStoragePointerSlots()
                                                         : std::vector<std::pair<u32, u32>>{},
             .mapped_pointers =

@@ -8,6 +8,7 @@ use eglantine_gpui::{
     emulator_config::{EmulatorConfig, EmulatorSetting},
     library::{self, Library},
     session::{GbaLaunchConfig, SessionClient, TasStatus},
+    settings_presets::{GamePresetState, SettingsPreset},
     software_keyboard::SoftwareKeyboardState,
     theme::{ComponentId, HomeMode, LibraryMode, Placement, ThemePackage},
 };
@@ -58,6 +59,7 @@ pub enum Target {
     GameDetails,
     Category(Category),
     Setting(EmulatorSetting),
+    SettingsPreset,
     SettingChoice(usize),
     Theme(ThemeAction),
     OpenNand,
@@ -683,8 +685,8 @@ impl Shell {
                 paths
             }
             Category::Graphics => {
-                let mut items: Vec<Target> =
-                    self.category.values().iter().copied().map(Target::Setting).collect();
+                let mut items = vec![Target::SettingsPreset];
+                items.extend(self.category.values().iter().copied().map(Target::Setting));
                 if self.game_options.is_none() {
                     items.push(Target::ToggleGbaSettingColor);
                     items.push(Target::ToggleGbaSettingBlend);
@@ -692,11 +694,10 @@ impl Shell {
                 items
             }
             Category::Emulation => {
-                let mut items: Vec<Target> = if self.game_options.is_some() {
-                    vec![Target::Setting(EmulatorSetting::CoreBackend)]
-                } else {
-                    Vec::new()
-                };
+                let mut items = vec![Target::SettingsPreset];
+                if self.game_options.is_some() {
+                    items.push(Target::Setting(EmulatorSetting::CoreBackend));
+                }
                 items.extend(self.category.values().iter().copied().map(Target::Setting));
                 if self.game_options.is_none() {
                     items.push(Target::AddGbaCheat);
@@ -704,6 +705,11 @@ impl Shell {
                         items.push(Target::ClearGbaCheats);
                     }
                 }
+                items
+            }
+            Category::Debug => {
+                let mut items = vec![Target::SettingsPreset];
+                items.extend(self.category.values().iter().copied().map(Target::Setting));
                 items
             }
             _ => self.category.values().iter().copied().map(Target::Setting).collect(),
@@ -716,6 +722,13 @@ impl Shell {
         match target {
             Target::Setting(setting) if self.settings.is_some() => {
                 let mut choices: Vec<_> = setting.choice_labels().collect();
+                if self.game_options.is_some() {
+                    choices.push("Use global setting");
+                }
+                choices
+            }
+            Target::SettingsPreset if self.settings.is_some() => {
+                let mut choices: Vec<_> = SettingsPreset::labels().collect();
                 if self.game_options.is_some() {
                     choices.push("Use global setting");
                 }
@@ -742,6 +755,17 @@ impl Shell {
                     config.value(setting)
                 };
                 setting.choice_labels().position(|label| label == value)
+            }
+            Target::SettingsPreset => {
+                let config = self.settings.as_ref()?;
+                match &self.game_options {
+                    Some(path) => match config.active_game_preset(path).ok()? {
+                        GamePresetState::Global(_) => Some(SettingsPreset::ALL.len()),
+                        GamePresetState::Preset(preset) => Some(preset.index()),
+                        GamePresetState::Custom => None,
+                    },
+                    None => config.active_preset().map(SettingsPreset::index),
+                }
             }
             Target::ToggleAutoMetadata => Some(usize::from(self.auto_extract_metadata)),
             Target::ToggleGbaSettingColor => Some(usize::from(self.gba_color_correction)),
@@ -1019,6 +1043,7 @@ impl Shell {
     }
 
     fn on_swkbd_key(&mut self, event: &KeyDownEvent) {
+        let previous = self.swkbd.as_ref().filter(|s| s.inline_mode).map(|s| s.text.clone());
         match event.keystroke.key.as_str() {
             "enter" if !event.is_held => {
                 if event.keystroke.modifiers.shift
@@ -1048,6 +1073,13 @@ impl Shell {
                     swkbd.push_str(character);
                 }
             }
+        }
+        if let Some(previous) = previous
+            && let Some(swkbd) = &mut self.swkbd
+            && swkbd.text != previous
+            && let Err(error) = self.client.edit_software_keyboard(swkbd.request_id, &swkbd.text)
+        {
+            swkbd.validation_error = Some(error);
         }
     }
 
@@ -1194,6 +1226,15 @@ impl Shell {
                 {
                     if let Err(error) = settings.clear_game(game, setting) {
                         self.message = Some(error);
+                    }
+                } else if let (Some(game), Some(settings), Target::SettingsPreset) =
+                    (&self.game_options, &mut self.settings, self.target)
+                {
+                    match settings.clear_game_preset(game) {
+                        Ok(()) => {
+                            self.message = Some("Cleared game preset overrides (using global settings).".into());
+                        }
+                        Err(error) => self.message = Some(error),
                     }
                 } else if self.native_playback() {
                     self.open_game_options();
@@ -1383,7 +1424,7 @@ impl Shell {
             | Target::Search | Target::CatalogSearch | Target::Catalog | Target::Appearance
             | Target::Console(_) | Target::NativeLibrary | Target::SortGames
             | Target::Alphabet | Target::Letter(_) | Target::GameDetails
-            | Target::Category(_) | Target::Setting(_) | Target::Theme(_)
+            | Target::Category(_) | Target::Setting(_) | Target::SettingsPreset | Target::Theme(_)
             | Target::OpenNand | Target::OpenMods | Target::OpenGameMods | Target::OpenLogs
             | Target::InstallContent | Target::InstallFirmware | Target::VerifyContent
             | Target::More | Target::Back => self.activate_frontend_target(target, window, cx),
@@ -1542,7 +1583,7 @@ impl Shell {
             Target::Letter(letter) => self.jump_to_letter(letter),
             Target::GameDetails => self.open_game_details(),
             Target::Category(category) => self.select_category(category),
-            Target::Setting(_) => {}
+            Target::Setting(_) | Target::SettingsPreset => {}
             Target::Theme(action) => self.appearance.activate(action, &self.dir, window, cx),
             Target::OpenNand => self.open_directory("nand", cx),
             Target::OpenMods => self.open_directory("load", cx),
@@ -1912,6 +1953,43 @@ impl Shell {
                 };
                 if let Err(error) = result {
                     self.message = Some(error);
+                }
+            }
+            Target::SettingsPreset => {
+                let Some(config) = &mut self.settings else { return };
+                match &self.game_options {
+                    Some(path) if index == SettingsPreset::ALL.len() => match config.clear_game_preset(path) {
+                        Ok(()) => {
+                            self.message = Some("Cleared game preset overrides (using global settings).".into());
+                        }
+                        Err(error) => self.message = Some(error.to_string()),
+                    },
+                    Some(path) => match SettingsPreset::from_index(index) {
+                        Ok(preset) => match config.apply_game_preset(path, preset) {
+                            Ok(()) => {
+                                self.message = Some(format!(
+                                    "Applied {} preset for this game. {}",
+                                    preset.label(),
+                                    preset.summary()
+                                ));
+                            }
+                            Err(error) => self.message = Some(error.to_string()),
+                        },
+                        Err(error) => self.message = Some(error.to_string()),
+                    },
+                    None => match SettingsPreset::from_index(index) {
+                        Ok(preset) => match config.apply_preset(preset) {
+                            Ok(()) => {
+                                self.message = Some(format!(
+                                    "Applied {} preset. {}",
+                                    preset.label(),
+                                    preset.summary()
+                                ));
+                            }
+                            Err(error) => self.message = Some(error.to_string()),
+                        },
+                        Err(error) => self.message = Some(error.to_string()),
+                    },
                 }
             }
             Target::ToggleAutoMetadata => self.set_auto_metadata(index == 1, window, cx),

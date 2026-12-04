@@ -222,7 +222,7 @@ public:
         u32 remap_constb_value;
 
         union {
-            BitField<0, 12, u32> dst_components_raw;
+            BitField<0, 15, u32> dst_components_raw;
             BitField<0, 3, Swizzle> dst_x;
             BitField<4, 3, Swizzle> dst_y;
             BitField<8, 3, Swizzle> dst_z;
@@ -234,7 +234,7 @@ public:
 
         Swizzle GetComponent(size_t i) const {
             const u32 raw = dst_components_raw;
-            return static_cast<Swizzle>((raw >> (i * 3)) & 0x7);
+            return static_cast<Swizzle>((raw >> (i * 4)) & 0x7);
         }
     };
     static_assert(sizeof(RemapConst) == 12);

@@ -132,6 +132,13 @@ static_assert(sizeof(ApplicationData) == 0x404, "ApplicationData is an invalid s
 static_assert(std::is_trivial_v<ApplicationData>,
               "ApplicationData type must be trivially copyable.");
 
+struct UserIdList {
+    std::array<u128, 8> user_ids;
+    u64 count;
+};
+static_assert(sizeof(UserIdList) == 0x88, "UserIdList is an invalid size");
+static_assert(std::is_trivial_v<UserIdList>, "UserIdList type must be trivially copyable.");
+
 struct ScreenShotAttribute {
     u32 unknown_0;
     AlbumImageOrientation orientation;

@@ -93,6 +93,4 @@ private:
                        std::array<bool, ScreenWidth>& obj_win_mask) const;
 };
 
-[[nodiscard]] std::uint32_t Rgb555ToAbgr8888(std::uint16_t rgb555, bool color_correction);
-
 } // namespace Emulation::Gba

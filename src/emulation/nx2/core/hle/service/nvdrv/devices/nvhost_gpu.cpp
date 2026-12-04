@@ -98,6 +98,10 @@ NvResult nvhost_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> inpu
             return WrapFixedVariable(this, &nvhost_gpu::SubmitGPFIFOBase1, input, output, fd, true);
         case 0x1d:
             return WrapFixed(this, &nvhost_gpu::ChannelSetTimeslice, input, output);
+        case 0x1e:
+            return WrapFixed(this, &nvhost_gpu::GetUserSyncpoint, input, output);
+        case 0x21:
+            return WrapFixed(this, &nvhost_gpu::SetupBind, input, output);
         default:
             break;
         }
@@ -126,6 +130,7 @@ NvResult nvhost_gpu::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> inpu
     case 'H':
         switch (command.cmd) {
         case 0x1b:
+        case 0x1c:
             return WrapFixedInlIn(this, &nvhost_gpu::SubmitGPFIFOBase2, input, inline_input,
                                   output);
         }
@@ -598,6 +603,24 @@ NvResult nvhost_gpu::ChannelSetTimeslice(IoctlSetTimeslice& params) {
 
     channel_timeslice = params.timeslice;
 
+    return NvResult::Success;
+}
+
+NvResult nvhost_gpu::GetUserSyncpoint(IoctlGetUserSyncpoint& params) {
+    LOG_DEBUG(Service_NVDRV, "called, syncpoint={}", channel_syncpoint);
+    params.gpu_va = 0;
+    params.syncpoint_id = channel_syncpoint;
+    params.syncpoint_max = 0x10000;
+    return NvResult::Success;
+}
+
+NvResult nvhost_gpu::SetupBind(IoctlSetupBind& params) {
+    LOG_WARNING(Service_NVDRV,
+                "(STUBBED) Switch 2 SetupBind entries={:#x} inflight={:#x} flags={:#x} "
+                "dmem={:#x} gpfifo={:#x}",
+                params.num_gpfifo_entries, params.num_inflight_jobs, params.flags,
+                params.user_dmem_handle, params.user_gpfifo_handle);
+    params.work_submit_token = 0;
     return NvResult::Success;
 }
 

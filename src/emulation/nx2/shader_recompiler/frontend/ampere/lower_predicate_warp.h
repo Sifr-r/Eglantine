@@ -345,6 +345,22 @@ inline StepOutcome LowerSetp(LoweringState& s) {
 }
 
 inline StepOutcome LowerShfl(LoweringState& s) {
+    if (s.opcode == 0x389) {
+        const bool lane_imm = s.insn.Bits(80, 1) != 0;
+        const bool clamp_imm = s.insn.Bits(79, 1) != 0;
+        const u32 mode = s.insn.Bits(76, 2);
+        const u32 lane = lane_imm ? s.insn.Bits(32, 5) : s.insn.Bits(32, 8);
+        const u32 clamp_field = clamp_imm ? s.insn.Bits(40, 13) : s.insn.Bits(64, 8);
+        if (s.insn.Bits(78, 1) ||
+            (s.insn.words[2] & ~(0x000fb000U | (clamp_imm ? 0U : 0xffU))) != 0) {
+            return s.Fail("native shuffle mode");
+        }
+        s.Emit(0xef10000000000000ULL | s.predicate | s.dest | (u64{s.insn.Bits(24, 8)} << 8) |
+               (u64{lane} << 20) | (u64{lane_imm} << 28) | (u64{clamp_imm} << 29) |
+               (u64{mode} << 30) | (u64{clamp_field} << (clamp_imm ? 34 : 39)) |
+               (u64{s.insn.Bits(81, 3)} << 48));
+        return StepOutcome::Continue;
+    }
     if (s.opcode == 0xf89) {
         const u32 lane = s.insn.Bits(53, 5);
         const u32 mask = s.insn.Bits(40, 13);
@@ -390,7 +406,7 @@ inline std::optional<StepOutcome> TryLowerPredicateOrWarpOp(LoweringState& s) {
         return LowerUplop3(s);
     case 0x883:
         return LowerUp2ur(s);
-    case 0xf89: case 0x989: case 0x589:
+    case 0x389: case 0xf89: case 0x989: case 0x589:
         return LowerShfl(s);
     case 0x3a1:
         return LowerMatchAll(s);

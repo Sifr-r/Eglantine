@@ -252,7 +252,7 @@ public:
             {201, &INx2SyncptSession::RequestSlotEvent, "RequestSlotEvent (guessed)"},
             {202, &INx2SyncptSession::CancelSlotEvent, "CancelSlotEvent (guessed)"},
             // Firmware commands without a known meaning: zeroed replies.
-            {21, &INx2SyncptSession::StubReplyZeroed, "Unknown21"},
+            {21, &INx2SyncptSession::StubReplyZeroed, "ConfigureEventSlotCount"},
         });
     }
 
@@ -490,9 +490,15 @@ public:
             {201, &INx2GpuSession::GetUserPartition, "GetUserPartitionGpuAddress"},
             {202, &INx2GpuSession::GetGsvPartition, "GetGsvPartitionGpuAddress"},
             {203, &INx2GpuSession::GetVaRange, "GetVaRange (guessed)"},
+            {200, &INx2GpuSession::SynchronizeGpuAddressSpace, "SynchronizeGpuAddressSpace"},
             // KUserWorkerSession commands (22 hands out that session; this same object answers).
             {101, &INx2GpuSession::SubRegisterMemory, "CreateGpuMemory"},
             {102, &INx2GpuSession::SubDestroyMemory, "DestroyGpuMemory"},
+            {171, &INx2GpuSession::StubReplyZeroed, "EnsureGpuMemoryComptags"},
+            {172, &INx2GpuSession::StubReplyZeroed, "SetGpuMemoryDebugLabel"},
+            {173, &INx2GpuSession::StubReplyZeroed, "ClearGpuMemoryDebugLabel"},
+            {209, &INx2GpuSession::StubReplyZeroed, "SetGpuAddressSpaceDebugLabel"},
+            {210, &INx2GpuSession::StubReplyZeroed, "ClearGpuAddressSpaceDebugLabel"},
             {211, &INx2GpuSession::SubSubmitJob, "NormalMapGpuMemory4K"},
             {212, &INx2GpuSession::SubModifyKind, "NormalModifyMemoryKind4K"},
             {213, &INx2GpuSession::SubUnmapJob, "NormalUnmapGpuMemory4K"},
@@ -630,29 +636,35 @@ private:
         TipcReplyWords(ctx, {1});
     }
 
-    // Used by nn::gpu::sdk::CreateGpuAddressSpace: three u64s after the result, a kind (< 5, 0 =
-    // none) and the GPU VA range of the in-process VirtualMachine that serves AllocSpace
-    // (nn::gpu::sdk::util::ExecuteVirtualMachineAllocSpace). NVN reserves fixed VA from 0x8000000
-    // up to 512 GiB, so report the same range NvRm gives AllocAsEx: [0x8000000, 0xC000000000).
+    // Used by nn::gpu::sdk::CreateGpuAddressSpace: count = 1 followed by four (min, max) pairs
+    // (19-word / 0x13 TIPC reply). NVN reserves fixed VA from 0x8000000 up to 512 GiB, so report
+    // the inclusive range [0x8000000, 0xC000000000 - 1].
     void GetVaRange(HLERequestContext& ctx) {
         LOG_WARNING(Service, "(STUBBED) nx2:gpu TIPC 203 [2]={:#x}", ctx.CommandBuffer()[2]);
-        constexpr u64 kind = 1;
-        constexpr u64 start = Nx2GpuVaStart;
-        constexpr u64 size = Nx2GpuVaEnd - start;
-        TipcReplyWords(ctx, {static_cast<u32>(kind), static_cast<u32>(kind >> 32),
-                             static_cast<u32>(start), static_cast<u32>(start >> 32),
-                             static_cast<u32>(size), static_cast<u32>(size >> 32)});
+        constexpr u64 count = 1;
+        constexpr u64 min_addr = Nx2GpuVaStart;
+        constexpr u64 max_addr = Nx2GpuVaEnd - 1;
+        TipcReplyWords(ctx, {static_cast<u32>(count), static_cast<u32>(count >> 32),
+                             static_cast<u32>(min_addr), static_cast<u32>(min_addr >> 32),
+                             static_cast<u32>(max_addr), static_cast<u32>(max_addr >> 32),
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    }
+
+    void SynchronizeGpuAddressSpace(HLERequestContext& ctx) {
+        LOG_DEBUG(Service, "nx2:gpu TIPC 200 SynchronizeGpuAddressSpace");
+        DrainGpuCallbacks();
+        TipcReplyWords(ctx, {});
     }
 
     // Newer SDKs (title 1) query the address space's user and gsv partitions with 201/202(id):
-    // two u64s each, stored as the partition's min/max. The user value works whether it is read
-    // as (start, size) or (min, max). Title 4 never needed the gsv partition, so it stays empty.
+    // two u64s each, stored as the partition's inclusive min/max. Title 4 never needed the gsv
+    // partition, so it stays empty.
     void GetUserPartition(HLERequestContext& ctx) {
         LOG_WARNING(Service, "(STUBBED) nx2:gpu TIPC 201 [2]={:#x}", ctx.CommandBuffer()[2]);
-        constexpr u64 first = Nx2GpuVaStart;
-        constexpr u64 second = Nx2GpuVaEnd - first;
-        TipcReplyWords(ctx, {static_cast<u32>(first), static_cast<u32>(first >> 32),
-                             static_cast<u32>(second), static_cast<u32>(second >> 32)});
+        constexpr u64 min_addr = Nx2GpuVaStart;
+        constexpr u64 max_addr = Nx2GpuVaEnd - 1;
+        TipcReplyWords(ctx, {static_cast<u32>(min_addr), static_cast<u32>(min_addr >> 32),
+                             static_cast<u32>(max_addr), static_cast<u32>(max_addr >> 32)});
     }
 
     // An empty partition is min = ~0, max = 0 (min > max). Fire Emblem: Fortune's Weave's SDK
@@ -678,9 +690,12 @@ private:
         }
         LOG_INFO(Service, "nx2:gpu 41 create graphics device name={:#x} flags={:#x} -> id {}", name,
                  flags, id);
-        IPC::ResponseBuilder rb{ctx, 3};
-        rb.Push(id != 0 ? ResultSuccess : Kernel::ResultOutOfResource);
-        rb.Push(id);
+        if (id != 0) {
+            TipcReplyWords(ctx, {id});
+        } else {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.PushRaw<u32>(Kernel::ResultOutOfResource.raw);
+        }
     }
 
     void DestroyGraphicsDevice(HLERequestContext& ctx) {
@@ -2065,24 +2080,38 @@ class INx2CameraSession final : public ServiceFramework<INx2CameraSession> {
 public:
     explicit INx2CameraSession(Core::System& system_) : ServiceFramework{system_, "nx2:camera"} {
         RegisterHandlers({
-            {3, &INx2CameraSession::Stub, "Unknown3 (camera name \"Default\")"},
-            {21, &INx2CameraSession::Stub, "Unknown21 (camera name \"Default\")"},
-            {29, &INx2CameraSession::Stub, "Unknown29 (u32 0x180, polled every frame)"},
+            {2, &INx2CameraSession::StubReplyZeroed, "Unknown2"},
+            {3, &INx2CameraSession::StubReplyZeroed, "Unknown3 (camera name \"Default\")"},
+            {4, &INx2CameraSession::StubReplyZeroed, "Unknown4"},
+            {6, &INx2CameraSession::StubReplyZeroed, "Unknown6"},
+            {7, &INx2CameraSession::StubReplyZeroed, "Unknown7"},
+            {8, &INx2CameraSession::StubReplyZeroed, "Unknown8"},
+            {9, &INx2CameraSession::StubReplyZeroed, "Unknown9"},
+            {10, &INx2CameraSession::StubReplyZeroed, "Unknown10"},
+            {11, &INx2CameraSession::StubReplyZeroed, "Unknown11"},
+            {12, &INx2CameraSession::StubReplyEvent, "Unknown12 (GetEvent)"},
+            {13, &INx2CameraSession::StubReplyZeroed, "Unknown13"},
+            {14, &INx2CameraSession::StubReplyZeroed, "Unknown14"},
+            {16, &INx2CameraSession::StubReplyZeroed, "Unknown16"},
+            {17, &INx2CameraSession::StubReplyZeroed, "Unknown17"},
+            {18, &INx2CameraSession::StubReplyEvent, "Unknown18 (GetEvent)"},
+            {19, &INx2CameraSession::StubReplyEvent, "Unknown19 (GetEvent)"},
+            {20, &INx2CameraSession::StubReplyZeroed, "Unknown20"},
+            {21, &INx2CameraSession::StubReplyEvent, "Unknown21 (GetEvent)"},
+            {22, &INx2CameraSession::StubReplyZeroed, "Unknown22"},
+            {23, &INx2CameraSession::StubReplyZeroed, "Unknown23"},
+            {24, &INx2CameraSession::StubReplyZeroed, "Unknown24"},
+            {25, &INx2CameraSession::StubReplyZeroed, "Unknown25"},
+            {28, &INx2CameraSession::StubReplyZeroed, "Unknown28"},
+            {29, &INx2CameraSession::StubReplyZeroed, "Unknown29 (u32 0x180, polled every frame)"},
+            {30, &INx2CameraSession::StubReplyZeroed, "Unknown30"},
+            {202, &INx2CameraSession::StubReplyZeroed, "Unknown202"},
+            {203, &INx2CameraSession::StubReplyZeroed, "Unknown203"},
+            {204, &INx2CameraSession::StubReplyZeroed, "Unknown204"},
+            {205, &INx2CameraSession::StubReplyZeroed, "Unknown205"},
+            {210, &INx2CameraSession::StubReplyZeroed, "Unknown210"},
         });
     }
-
-private:
-    void Stub(HLERequestContext& ctx) {
-        const u32 command = ctx.GetCommand();
-        if (m_logged.insert(command).second) {
-            LOG_WARNING(Service, "(STUBBED) nx2:camera CMIF {} [2]={:#x} [3]={:#x}, returning success",
-                        command, ctx.CommandBuffer()[2], ctx.CommandBuffer()[3]);
-        }
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
-    }
-
-    std::set<u32> m_logged;
 };
 
 // Video decoder output images (nn::codec image pools, gsv 991/911/961). The preference
@@ -2207,7 +2236,7 @@ public:
             {351, &INx2Vi2Session::StubReplyZeroed, "Unknown351"},
             {352, &INx2Vi2Session::StubReplyZeroed, "SetLayerNextHdrAdjustableBezierMetadata"},
             {353, &INx2Vi2Session::StubReplyZeroed, "ClearLayerNextHdrAdjustableBezierMetadata"},
-            {354, &INx2Vi2Session::QueryLayerUnknown354, "Unknown354"},
+            {354, &INx2Vi2Session::QueryDisplayRefreshRate2, "QueryDisplayRefreshRate2"},
             {358, &INx2Vi2Session::StubReplyZeroed, "Unknown358"},
             {359, &INx2Vi2Session::StubReplyZeroed, "Unknown359"},
         });
@@ -3183,16 +3212,13 @@ private:
         TipcReplyWords(ctx, {203});
     }
 
-    // nn::vi2::QueryDisplayHdrStatus(display name): u64 HdrOutputFormat, u16. The sdk's
-    // DefaultDisplay::QueryHdrStatus takes format 1 as HDR output and fails with 0x272 on
-    // anything above 1. With the empty auto stub reply it read the request's leftover words as
-    // the format; Kirby Air Riders re-queries whenever its HDR status event fires and rebuilt its
-    // window images every few frames, which showed black. Report SDR output.
-    // nn::vi2::QueryDisplayHdrStatus(display name): u64 output format, u16 peak luminance in
-    // nits. The sdk takes format 1 as SDR and 2 as HDR and fails the query on any other value.
-    // Report SDR output with a typical SDR panel's peak.
+    // nn::vi2::QueryDisplayHdrStatus(display name): u64 HdrOutputFormat, u16 peak luminance.
+    // The sdk's DefaultDisplay::QueryHdrStatus takes format 1 as HDR output (0 = SDR) and fails
+    // with 0x272 on anything above 1. With the empty auto stub reply it read the request's leftover
+    // words as the format; Kirby Air Riders re-queries whenever its HDR status event fires and
+    // rebuilt its window images every few frames, which showed black. Report SDR output.
     void QueryDisplayHdrStatus(HLERequestContext& ctx) {
-        TipcReplyWords(ctx, {1, 0, 400});
+        TipcReplyWords(ctx, {Nx2Vi2Display::HdrOutputFormatSdr, 0, 400});
     }
 
     // nn::vi2::QueryDisplayModeCapability(display name): 7-word TIPC reply (result + three u64
@@ -3251,8 +3277,15 @@ private:
         TipcReplyWords(ctx, Nx2Vi2Display::PackTimestampHistoryReply(0, false));
     }
 
-    void QueryLayerUnknown354(HLERequestContext& ctx) {
-        TipcReplyWords(ctx, {0, 0});
+    void QueryDisplayRefreshRate2(HLERequestContext& ctx) {
+        const auto* packet = ctx.CommandBuffer();
+        const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
+        if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+            return;
+        }
+        TipcReplyWords(ctx, {60, 0});
     }
 
     // 212(u64 layer): u64 bits of the layer's buffer slots that are ready. The client polls it once
@@ -4401,7 +4434,6 @@ public:
             {403, &INx2GraphicsSystemSession::CheckPermission, "DestroyGpuContext"},
             {424, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown424"},
             {425, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown425"},
-            {427, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown427"},
             {434, &INx2GraphicsSystemSession::AttachGpuAddressSpace, "ExistsAddressSpace"},
             {436, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown436"},
             {461, &INx2GraphicsSystemSession::StubReplyZeroed, "Unknown461"},

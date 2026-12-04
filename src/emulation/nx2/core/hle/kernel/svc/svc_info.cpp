@@ -7,6 +7,7 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "core/core.h"
@@ -14,10 +15,12 @@
 #include "core/hle/kernel/k_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_resource_limit.h"
+#include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/svc.h"
 #include "core/hle/kernel/svc_results.h"
 #include "core/hle/kernel/svc_version.h"
+#include "core/platform_profile.h"
 
 namespace Kernel::Svc {
 
@@ -155,9 +158,15 @@ Result GetInfo(Core::System& system, u64* result, InfoType info_id_type, Handle 
                 *result = 0;
             }
             R_SUCCEED();
-        case InfoType::AliasRegionExtraSize:
-            *result = process->GetPageTable().GetAliasRegionExtraSize();
+        case InfoType::AliasRegionExtraSize: {
+            auto& page_table = process->GetPageTable();
+            u64 extra_size = page_table.GetAliasRegionExtraSize();
+            if (system.Platform().IsSwitch2()) {
+                extra_size = std::max<u64>(extra_size, page_table.GetAliasRegionSize() / 2);
+            }
+            *result = extra_size;
             R_SUCCEED();
+        }
         default:
             break;
         }
@@ -252,6 +261,23 @@ Result GetInfo(Core::System& system, u64* result, InfoType info_id_type, Handle 
         LOG_WARNING(Kernel_SVC, "(STUBBED) called, info_id={:#x}, info_sub_id={:#x}, handle={:#08x}",
                     info_id, info_sub_id, handle);
         *result = 0;
+        R_SUCCEED();
+    }
+    case InfoType::IsSvcPermitted: {
+        R_UNLESS(handle == InvalidHandle, ResultInvalidHandle);
+        R_UNLESS(info_sub_id < NumSupervisorCalls, ResultInvalidCombination);
+        *result = GetCurrentProcess(system.Kernel()).IsPermittedSvc(static_cast<u32>(info_sub_id))
+                      ? 1
+                      : 0;
+        R_SUCCEED();
+    }
+    case InfoType::TransferMemoryHint: {
+        R_UNLESS(info_sub_id == 0, ResultInvalidCombination);
+        KScopedAutoObject tmem = GetCurrentProcess(system.Kernel())
+                                     .GetHandleTable()
+                                     .GetObject<KTransferMemory>(system.Kernel(), handle);
+        R_UNLESS(tmem.IsNotNull(), ResultInvalidHandle);
+        *result = GetInteger(tmem->GetSourceAddress());
         R_SUCCEED();
     }
     case InfoType::MesosphereMeta: {

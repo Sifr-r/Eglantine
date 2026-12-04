@@ -17,6 +17,8 @@ inline constexpr u64 DefaultDisplayName = 0x00746c7561666564ULL; // "default"
 inline constexpr std::size_t AvailableRefreshRateSize = 0x38;
 inline constexpr u64 ModeCapabilityVrrBit = u64{1} << 63;
 inline constexpr u64 ModeCapabilitySdrBit = u64{1} << 1;
+inline constexpr u32 HdrOutputFormatSdr = 0;
+inline constexpr u32 HdrOutputFormatHdr = 1;
 inline constexpr u64 MaxTimestampHistoryEntries =
     (std::numeric_limits<u64>::max)() / sizeof(u64);
 

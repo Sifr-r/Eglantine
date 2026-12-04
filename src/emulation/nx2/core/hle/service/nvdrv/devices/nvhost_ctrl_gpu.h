@@ -209,6 +209,7 @@ private:
     NvResult ZBCQueryTable(IoctlZbcQueryTable& params);
     NvResult FlushL2(IoctlFlushL2& params);
     NvResult GetGpuTime(IoctlGetGpuTime& params);
+    NvResult GetCpuTimeCorrelationInfo(IoctlGetCpuTimeCorrelationInfo& params);
 
     EventInterface& events_interface;
 

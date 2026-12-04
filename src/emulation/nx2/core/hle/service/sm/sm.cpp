@@ -198,6 +198,21 @@ static std::string PopServiceName(IPC::RequestParser& rp) {
 
 namespace {
 
+class INx2ImfService final : public ServiceFramework<INx2ImfService> {
+public:
+    explicit INx2ImfService(Core::System& system_) : ServiceFramework{system_, "nx2:imf"} {
+        static const FunctionInfo functions[] = {
+            {0, &INx2ImfService::GetSubSession, "GetSubSession"},
+        };
+        RegisterHandlers(functions);
+    }
+
+private:
+    void GetSubSession(HLERequestContext& ctx) {
+        ReturnNx2StubInterface(system, ctx, "imf");
+    }
+};
+
 // A session served by a Switch 2 stub interface named after the missing service (see
 // nx2_stub_interface.h), set up like a session handed out by a service.
 Kernel::KClientSession* CreateStubSession(Core::System& system, HLERequestContext& ctx,
@@ -214,6 +229,8 @@ Kernel::KClientSession* CreateStubSession(Core::System& system, HLERequestContex
         std::make_shared<SessionRequestManager>(kernel, ctx.GetManager()->GetServerManager());
     if (name == "stpl:u") {
         manager->SetSessionHandler(std::make_shared<INx2StreamPlayService>(system));
+    } else if (name == "imf") {
+        manager->SetSessionHandler(std::make_shared<INx2ImfService>(system));
     } else {
         manager->SetSessionHandler(std::make_shared<INx2StubInterface>(
             system, INx2StubInterface::InternName(fmt::format("{}{}", Nx2StubPrefix, name))));

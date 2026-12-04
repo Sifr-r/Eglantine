@@ -94,6 +94,8 @@ enum WireEvent {
         last_saved: Option<String>,
     },
     SwkbdShow {
+        #[serde(default)]
+        inline_mode: bool,
         request_id: u64,
         #[serde(default)]
         header_text: String,
@@ -504,6 +506,14 @@ impl SessionClient {
         )
     }
 
+    pub fn edit_software_keyboard(&mut self, request_id: u64, text: &str) -> Result<(), String> {
+        self.send_fields(
+            "swkbd_edit",
+            None,
+            serde_json::json!({ "request_id": request_id, "text": text }),
+        )
+    }
+
     pub fn cancel_software_keyboard(&mut self, request_id: u64) -> Result<(), String> {
         self.send_fields(
             "swkbd_cancel",
@@ -636,6 +646,7 @@ fn drain_events(host: &mut Host, events: &mut Vec<SessionEvent>, restart: &mut b
                 }));
             }
             Ok(WireEvent::SwkbdShow {
+                inline_mode,
                 request_id,
                 header_text,
                 sub_text,
@@ -648,6 +659,7 @@ fn drain_events(host: &mut Host, events: &mut Vec<SessionEvent>, restart: &mut b
                 multiline,
                 disable_cancel,
             }) => events.push(SessionEvent::SoftwareKeyboardShow(SwkbdShowRequest {
+                inline_mode,
                 request_id,
                 header_text,
                 sub_text,

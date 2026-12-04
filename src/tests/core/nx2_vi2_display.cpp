@@ -85,3 +85,10 @@ TEST_CASE("NX2 VI2 timestamp history reply packs byte count and more flag",
     REQUIRE(clamped[1] == static_cast<u32>(expected_bytes >> 32));
     REQUIRE(clamped[2] == 0U);
 }
+
+TEST_CASE("NX2 VI2 HDR output format wire constants distinguish SDR and HDR",
+          "[core][nx2_vi2_display]") {
+    static_assert(Vi2Display::HdrOutputFormatSdr == 0);
+    static_assert(Vi2Display::HdrOutputFormatHdr == 1);
+    REQUIRE(Vi2Display::HdrOutputFormatSdr != Vi2Display::HdrOutputFormatHdr);
+}

@@ -50,6 +50,17 @@ public:
                              VideoCore::ShaderNotify* shader_notify, const Shader::Info& info,
                              vk::ShaderModule spv_module, u64 shader_hash, u64 native_key = 0);
 
+#ifdef EGLANTINE_CORE_NX2
+    explicit ComputePipeline(const Device& device, Scheduler& scheduler, vk::PipelineCache& pipeline_cache,
+                             DescriptorPool& descriptor_pool,
+                             GuestDescriptorQueue& guest_descriptor_queue,
+                             DescriptorBufferRing& descriptor_buffer_ring,
+                             Common::ThreadWorker* thread_worker,
+                             PipelineStatistics* pipeline_statistics,
+                             VideoCore::ShaderNotify* shader_notify, const Shader::Info& info,
+                             std::vector<u32> spv_code, u64 shader_hash, u64 native_key = 0);
+#endif
+
     ComputePipeline& operator=(ComputePipeline&&) noexcept = delete;
     ComputePipeline(ComputePipeline&&) noexcept = delete;
 
@@ -113,6 +124,12 @@ public:
     }
 
 private:
+#ifdef EGLANTINE_CORE_NX2
+    void Initialize(Scheduler& scheduler, DescriptorPool& descriptor_pool,
+                    Common::ThreadWorker* thread_worker, PipelineStatistics* pipeline_statistics,
+                    VideoCore::ShaderNotify* shader_notify);
+#endif
+
     /// Builds the pipeline once, on whichever thread gets here first.
     void RunBuild();
 
@@ -132,6 +149,9 @@ private:
     VideoCommon::ComputeUniformBufferSizes uniform_buffer_sizes{};
 
     vk::ShaderModule spv_module;
+#ifdef EGLANTINE_CORE_NX2
+    std::vector<u32> spv_code;
+#endif
     vk::DescriptorSetLayout descriptor_set_layout;
     bool uses_push_descriptor{false};
     bool uses_descriptor_buffer{false};

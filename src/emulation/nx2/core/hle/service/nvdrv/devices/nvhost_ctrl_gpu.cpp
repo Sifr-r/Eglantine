@@ -65,14 +65,22 @@ NvResult nvhost_ctrl_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8>
             return WrapFixed(this, &nvhost_ctrl_gpu::PmuGetGpuLoad, input, output);
         case 0x1c:
             return WrapFixed(this, &nvhost_ctrl_gpu::GetGpuTime, input, output);
+        case 0x1d:
+            return WrapFixed(this, &nvhost_ctrl_gpu::GetCpuTimeCorrelationInfo, input, output);
         default:
             break;
         }
         break;
     }
+    if (nx2_caller) {
+        LOG_WARNING(Service_NVDRV, "(STUBBED) Switch 2 ioctl1={:08X} group={:01X} command={:01X}",
+                    command.raw, command.group, command.cmd);
+        std::fill(output.begin(), output.end(), u8{0});
+        return NvResult::Success;
+    }
     // still unimplemented
-    std::string_view friendly_name = [raw = command.raw]() {
-        switch (raw) {
+    std::string_view friendly_name = [cmd = command.cmd]() {
+        switch (cmd) {
             case 0x0d: return "INVAL_ICACHE";
             case 0x0e: return "SET_MMU_DEBUG_MODE ";
             case 0x0f: return "SET_SM_DEBUG_MODE";
@@ -98,6 +106,12 @@ NvResult nvhost_ctrl_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8>
 
 NvResult nvhost_ctrl_gpu::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
                                  std::span<const u8> inline_input, std::span<u8> output) {
+    if (nx2_caller) {
+        LOG_WARNING(Service_NVDRV, "(STUBBED) Switch 2 ioctl2={:08X} group={:01X} command={:01X}",
+                    command.raw, command.group, command.cmd);
+        std::fill(output.begin(), output.end(), u8{0});
+        return NvResult::Success;
+    }
     UNIMPLEMENTED_MSG("Unimplemented ioctl={:08X}", command.raw);
     return NvResult::NotImplemented;
 }
@@ -214,6 +228,7 @@ void ApplyNx2Characteristics(GC& gc) {
     gc.compute_class = 0xC7C0;     // AMPERE_COMPUTE_B
     gc.gpfifo_class = 0xC56F;      // AMPERE_CHANNEL_GPFIFO_A
     gc.dma_copy_class = 0xC7B5;    // AMPERE_DMA_COPY_B
+    gc.rop_l2_en_mask_0 = 0x1;     // Switch 2 fbp_en_mask at +0x88 (Switch 1's 0x21D70 is invalid)
     gc.chipname = 0x6631306167;    // "ga10f"
     gc.flags |= 0x100;             // NVGPU_GPU_FLAGS_SUPPORT_TSG: NvRm binds channels to a TSG
     gc.flags |= 1ULL << 22;        // NVGPU_GPU_FLAGS_SUPPORT_TSG_SUBCONTEXTS (see below)
@@ -553,6 +568,18 @@ NvResult nvhost_ctrl_gpu::FlushL2(IoctlFlushL2& params) {
 NvResult nvhost_ctrl_gpu::GetGpuTime(IoctlGetGpuTime& params) {
     LOG_DEBUG(Service_NVDRV, "called");
     params.gpu_time = static_cast<u64_le>(system.CoreTiming().GetGlobalTimeNs().count());
+    return NvResult::Success;
+}
+
+NvResult nvhost_ctrl_gpu::GetCpuTimeCorrelationInfo(IoctlGetCpuTimeCorrelationInfo& params) {
+    LOG_DEBUG(Service_NVDRV, "called, count={}, source_id={}", params.count, params.source_id);
+    const u32 count = std::min<u32>(params.count, 16);
+    const u64 now = static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count());
+    for (u32 i = 0; i < count; ++i) {
+        params.samples[i].cpu_timestamp = now;
+        params.samples[i].gpu_timestamp = now;
+    }
+    params.count = count;
     return NvResult::Success;
 }
 

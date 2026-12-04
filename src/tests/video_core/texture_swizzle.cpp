@@ -29,6 +29,7 @@
 #include "core/memory.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/engines/engine_upload.h"
+#include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
@@ -237,13 +238,9 @@ TEST_CASE("Texture swizzle round-trips", "[video_core][textures]") {
     }
 }
 
-TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture][inline_upload]") {
+template <typename Test>
+static void WithMappedTexturePage(bool native, Test test) {
     ScopedSystemTestContext context;
-#ifdef EGLANTINE_CORE_NX2
-    const bool native = GENERATE(false, true);
-#else
-    constexpr bool native = false;
-#endif
     const bool saved_multi_core = Settings::values.use_multi_core.GetValue();
     SCOPE_EXIT { Settings::values.use_multi_core.SetValue(saved_multi_core); };
     Settings::values.use_multi_core.SetValue(false);
@@ -274,7 +271,17 @@ TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture]
         address_space.EnableNativeTiling();
     }
 #endif
+    test(system, address_space, rasterizer, target, page);
+}
 
+TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture][inline_upload]") {
+#ifdef EGLANTINE_CORE_NX2
+    const bool native = GENERATE(false, true);
+#else
+    constexpr bool native = false;
+#endif
+    WithMappedTexturePage(native, [&](auto&, auto& address_space, auto& rasterizer,
+                                      GPUVAddr target, size_t page) {
     Tegra::Engines::Upload::Registers regs{};
     regs.line_length_in = 48;
     regs.line_count = 3;
@@ -300,4 +307,57 @@ TEST_CASE("Inline block-linear uploads match DMA tiling", "[video_core][texture]
     std::vector<u8> actual(page);
     address_space.ReadBlockUnsafe(target, actual.data(), actual.size());
     CHECK(std::ranges::equal(actual, expected));
+    });
 }
+
+#ifndef EGLANTINE_CORE_NX2
+TEST_CASE("Tiled DMA copies remap individual components", "[video_core][texture][dma-remap]") {
+    const u32 bytes = GENERATE(1U, 2U, 3U, 4U);
+    WithMappedTexturePage(false, [&](auto& system, auto& memory, auto& rasterizer,
+                                     GPUVAddr target, size_t page) {
+        Tegra::Engines::MaxwellDMA engine{memory};
+        engine.BindRasterizer(&rasterizer);
+        auto write = [&](u32 reg, u32 value) { engine.CallMethod(system, reg / 4, value, true); };
+        // Two source components become four: Y, constant B, preserved destination, X.
+        // Copy two adjacent pixels starting at x=1, on layer 1 of a two-layer block.
+        constexpr u32 dst_base = 2048;
+        std::vector<u8> original(page, 0xa5);
+        std::array<u8, 16> values{};
+        for (u32 i = 0; i < 4 * bytes; ++i) values[i] = static_cast<u8>(i + 1);
+        Tegra::Texture::SwizzleSubrect(std::span{original}.subspan(512), values, 1, 8 * bytes,
+                                       8, 1, 2 * bytes, 2, 4 * bytes, 1, 0, 1, 4 * bytes);
+        memory.WriteBlockUnsafe(target, original.data(), page);
+        write(0x404, static_cast<u32>(target));
+        write(0x40c, static_cast<u32>(target) + dst_base);
+        write(0x418, 2);
+        write(0x41c, 1);
+        write(0x704, 0x44332211);
+        write(0x708, 0x0651 | ((bytes - 1) << 16) | (1 << 20) | (3 << 24));
+        for (const u32 surface : {0x70cU, 0x728U}) {
+            write(surface, 1U << 8);
+            write(surface + 4, 4);
+            write(surface + 8, 8);
+            write(surface + 12, 2);
+            write(surface + 16, 1);
+            write(surface + 20, 1 | (2U << 16));
+        }
+        write(0x300, (1U << 9) | (1U << 10));
+
+        auto expected = original;
+        std::array<u8, 32> pixels{};
+        for (u32 pixel = 0; pixel < 2; ++pixel) {
+            for (u32 b = 0; b < bytes; ++b) {
+                pixels[(pixel * 4 + 0) * bytes + b] = values[(pixel * 2 + 1) * bytes + b];
+                pixels[(pixel * 4 + 1) * bytes + b] = static_cast<u8>(0x44332211U >> (8 * b));
+                pixels[(pixel * 4 + 2) * bytes + b] = 0xa5;
+                pixels[(pixel * 4 + 3) * bytes + b] = values[(pixel * 2 + 0) * bytes + b];
+            }
+        }
+        Tegra::Texture::SwizzleSubrect(std::span{expected}.subspan(dst_base + 512), pixels, 1,
+                                       16 * bytes, 8, 1, 4 * bytes, 2, 8 * bytes, 1, 0, 1, 8 * bytes);
+        std::vector<u8> actual(page);
+        memory.ReadBlockUnsafe(target, actual.data(), page);
+        CHECK(actual == expected);
+    });
+}
+#endif

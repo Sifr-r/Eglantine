@@ -84,7 +84,8 @@ struct MeshEmulationSetup {
     std::vector<u32> vertex_spirv;
     u32 output_binding{};
     u32 block_words{};    ///< output words per mesh workgroup
-    u32 max_primitives{}; ///< triangles per mesh workgroup
+    u32 max_primitives{};
+    u32 corners{}; ///< vertices per primitive
     // With a task program (stage 0, the mesh program at mesh_stage): its payload buffer and the
     // distribution pass's offsets and arguments (Shader::RuntimeInfo), and that pass's shader.
     bool has_task{};
@@ -175,7 +176,7 @@ public:
 
     /// Vertices of the emulation's triangle list for one mesh workgroup.
     [[nodiscard]] u32 MeshEmulationVerticesPerGroup() const noexcept {
-        return mesh_emulation ? mesh_emulation->max_primitives * 3 : 0;
+        return mesh_emulation ? mesh_emulation->max_primitives * mesh_emulation->corners : 0;
     }
 
     /// The emulation's setup (output layout), or null.

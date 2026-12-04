@@ -6,11 +6,14 @@
 
 #pragma once
 
-#include <climits>
+#include <array>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "common/common_types.h"
 
+#include "video_core/renderer_vulkan/vk_staging_bucket.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -81,12 +84,16 @@ private:
         size_t iterate_index = 0;
     };
 
-    static constexpr size_t NUM_LEVELS = sizeof(size_t) * CHAR_BIT;
-    using StagingBuffersCache = std::array<StagingBuffers, NUM_LEVELS>;
+    static constexpr size_t NUM_LEVELS = STAGING_NUM_BUCKETS;
+    struct StagingBuffersCache {
+        std::array<StagingBuffers, NUM_LEVELS> levels;
+        u64 non_empty_mask = 0;
+        size_t small_delete_cursor = 0;
+    };
 
     StagingBufferRef GetStreamBuffer(size_t size);
 
-    bool AreRegionsActive(size_t region_begin, size_t region_end) const;
+    bool AreRegionsActive(size_t region_begin, size_t region_end);
 
     StagingBufferRef GetStagingBuffer(size_t size, MemoryUsage usage, bool deferred = false);
 
@@ -99,7 +106,7 @@ private:
 
     void ReleaseCache(MemoryUsage usage);
 
-    void ReleaseLevel(StagingBuffersCache& cache, size_t log2);
+    void ReleaseLevel(StagingBuffersCache& cache, size_t bucket);
     size_t Region(size_t iter) const noexcept {
         return iter / region_size;
     }
@@ -123,7 +130,6 @@ private:
     StagingBuffersCache upload_cache;
     StagingBuffersCache download_cache;
 
-    size_t current_delete_level = 0;
     u64 buffer_index = 0;
     u64 unique_ids{};
 };

@@ -106,6 +106,13 @@ public:
             {800, &IUserSession::DetachStream, "DetachStream"},
             {900, &IUserSession::GetPhysicalDeviceName, "GetPhysicalDeviceName"},
             {1000, &IUserSession::GetDeviceStreamFormat, "GetDeviceStreamFormat"},
+            {1500, &IUserSession::StubReplyZeroed, "Unknown1500"},
+            {1550, &IUserSession::StubReplyZeroed, "Unknown1550"},
+            {1600, &IUserSession::StubReplyZeroed, "Unknown1600"},
+            {2000, &IUserSession::StubReplyZeroed, "Unknown2000"},
+            {2100, &IUserSession::StubReplyZeroed, "Unknown2100"},
+            {2200, &IUserSession::StubReplyZeroed, "Unknown2200"},
+            {2301, &IUserSession::StubReplyZeroed, "Unknown2301"},
         };
         // clang-format on
         RegisterHandlers(functions);
@@ -131,9 +138,11 @@ private:
         const u32 count =
             DevmgrPolicy::ListVirtualDeviceCount(functionality, ctx.GetWriteBufferSize());
         if (count > 0) {
-            std::array<u8, NameSize> names{};
-            CopyName(names.data(), DeviceName);
-            ctx.WriteBuffer(names);
+            if (const auto dev_name = DevmgrPolicy::DefaultVirtualDeviceName(functionality)) {
+                std::array<u8, NameSize> names{};
+                CopyName(names.data(), *dev_name);
+                ctx.WriteBuffer(names);
+            }
         }
         LOG_DEBUG(Service_Audio, "called functionality={}, {} device(s)", functionality, count);
         IPC::ResponseBuilder rb{ctx, 3};
@@ -144,13 +153,14 @@ private:
     void GetDefaultVirtualDeviceName(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const auto functionality = rp.Pop<u32>();
-        if (!DevmgrPolicy::IsOutputFunctionality(functionality)) {
+        const auto dev_name = DevmgrPolicy::DefaultVirtualDeviceName(functionality);
+        if (!dev_name) {
             IPC::ResponseBuilder rb{ctx, 2};
             rb.Push(ResultNotFound);
             return;
         }
         std::array<u8, NameSize> name{};
-        CopyName(name.data(), DeviceName);
+        CopyName(name.data(), *dev_name);
         ctx.WriteBuffer(name);
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);

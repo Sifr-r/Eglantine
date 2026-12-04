@@ -39,9 +39,9 @@ ISystemLocalCommunicationService::ISystemLocalCommunicationService(Core::System&
             {302, nullptr, "Connect"},
             {303, nullptr, "ConnectPrivate"},
             {304, nullptr, "Disconnect"},
-            {400, nullptr, "InitializeSystem"},
-            {401, nullptr, "FinalizeSystem"},
-            {402, nullptr, "SetOperationMode"},
+            {400, C<&ISystemLocalCommunicationService::InitializeSystem>, "InitializeSystem"},
+            {401, C<&ISystemLocalCommunicationService::FinalizeSystem>, "FinalizeSystem"},
+            {402, C<&ISystemLocalCommunicationService::SetOperationMode>, "SetOperationMode"},
             {403, C<&ISystemLocalCommunicationService::InitializeSystem2>, "InitializeSystem2"},
         };
     // clang-format on
@@ -51,8 +51,29 @@ ISystemLocalCommunicationService::ISystemLocalCommunicationService(Core::System&
 
 ISystemLocalCommunicationService::~ISystemLocalCommunicationService() = default;
 
-Result ISystemLocalCommunicationService::InitializeSystem2() {
+Result ISystemLocalCommunicationService::InitializeSystem(ClientProcessId process_id) {
+    LOG_WARNING(Service_LDN, "(STUBBED) called, process_id={}", process_id.pid);
+    is_initialized = true;
+    R_SUCCEED();
+}
+
+Result ISystemLocalCommunicationService::FinalizeSystem() {
     LOG_WARNING(Service_LDN, "(STUBBED) called");
+    is_initialized = false;
+    R_SUCCEED();
+}
+
+Result ISystemLocalCommunicationService::SetOperationMode(u32 mode) {
+    LOG_INFO(Service_LDN, "called, operation_mode={}", mode);
+    operation_mode = mode;
+    R_SUCCEED();
+}
+
+Result ISystemLocalCommunicationService::InitializeSystem2(u32 version,
+                                                           ClientProcessId process_id) {
+    LOG_WARNING(Service_LDN, "(STUBBED) called, version={}, process_id={}", version,
+                process_id.pid);
+    is_initialized = true;
     R_SUCCEED();
 }
 

@@ -10,6 +10,7 @@
 #include "core/hle/service/audio/audio_out_manager.h"
 #include "core/hle/service/audio/audio_renderer_manager.h"
 #include "core/hle/service/ipc_helpers.h"
+#include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/service.h"
 
 namespace Service::Audio {
@@ -29,6 +30,8 @@ public:
             {0, &IUserClientSession::GetAudioInManager, "GetAudioInManager"},
             {1, &IUserClientSession::GetAudioOutManager, "GetAudioOutManager"},
             {2, &IUserClientSession::GetAudioRendererManager, "GetAudioRendererManager"},
+            {3, &IUserClientSession::GetSpatialDownmixOutputModeManager, "GetSpatialDownmixOutputModeManager"},
+            {4, &IUserClientSession::GetKaraokeService, "GetKaraokeService"},
         };
         // clang-format on
         RegisterHandlers(functions);
@@ -36,32 +39,31 @@ public:
 
 private:
     void GetAudioInManager(HLERequestContext& ctx) {
-        IPC::RequestParser rp{ctx};
-        const u32 arg = rp.Pop<u32>();
-        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 0 arg={}, returning IAudioInManager",
-                    arg);
+        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 0, returning IAudioInManager");
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface<IAudioInManager>(ctx, system);
     }
     void GetAudioOutManager(HLERequestContext& ctx) {
-        IPC::RequestParser rp{ctx};
-        const u32 arg = rp.Pop<u32>();
-        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 1 arg={}, returning IAudioOutManager",
-                    arg);
+        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 1, returning IAudioOutManager");
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface<IAudioOutManager>(ctx, system);
     }
 
     void GetAudioRendererManager(HLERequestContext& ctx) {
-        IPC::RequestParser rp{ctx};
-        const u32 arg = rp.Pop<u32>();
-        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 2 arg={}, returning IAudioRendererManager",
-                    arg);
+        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 2, returning IAudioRendererManager");
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface<IAudioRendererManager>(ctx, system);
+    }
+
+    void GetSpatialDownmixOutputModeManager(HLERequestContext& ctx) {
+        ReturnNx2StubInterface(system, ctx, "aud:u");
+    }
+
+    void GetKaraokeService(HLERequestContext& ctx) {
+        ReturnNx2StubInterface(system, ctx, "aud:u");
     }
 };
 

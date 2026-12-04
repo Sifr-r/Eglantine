@@ -58,7 +58,6 @@ public:
     bool SplitSlot(std::size_t slot_index);
     bool MergeSlots(std::size_t first_slot, std::size_t second_slot);
     bool CalibrateGyro(std::size_t slot_index);
-    bool SetSlotHorizontalHold(std::size_t slot_index, bool horizontal);
 
     void RegisterDriver(std::shared_ptr<Switch2::Switch2Driver> driver);
     void UnregisterDriver(const std::string& address);

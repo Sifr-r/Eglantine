@@ -561,6 +561,19 @@ inline std::optional<StepOutcome> TryLowerFloatOrConversionOp(LoweringState& s) 
                (u64{s.insn.Bits(74, 1)} << 13) | (u64{250} << 20) |
                (u64{s.insn.Bits(78, 2)} << 39));
         return StepOutcome::Continue;
+    case 0xb06: {
+        if ((s.insn.words[2] & ~0xc400U) != 0x00201000 || (s.insn.words[1] & 0x3800003fU)) {
+            return s.Fail("native cbuf integer-to-float mode");
+        }
+        const u32 src = s.Materialize(2, 0, 250, false, false);
+        if (!s.operand_error.empty()) {
+            return s.Fail(s.operand_error);
+        }
+        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
+               (u64{s.insn.Bits(74, 1)} << 13) | (u64{src} << 20) |
+               (u64{s.insn.Bits(78, 2)} << 39));
+        return StepOutcome::Continue;
+    }
     case 0x245: case 0x845: case 0xa45: case 0xc45: {
         if ((s.insn.words[2] & ~(0x400U | 0xc000U | (s.opcode == 0xc45 ? 0x08000000U : 0U))) !=
             0x00201000) {

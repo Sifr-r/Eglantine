@@ -123,8 +123,8 @@ namespace Vulkan {
         /// Device-local buffers in their own VMA pool; false when it doesn't apply or failed.
         bool CreateBufferInSeparatePool(const VkBufferCreateInfo& ci, MemoryUsage usage,
                                         const VmaAllocationCreateInfo& alloc_ci, VkBuffer& handle,
-                                        VmaAllocation& allocation,
-                                        VmaAllocationInfo& alloc_info) const;
+                                        VmaAllocation& allocation, VmaAllocationInfo& alloc_info,
+                                        VkDeviceSize min_alignment = 0) const;
 
         VmaAllocation AllocateSparseMemory(const VkMemoryRequirements &requirements,
                                            VkDeviceMemory &memory, VkDeviceSize &offset) const;
@@ -156,6 +156,9 @@ namespace Vulkan {
         MemoryCommit Commit(const vk::Buffer &buffer, MemoryUsage usage);
 
     private:
+        vk::Buffer CreateBufferImpl(const VkBufferCreateInfo& ci, MemoryUsage usage,
+                                    VkDeviceSize min_alignment) const;
+
         static bool IsAutoUsage(VmaMemoryUsage u) noexcept {
             switch (u) {
                 case VMA_MEMORY_USAGE_AUTO:
@@ -173,6 +176,7 @@ namespace Vulkan {
         VkDeviceSize buffer_image_granularity;            ///< Adjacent buffer/image granularity
         u32 valid_memory_types{~0u};
         mutable std::atomic<u32> pressure_events{0};
+        mutable std::atomic<u64> last_buffer_type_entry{0};
         mutable std::mutex buffer_type_mutex;
         /// Memory type of device-local buffers by usage and flags (CreateBufferInSeparatePool).
         mutable std::unordered_map<u64, u32> buffer_memory_types;

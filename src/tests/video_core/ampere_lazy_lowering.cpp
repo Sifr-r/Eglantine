@@ -114,11 +114,10 @@ using VideoCommon::ShaderInfo;
 
 constexpr Instruction ExitInsn{{0x0000794dU, 0U, 0x03800000U, 0U}};
 
-// LEA.HI R4, R6, c[0x2][0x20], RZ, 4: lowered cleanly by LowerToMaxwell, declined by direct
+// IMAD.X R4, RZ, RZ, R6: lowered cleanly by LowerToMaxwell, declined by direct
 // SM86 SSA lowering so fallback runs deterministically on demand.
 constexpr Instruction ConstantLeaHiInsn{
-    {0x0a11U | (7U << 12) | (4U << 16) | (6U << 24), (0x20U << 6) | (2U << 22),
-     255U | (4U << 11) | (1U << 16) | (7U << 17), 0U}};
+    {0x0224U | (7U << 12) | (4U << 16) | (255U << 24), 255U, 0x078e0400U | 6U, 0U}};
 
 class DummyLazyTestRasterizer final : public VideoCore::RasterizerInterface {
 public:
@@ -413,6 +412,15 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
         pools, fallback_env_2, profile, host_info, 0, fallback_info->unique_hash);
     CHECK_FALSE(fallback_res_2.compiled_direct);
     CHECK(fallback_res_2.spirv == fallback_res_1.spirv);
+
+    // Without VulkanMemoryModel support, direct SM86 cleanly declines without error.
+    Shader::Profile no_vmm_profile = profile;
+    no_vmm_profile.support_vulkan_memory_model = false;
+    const auto no_vmm_res = Vulkan::CompileComputeStageWithLazyFallback(
+        pools, direct_env, no_vmm_profile, host_info, 0, direct_info->unique_hash);
+    CHECK_FALSE(no_vmm_res.compiled_direct);
+    REQUIRE(no_vmm_res.spirv.size() >= 5);
+    CHECK(no_vmm_res.spirv[0] == 0x07230203U);
     CHECK(LowerToMaxwellInvocationCount() == 1);
 
     // Check graphics direct-eligibility rules and per-stage lazy lowering on graphics fallback.

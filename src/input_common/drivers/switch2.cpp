@@ -1409,24 +1409,6 @@ bool Switch2Controllers::CalibrateGyro(std::size_t slot_index) {
     return true;
 }
 
-bool Switch2Controllers::SetSlotHorizontalHold(std::size_t slot_index, bool horizontal) {
-    if (slot_index >= MaxSupportedControllers) {
-        return false;
-    }
-
-    std::scoped_lock lock{slots_mutex};
-    auto& slot = slots[slot_index];
-    if (!slot.primary) {
-        return false;
-    }
-    slot.horizontal_hold = horizontal;
-    slot.primary->SetHorizontalHold(horizontal);
-    if (slot.secondary) {
-        slot.secondary->SetHorizontalHold(horizontal);
-    }
-    return true;
-}
-
 PadIdentifier Switch2Controllers::GetIdentifier(std::size_t slot_index,
                                                 Switch2::ControllerType type) const {
     const std::array<u8, 16> guid{0, 0, 0, 0, 0, 0, 0, 0,

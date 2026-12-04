@@ -75,6 +75,9 @@ public:
                     KernelCapabilityDescriptors capabilities);
 
     bool Is64BitProgram() const;
+    bool OptimizeMemoryAllocation() const;
+    bool DisableDeviceAddressSpaceMerge() const;
+    bool EnableAliasRegionExtraSize() const;
     /// True when the NPDM uses the Switch 2 ACID layout.
     bool IsSwitch2() const {
         return is_switch2;
@@ -103,7 +106,10 @@ private:
 
             BitField<0, 1, u8> has_64_bit_instructions;
             BitField<1, 3, ProgramAddressSpaceType> address_space_type;
-            BitField<4, 4, u8> reserved_2;
+            BitField<4, 1, u8> optimize_memory_allocation;
+            BitField<5, 1, u8> disable_device_address_space_merge;
+            BitField<6, 1, u8> enable_alias_region_extra_size;
+            BitField<7, 1, u8> reserved_2;
         };
         u8 reserved_3;
         u8 main_thread_priority;

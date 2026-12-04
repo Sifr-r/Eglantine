@@ -343,6 +343,7 @@ public:
 
     [[nodiscard]] Service::SM::ServiceManager& ServiceManager();
     [[nodiscard]] const Service::SM::ServiceManager& ServiceManager() const;
+    void SetServiceManager(std::shared_ptr<Service::SM::ServiceManager> service_manager);
 
     void SetFilesystem(FileSys::VirtualFilesystem vfs);
 

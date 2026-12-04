@@ -159,9 +159,25 @@ NvResult nvhost_as_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> i
             }
             return result;
         }
+        case 0xa:
+            if (const auto session = system.Nx2Session();
+                (session && session->IsDriverActive()) || g_nx2_driver) {
+                LOG_WARNING(Service_NVDRV,
+                            "(STUBBED) Switch 2 nvhost-as-gpu ioctl={:08X} in={:#x} out={:#x}",
+                            command.raw, input.size(), output.size());
+                std::fill(output.begin(), output.end(), u8{0});
+                return NvResult::Success;
+            }
+            break;
         case 0xb:
             if (const auto session = system.Nx2Session(); session && session->IsDriverActive()) {
                 return WrapFixed(this, &nvhost_as_gpu::GetSyncRoMap, input, output);
+            }
+            break;
+        case 0xc:
+            if (const auto session = system.Nx2Session();
+                (session && session->IsDriverActive()) || g_nx2_driver) {
+                return WrapFixed(this, &nvhost_as_gpu::MappingModify, input, output);
             }
             break;
         case 0x14:
@@ -925,6 +941,13 @@ NvResult nvhost_as_gpu::GetVARegions3(IoctlGetVaRegions& params, std::span<VaReg
         regions[i] = params.regions[i];
     }
 
+    return NvResult::Success;
+}
+
+NvResult nvhost_as_gpu::MappingModify(IoctlMappingModify& params) {
+    LOG_DEBUG(Service_NVDRV,
+              "Switch 2 MAPPING_MODIFY type={:#x} flags={:#x} gpu_va={:#x} size={:#x} kind={:#x}",
+              params.type, params.flags, params.gpu_va, params.size, params.kind);
     return NvResult::Success;
 }
 

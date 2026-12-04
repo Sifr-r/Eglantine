@@ -92,16 +92,6 @@ std::size_t Camera::GetImageHeight(Common::Input::CameraFormat format) {
     }
 }
 
-std::size_t Camera::getImageWidth() const {
-    std::scoped_lock lock{status_mutex};
-    return GetImageWidth(status.format);
-}
-
-std::size_t Camera::getImageHeight() const {
-    std::scoped_lock lock{status_mutex};
-    return GetImageHeight(status.format);
-}
-
 Common::Input::DriverResult Camera::SetCameraFormat(
     [[maybe_unused]] const PadIdentifier& identifier_,
     const Common::Input::CameraFormat camera_format) {

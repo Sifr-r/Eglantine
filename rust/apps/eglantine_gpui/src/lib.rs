@@ -10,5 +10,6 @@ pub mod library;
 pub mod metadata;
 mod nintendo_game;
 pub mod session;
+pub mod settings_presets;
 pub mod software_keyboard;
 pub mod theme;

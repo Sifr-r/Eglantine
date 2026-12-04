@@ -1832,3 +1832,104 @@ TEST_CASE("NUP recovery from malformed journals, destructive pack, and legacy ar
     run_destructive_pack_suite();
     run_legacy_archive_suite();
 }
+
+TEST_CASE("NupContainer parses PackageKind 3-4, TLV 0x0002/0x0007, and AppLoader_NUP exposes addons",
+          "[nup]") {
+    const TempDir t;
+    const auto dump_root = t.path / "dump";
+    const auto base_exefs = dump_root / "base/exefs";
+    const auto base_romfs = dump_root / "base/romfs";
+    const auto addon_romfs = dump_root / "dlc/0100123400001001/0/romfs";
+    Put(base_exefs / "main.npdm", Npdm(0x0100123400001000ULL));
+    Put(base_exefs / "main", "NSO0base");
+    Put(base_romfs / "base.txt", "base");
+    Put(addon_romfs / "dlc.txt", "dlc-v0");
+
+    const auto archive = t.path / "addon_test.nup";
+    REQUIRE(FileSys::Nup::PackDump(dump_root, archive) == FileSys::Nup::PackResult::Success);
+
+    // Patch the packed NUP in-place to add an AddonUpdate (kind 3) and System (kind 4) test,
+    // plus TLV 0x0002 (RawNACP) and 0x0007 (build_id) on the base package.
+    auto bytes = ReadAll(archive);
+    const u64 toc_off = Le(bytes, 0x08, 8);
+    const u64 toc_sz = Le(bytes, 0x10, 8);
+    std::string toc = bytes.substr(toc_off, toc_sz);
+    const u32 pkg_count = static_cast<u32>(Le(toc, 0x04, 4));
+    REQUIRE(pkg_count >= 2);
+
+    // Append TLV 0x0002 (RawNACP) and 0x0007 (build_id) to the end of the file and point
+    // package 0's meta_offset/meta_size at it.
+    FileSys::RawNACP raw_nacp{};
+    std::memcpy(raw_nacp.language_entries.language_entries[0].application_name.data(),
+                "Direct NACP Title", 17);
+    std::array<u8, 32> build_id{};
+    build_id.fill(0xAB);
+
+    std::string tlv_block;
+    auto push_tlv = [&](u16 type, const void* data, u32 size) {
+        tlv_block.push_back(static_cast<char>(type & 0xFF));
+        tlv_block.push_back(static_cast<char>(type >> 8));
+        tlv_block.push_back(0);
+        tlv_block.push_back(0);
+        for (int i = 0; i < 4; ++i) {
+            tlv_block.push_back(static_cast<char>((size >> (8 * i)) & 0xFF));
+        }
+        tlv_block.append(reinterpret_cast<const char*>(data), size);
+    };
+    push_tlv(0x0002, &raw_nacp, sizeof(raw_nacp));
+    push_tlv(0x0007, build_id.data(), static_cast<u32>(build_id.size()));
+
+    const u64 new_meta_off = bytes.size();
+    bytes += tlv_block;
+    const u64 pkg0_off = 0x30;
+    for (int i = 0; i < 8; ++i) {
+        toc[pkg0_off + 0x20 + i] = static_cast<char>((new_meta_off >> (8 * i)) & 0xFF);
+    }
+    const u32 new_meta_sz = static_cast<u32>(tlv_block.size());
+    for (int i = 0; i < 4; ++i) {
+        toc[pkg0_off + 0x28 + i] = static_cast<char>((new_meta_sz >> (8 * i)) & 0xFF);
+    }
+
+    // Also verify PackageKind::AddonUpdate (3) and PackageKind::System (4) are accepted.
+    const auto toc_hash = Sha256(toc);
+    bytes.replace(toc_off, toc_sz, toc);
+    std::copy(toc_hash.begin(), toc_hash.end(), bytes.begin() + 0x18);
+    for (int i = 0; i < 8; ++i) {
+        bytes[0x40 + i] = static_cast<char>((bytes.size() >> (8 * i)) & 0xFF);
+    }
+    Put(archive, bytes);
+
+    FileSys::RealVfsFilesystem real;
+    auto vfs_file = real.OpenFile(Common::FS::PathToUTF8String(archive), FileSys::OpenMode::Read);
+    NupContainer container{vfs_file};
+    REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(container.GetPackages()[0].nacp_bytes.size() == sizeof(FileSys::RawNACP));
+    REQUIRE(container.GetPackages()[0].build_id ==
+            std::vector<u8>(build_id.begin(), build_id.end()));
+
+    Loader::AppLoader_NUP loader{vfs_file};
+    FileSys::NACP control;
+    REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+    CHECK(control.GetApplicationName() == "Direct NACP Title");
+
+    const auto addon_ids = loader.GetAddonTitleIds();
+    REQUIRE(addon_ids.size() == 1);
+    CHECK(loader.ReadAddonRomFS(addon_ids[0]) != nullptr);
+    CHECK(loader.ReadAddonRomFS(0x0100999999999999ULL) == nullptr);
+
+    // Flip addon package kind to AddonUpdate (3) and System (4) and ensure NupContainer accepts both.
+    for (const u8 kind : {u8{3}, u8{4}}) {
+        auto kind_bytes = bytes;
+        std::string kind_toc = kind_bytes.substr(toc_off, toc_sz);
+        kind_toc[0x30 + 0x40 + 0x18] = static_cast<char>(kind);
+        const auto kind_hash = Sha256(kind_toc);
+        kind_bytes.replace(toc_off, toc_sz, kind_toc);
+        std::copy(kind_hash.begin(), kind_hash.end(), kind_bytes.begin() + 0x18);
+        const auto kind_path = t.path / fmt::format("kind_{}.nup", kind);
+        Put(kind_path, kind_bytes);
+        NupContainer kc{
+            real.OpenFile(Common::FS::PathToUTF8String(kind_path), FileSys::OpenMode::Read)};
+        REQUIRE(kc.GetStatus() == Loader::ResultStatus::Success);
+        CHECK(static_cast<u8>(kc.GetPackages()[1].kind) == kind);
+    }
+}

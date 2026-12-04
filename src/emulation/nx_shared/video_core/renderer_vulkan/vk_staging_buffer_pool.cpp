@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 #include <vector>
 
@@ -15,10 +16,10 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
-#include "common/bit_util.h"
 #include "common/common_types.h"
 #include "common/literals.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_staging_bucket.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -131,7 +132,7 @@ StagingBufferRef StagingBufferPool::Request(size_t size, MemoryUsage usage, bool
 }
 
 void StagingBufferPool::FreeDeferred(StagingBufferRef& ref) {
-    auto& entries = GetCache(ref.usage)[ref.log2_level].entries;
+    auto& entries = GetCache(ref.usage).levels[ref.log2_level].entries;
     const auto is_this_one = [&ref](const StagingBuffer& entry) {
         return entry.index == ref.index;
     };
@@ -143,8 +144,6 @@ void StagingBufferPool::FreeDeferred(StagingBufferRef& ref) {
 }
 
 void StagingBufferPool::TickFrame() {
-    current_delete_level = (current_delete_level + 1) % NUM_LEVELS;
-
     ReleaseCache(MemoryUsage::DeviceLocal);
     ReleaseCache(MemoryUsage::Upload);
     ReleaseCache(MemoryUsage::Download);
@@ -187,15 +186,21 @@ StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
     };
 }
 
-bool StagingBufferPool::AreRegionsActive(size_t region_begin, size_t region_end) const {
+bool StagingBufferPool::AreRegionsActive(size_t region_begin, size_t region_end) {
     region_end = (std::min)(region_end, NUM_SYNCS);
     if (region_begin >= region_end) {
         return false;
     }
-    const u64 gpu_tick = scheduler.GetMasterSemaphore().KnownGpuTick();
-    return std::any_of(sync_ticks.begin() + region_begin, sync_ticks.begin() + region_end,
-                       [gpu_tick](u64 sync_tick) { return gpu_tick < sync_tick; });
-};
+    const auto has_active_region = [this, region_begin, region_end](u64 gpu_tick) {
+        return std::any_of(sync_ticks.begin() + region_begin, sync_ticks.begin() + region_end,
+                           [gpu_tick](u64 sync_tick) { return gpu_tick < sync_tick; });
+    };
+    if (!has_active_region(scheduler.GetMasterSemaphore().KnownGpuTick())) {
+        return false;
+    }
+    scheduler.GetMasterSemaphore().Refresh();
+    return has_active_region(scheduler.GetMasterSemaphore().KnownGpuTick());
+}
 
 StagingBufferRef StagingBufferPool::GetStagingBuffer(size_t size, MemoryUsage usage,
                                                      bool deferred) {
@@ -208,7 +213,12 @@ StagingBufferRef StagingBufferPool::GetStagingBuffer(size_t size, MemoryUsage us
 std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(size_t size,
                                                                         MemoryUsage usage,
                                                                         bool deferred) {
-    StagingBuffers& cache_level = GetCache(usage)[Common::Log2Ceil(size)];
+    const size_t bucket = StagingBucketIndex(size);
+    StagingBuffersCache& cache = GetCache(usage);
+    if ((cache.non_empty_mask & (u64{1} << bucket)) == 0) {
+        return std::nullopt;
+    }
+    StagingBuffers& cache_level = cache.levels[bucket];
 
     const auto is_free = [this](const StagingBuffer& entry) {
         return !entry.deferred && scheduler.IsFree(entry.tick);
@@ -230,12 +240,15 @@ std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(size_t s
 }
 
 StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred) {
-    auto const log2_size = Common::Log2Ceil<u32>(u32(size));
+    const size_t bucket = StagingBucketIndex(size);
+    const VkDeviceSize alloc_size =
+        (std::max)(static_cast<VkDeviceSize>(size),
+                   static_cast<VkDeviceSize>(StagingBucketSize(bucket)));
     VkBufferCreateInfo buffer_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .size = 1ULL << log2_size,
+        .size = alloc_size,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -260,16 +273,18 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
         device.IsBufferDeviceAddressSupported()
             ? device.GetLogical().GetBufferDeviceAddress(*buffer)
             : VkDeviceAddress{};
-    StagingBuffer& entry = GetCache(usage)[log2_size].entries.emplace_back(StagingBuffer{
+    StagingBuffersCache& cache = GetCache(usage);
+    StagingBuffer& entry = cache.levels[bucket].entries.emplace_back(StagingBuffer{
         .buffer = std::move(buffer),
         .device_address = buffer_address,
         .mapped_span = mapped_span,
         .usage = usage,
-        .log2_level = log2_size,
+        .log2_level = static_cast<u32>(bucket),
         .index = unique_ids++,
         .tick = deferred ? (std::numeric_limits<u64>::max)() : scheduler.CurrentTick(),
         .deferred = deferred,
     });
+    cache.non_empty_mask |= (u64{1} << bucket);
     return entry.Ref();
 }
 
@@ -288,17 +303,29 @@ StagingBufferPool::StagingBuffersCache& StagingBufferPool::GetCache(MemoryUsage 
 }
 
 void StagingBufferPool::ReleaseCache(MemoryUsage usage) {
-    ReleaseLevel(GetCache(usage), current_delete_level);
+    StagingBuffersCache& cache = GetCache(usage);
+    // Sweep every occupied large (>= 1 MiB) bucket each frame so large buffers are reclaimed promptly.
+    u64 large = cache.non_empty_mask & STAGING_LARGE_BUCKET_MASK;
+    while (large != 0) {
+        const size_t bucket = static_cast<size_t>(std::countr_zero(large));
+        large &= large - 1;
+        ReleaseLevel(cache, bucket);
+    }
+    if (const auto bucket =
+            NextOccupiedSmallBucket(cache.non_empty_mask, cache.small_delete_cursor)) {
+        ReleaseLevel(cache, *bucket);
+        cache.small_delete_cursor = (*bucket + 1) % STAGING_LARGE_BUCKET_THRESHOLD;
+    }
 }
 
-void StagingBufferPool::ReleaseLevel(StagingBuffersCache& cache, size_t log2) {
+void StagingBufferPool::ReleaseLevel(StagingBuffersCache& cache, size_t bucket) {
     constexpr size_t deletions_per_tick = 16;
-    auto& staging = cache[log2];
+    auto& staging = cache.levels[bucket];
     auto& entries = staging.entries;
     const size_t old_size = entries.size();
 
     const auto is_deletable = [this](const StagingBuffer& entry) {
-        return scheduler.IsFree(entry.tick);
+        return !entry.deferred && scheduler.IsFree(entry.tick);
     };
     const size_t begin_offset = staging.delete_index;
     const size_t end_offset = (std::min)(begin_offset + deletions_per_tick, old_size);
@@ -307,6 +334,9 @@ void StagingBufferPool::ReleaseLevel(StagingBuffersCache& cache, size_t log2) {
     entries.erase(std::remove_if(begin, end, is_deletable), end);
 
     const size_t new_size = entries.size();
+    if (entries.empty()) {
+        cache.non_empty_mask &= ~(u64{1} << bucket);
+    }
     staging.delete_index += deletions_per_tick;
     if (staging.delete_index >= new_size) {
         staging.delete_index = 0;

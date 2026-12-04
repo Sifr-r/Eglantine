@@ -14,6 +14,8 @@ namespace Service::Audio::DevmgrPolicy {
 inline constexpr std::size_t DeviceNameSize = 0x100;
 inline constexpr std::string_view DefaultVirtualOutputName = "AudioVirtualOutput0";
 inline constexpr std::string_view DefaultPhysicalOutputName = "AudioTvOutput";
+inline constexpr std::string_view DefaultVirtualInputName = "AudioVirtualInput0";
+inline constexpr std::string_view DefaultPhysicalInputName = "AudioBuiltInMic";
 
 inline constexpr u32 FunctionalityOutput = 1;
 inline constexpr u32 FunctionalityInput = 2;
@@ -35,25 +37,52 @@ inline constexpr StreamFormat DefaultOutputStreamFormat{
     return functionality == FunctionalityOutput;
 }
 
+[[nodiscard]] constexpr bool IsInputFunctionality(u32 functionality) noexcept {
+    return functionality == FunctionalityInput;
+}
+
+[[nodiscard]] constexpr bool IsSupportedFunctionality(u32 functionality) noexcept {
+    return IsOutputFunctionality(functionality) || IsInputFunctionality(functionality);
+}
+
+[[nodiscard]] constexpr std::optional<std::string_view> DefaultVirtualDeviceName(
+    u32 functionality) noexcept {
+    if (IsOutputFunctionality(functionality)) {
+        return DefaultVirtualOutputName;
+    }
+    if (IsInputFunctionality(functionality)) {
+        return DefaultVirtualInputName;
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] constexpr u32 ListVirtualDeviceCount(u32 functionality,
                                                    std::size_t out_buffer_bytes) noexcept {
-    return (IsOutputFunctionality(functionality) && out_buffer_bytes >= DeviceNameSize) ? 1U : 0U;
+    return (IsSupportedFunctionality(functionality) && out_buffer_bytes >= DeviceNameSize) ? 1U
+                                                                                             : 0U;
 }
 
 [[nodiscard]] constexpr bool IsKnownVirtualDevice(u32 functionality,
                                                   std::string_view name) noexcept {
-    return IsOutputFunctionality(functionality) && name == DefaultVirtualOutputName;
+    const auto expected = DefaultVirtualDeviceName(functionality);
+    return expected.has_value() && name == *expected;
 }
 
 [[nodiscard]] constexpr std::optional<std::string_view> ResolvePhysicalDeviceName(
     u32 functionality, std::string_view virtual_name) noexcept {
-    if (!IsOutputFunctionality(functionality)) {
+    if (IsOutputFunctionality(functionality)) {
+        if (virtual_name.empty() || virtual_name == DefaultVirtualOutputName) {
+            return DefaultPhysicalOutputName;
+        }
         return std::nullopt;
     }
-    if (!virtual_name.empty() && virtual_name != DefaultVirtualOutputName) {
+    if (IsInputFunctionality(functionality)) {
+        if (virtual_name.empty() || virtual_name == DefaultVirtualInputName) {
+            return DefaultPhysicalInputName;
+        }
         return std::nullopt;
     }
-    return DefaultPhysicalOutputName;
+    return std::nullopt;
 }
 
 } // namespace Service::Audio::DevmgrPolicy

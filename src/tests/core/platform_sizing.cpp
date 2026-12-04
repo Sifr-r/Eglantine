@@ -29,6 +29,7 @@
 #include "core/device_memory.h"
 #include "core/device_memory_manager.h"
 #include "core/file_sys/program_metadata.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/global_scheduler_context.h"
 #include "core/hle/kernel/k_handle_table.h"
@@ -36,11 +37,13 @@
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/kernel/k_thread.h"
+#include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/physical_core.h"
 #include "core/hle/kernel/svc.h"
 #include "core/hle/kernel/svc_common.h"
 #include "core/hle/kernel/svc_results.h"
+#include "core/loader/loader.h"
 #include "core/memory.h"
 #include "core/platform_profile.h"
 #include "tests/core/system_test_context.h"
@@ -977,4 +980,194 @@ TEST_CASE("SVC thread core mask validation checks pre-fold caps, IdealCoreUsePro
                                                Kernel::Svc::IdealCoreUseProcessValue, 0) ==
               Kernel::ResultInvalidCoreId);
     }
+}
+
+TEST_CASE("NPDM flags 4-6 and svcGetInfo IsSvcPermitted, TransferMemoryHint, AliasRegionExtraSize",
+          "[core][platform-sizing]") {
+    const ScopedSystemTestContext context;
+    const bool is_switch2 = GENERATE(false, true);
+    CAPTURE(is_switch2);
+
+    // Build a minimal valid NPDM with flags bits 4-6 set (0x71 = 64-bit | bits 4,5,6).
+    std::vector<u8> npdm_bytes(0x300, 0);
+    std::memcpy(npdm_bytes.data(), "META", 4);
+    npdm_bytes[0x0C] = 0x71 | (3 << 1); // 64-bit, Is39Bit (3), bits 4, 5, 6
+    npdm_bytes[0x0E] = 0x2C;            // main_thread_priority
+    npdm_bytes[0x0F] = 0;               // main_thread_cpu
+    const u32 main_stack_size = 0x100000;
+    std::memcpy(npdm_bytes.data() + 0x1C, &main_stack_size, sizeof(main_stack_size));
+    const u32 aci_offset = 0x80;
+    const u32 aci_size = 0x48;
+    const u32 acid_offset = 0xC8;
+    const u32 acid_size = 0x240;
+    std::memcpy(npdm_bytes.data() + 0x70, &aci_offset, sizeof(aci_offset));
+    std::memcpy(npdm_bytes.data() + 0x74, &aci_size, sizeof(aci_size));
+    std::memcpy(npdm_bytes.data() + 0x78, &acid_offset, sizeof(acid_offset));
+    std::memcpy(npdm_bytes.data() + 0x7C, &acid_size, sizeof(acid_size));
+    // ACID header at 0xC8: magic at +0x200
+    std::memcpy(npdm_bytes.data() + acid_offset + 0x200, "ACID", 4);
+    const u32 fac_offset = 0x240;
+    std::memcpy(npdm_bytes.data() + acid_offset + 0x220, &fac_offset, sizeof(fac_offset));
+    // ACI0 header at 0x80
+    std::memcpy(npdm_bytes.data() + aci_offset, "ACI0", 4);
+    const u64 tid = 0x0100123400003000ULL;
+    std::memcpy(npdm_bytes.data() + aci_offset + 0x10, &tid, sizeof(tid));
+    const u32 fah_offset = 0x40;
+    std::memcpy(npdm_bytes.data() + aci_offset + 0x20, &fah_offset, sizeof(fah_offset));
+    const u32 kac_offset = 0x40;
+    const u32 kac_size = 0x08;
+    std::memcpy(npdm_bytes.data() + aci_offset + 0x30, &kac_offset, sizeof(kac_offset));
+    std::memcpy(npdm_bytes.data() + aci_offset + 0x34, &kac_size, sizeof(kac_size));
+    // KAC: thread info (0x050043F7) + allow SVC 0x29 (svcGetInfo) in group 1 (24..47)
+    const u32 thread_cap = 0x050043F7U;
+    const u32 svc_cap = 0x0000000FU | (1U << 29) | (1U << (5 + (0x29 - 24)));
+    std::memcpy(npdm_bytes.data() + aci_offset + kac_offset, &thread_cap, sizeof(thread_cap));
+    std::memcpy(npdm_bytes.data() + aci_offset + kac_offset + 4, &svc_cap, sizeof(svc_cap));
+    // Extend buffer so FAC/FAH reads succeed
+    npdm_bytes.resize(0x400, 0);
+
+    FileSys::ProgramMetadata npdm_meta;
+    auto npdm_file = std::make_shared<FileSys::VectorVfsFile>(npdm_bytes, "main.npdm");
+    REQUIRE(npdm_meta.Load(npdm_file) == Loader::ResultStatus::Success);
+    CHECK(npdm_meta.OptimizeMemoryAllocation());
+    CHECK(npdm_meta.DisableDeviceAddressSpaceMerge());
+    CHECK(npdm_meta.EnableAliasRegionExtraSize());
+
+    Core::System system;
+    system.Initialize();
+    system.SetPlatformProfile(Core::MakePlatformProfile(
+        is_switch2 ? Core::PlatformResolution::ConfirmedSwitch2
+                   : Core::PlatformResolution::ConfirmedSwitch1));
+    auto& kernel = system.Kernel();
+    kernel.SetActiveCoreCount(is_switch2 ? 6U : 4U);
+    kernel.Initialize();
+    SCOPE_EXIT {
+        system.ShutdownMainProcess();
+    };
+
+    auto* const process = Kernel::KProcess::Create(kernel);
+    REQUIRE(process != nullptr);
+    Kernel::KProcess::Register(kernel, process);
+    SCOPE_EXIT {
+        process->Close(kernel);
+    };
+    REQUIRE(process->LoadFromMetadata(kernel, npdm_meta, Kernel::PageSize, {}, 0).IsSuccess());
+    const u32 flags = process->GetCreateProcessFlags();
+    CHECK((flags & static_cast<u32>(Kernel::Svc::CreateProcessFlag::OptimizeMemoryAllocation)) != 0);
+    CHECK((flags & static_cast<u32>(Kernel::Svc::CreateProcessFlag::DisableDeviceAddressSpaceMerge)) !=
+          0);
+    CHECK((flags & static_cast<u32>(Kernel::Svc::CreateProcessFlag::EnableAliasRegionExtraSize)) !=
+          0);
+
+    // Second process without EnableAliasRegionExtraSize to test Switch 2 AliasRegionExtraSize vs Nx2Region.
+    auto* const plain_process = Kernel::KProcess::Create(kernel);
+    REQUIRE(plain_process != nullptr);
+    Kernel::KProcess::Register(kernel, plain_process);
+    SCOPE_EXIT {
+        plain_process->Close(kernel);
+    };
+    FileSys::ProgramMetadata plain_meta;
+    plain_meta.LoadManual(true, FileSys::ProgramAddressSpaceType::Is39Bit, 0x2c, 0, 0x100000,
+                          0x0100123400004000ULL, 0xFFFFFFFFFFFFFFFFULL, 0,
+                          {0x050043F7U, svc_cap});
+    REQUIRE(plain_process->LoadFromMetadata(kernel, plain_meta, Kernel::PageSize, {}, 0).IsSuccess());
+    plain_process->GetMemory().SetCurrentPageTable(*plain_process);
+    REQUIRE(plain_process->GetHandleTable().Initialize(kernel, 64).IsSuccess());
+    SCOPE_EXIT {
+        plain_process->GetHandleTable().Finalize(kernel);
+    };
+
+    Kernel::KScopedResourceReservation owner_res(
+        kernel, plain_process, Kernel::Svc::LimitableResource::ThreadCountMax);
+    REQUIRE(owner_res.Succeeded());
+    Kernel::KThread* const owner = Kernel::KThread::Create(kernel);
+    REQUIRE(owner != nullptr);
+    REQUIRE(Kernel::KThread::InitializeUserThread(system, owner, {}, 0, 0x100000, 0x2c, 0,
+                                                plain_process)
+                .IsSuccess());
+    Kernel::KThread::Register(kernel, owner);
+    owner_res.Commit();
+    SCOPE_EXIT {
+        kernel.GlobalSchedulerContext().RemoveThread(owner);
+        owner->Close(kernel);
+    };
+
+    auto* const original_thread = Kernel::GetCurrentThreadPointer(kernel);
+    Kernel::SetCurrentThread(kernel, owner);
+    owner->EnableDispatch(kernel);
+    SCOPE_EXIT {
+        owner->DisableDispatch(kernel);
+        Kernel::SetCurrentThread(kernel, original_thread);
+    };
+
+    // IsSvcPermitted (26)
+    u64 out = 0;
+    REQUIRE(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::IsSvcPermitted,
+                                   Kernel::Svc::InvalidHandle, 0x29)
+                .IsSuccess());
+    CHECK(out == 1);
+    REQUIRE(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::IsSvcPermitted,
+                                   Kernel::Svc::InvalidHandle, 0x28)
+                .IsSuccess());
+    CHECK(out == 0);
+    CHECK(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::IsSvcPermitted,
+                                 Kernel::Svc::CurrentProcess, 0x29) ==
+          Kernel::ResultInvalidHandle);
+    CHECK(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::IsSvcPermitted,
+                                 Kernel::Svc::InvalidHandle, 0xC0) ==
+          Kernel::ResultInvalidCombination);
+
+    // AliasRegionExtraSize (28) vs Nx2RegionAddress/Size (29/30)
+    u64 alias_size = 0;
+    u64 extra_size = 0;
+    u64 nx2_addr = 0;
+    u64 alias_addr = 0;
+    REQUIRE(Kernel::Svc::GetInfo64(system, &alias_addr, Kernel::Svc::InfoType::AliasRegionAddress,
+                                   Kernel::Svc::CurrentProcess, 0)
+                .IsSuccess());
+    REQUIRE(Kernel::Svc::GetInfo64(system, &alias_size, Kernel::Svc::InfoType::AliasRegionSize,
+                                   Kernel::Svc::CurrentProcess, 0)
+                .IsSuccess());
+    REQUIRE(Kernel::Svc::GetInfo64(system, &extra_size,
+                                   Kernel::Svc::InfoType::AliasRegionExtraSize,
+                                   Kernel::Svc::CurrentProcess, 0)
+                .IsSuccess());
+    REQUIRE(Kernel::Svc::GetInfo64(system, &nx2_addr, Kernel::Svc::InfoType::Nx2RegionAddress,
+                                   Kernel::Svc::CurrentProcess, 0)
+                .IsSuccess());
+    if (is_switch2) {
+        CHECK(extra_size == alias_size / 2);
+        CHECK(alias_addr + (alias_size - extra_size) <= nx2_addr);
+    } else {
+        CHECK(extra_size == 0);
+    }
+
+    // TransferMemoryHint (34)
+    CHECK(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::TransferMemoryHint,
+                                 Kernel::Svc::InvalidHandle, 0) == Kernel::ResultInvalidHandle);
+    CHECK(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::TransferMemoryHint,
+                                 Kernel::Svc::InvalidHandle, 1) ==
+          Kernel::ResultInvalidCombination);
+
+    auto* const tmem = Kernel::KTransferMemory::Create(kernel);
+    REQUIRE(tmem != nullptr);
+    Kernel::KTransferMemory::Register(kernel, tmem);
+    SCOPE_EXIT {
+        tmem->Close(kernel);
+    };
+    REQUIRE(plain_process->GetPageTable().SetMaxHeapSize(0x200000).IsSuccess());
+    uint64_t tmem_addr = 0;
+    REQUIRE(Kernel::Svc::SetHeapSize64(system, &tmem_addr, 0x200000).IsSuccess());
+    REQUIRE(tmem->Initialize(kernel, Kernel::KProcessAddress{tmem_addr}, Kernel::PageSize,
+                             Kernel::Svc::MemoryPermission::Read)
+                .IsSuccess());
+    Kernel::Handle tmem_handle = Kernel::Svc::InvalidHandle;
+    REQUIRE(plain_process->GetHandleTable().Add(kernel, &tmem_handle, tmem).IsSuccess());
+    SCOPE_EXIT {
+        CHECK(Kernel::Svc::CloseHandle64(system, tmem_handle).IsSuccess());
+    };
+    REQUIRE(Kernel::Svc::GetInfo64(system, &out, Kernel::Svc::InfoType::TransferMemoryHint,
+                                   tmem_handle, 0)
+                .IsSuccess());
+    CHECK(out == tmem_addr);
 }

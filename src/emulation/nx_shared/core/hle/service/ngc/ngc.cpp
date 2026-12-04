@@ -285,7 +285,9 @@ void LoopProcess(Core::System& system) {
 
     // +23.0.0
     if (FirmwareManager::GetFirmwareVersion(system).first.major >= 23) {
+#ifndef EGLANTINE_CORE_NX2
         server_manager->RegisterNamedService("stpl:u", std::make_shared<IUserService>(system), 4);
+#endif
         server_manager->RegisterNamedService("stpl:sys", std::make_shared<ISystemService>(system), 4);
     }
 

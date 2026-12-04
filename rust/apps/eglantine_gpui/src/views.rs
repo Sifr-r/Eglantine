@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eglantine_gpui::{
     session::TasState,
+    settings_presets::{GamePresetState, SettingsPreset},
     software_keyboard::TextCheckFeedback,
     theme::{ComponentId, HomeMode, LibraryMode, PanelSide, Placement, ThemeComponent, ThemeStyle},
 };
@@ -819,6 +820,23 @@ impl Shell {
                     },
                 );
                 (setting.label().into(), value)
+            }
+            Target::SettingsPreset => {
+                let value = self.settings.as_ref().map_or_else(
+                    || "Unavailable".to_owned(),
+                    |config| match &self.game_options {
+                        Some(path) => match config.active_game_preset(path) {
+                            Ok(GamePresetState::Global(preset)) => {
+                                format!("{} · Global", preset.map_or("Custom", SettingsPreset::label))
+                            }
+                            Ok(GamePresetState::Preset(preset)) => preset.label().to_owned(),
+                            Ok(GamePresetState::Custom) => "Custom".to_owned(),
+                            Err(_) => "Unavailable".into(),
+                        },
+                        None => config.active_preset().map_or("Custom", SettingsPreset::label).to_owned(),
+                    },
+                );
+                ("Settings preset".into(), value)
             }
             Target::Theme(action) => (action.label().into(), self.appearance.value(action)),
             Target::ToggleGbaSettingColor => setting_toggle("GBA LCD color correction", self.gba_color_correction),

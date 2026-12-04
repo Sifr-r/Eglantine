@@ -62,6 +62,7 @@ add_executable(tests
     video_core/memory_tracker.cpp
     video_core/buffer_download_policy.cpp
     video_core/spirv_storage_alignment.cpp
+    video_core/staging_buffer_bucket.cpp
     video_core/pipeline_cache_dir.cpp
     video_core/pipeline_optimization.cpp
     video_core/spirv_atomic_retry.cpp
@@ -182,6 +183,7 @@ if(TARGET nx2_core)
         core/shutdown_ordering.cpp
         core/system_test_context.h
         input_common/tas_input.cpp
+        video_core/ampere_compute_detach.cpp
         video_core/ampere_compute_lowering.cpp
         video_core/ampere_depth_compare.cpp
         video_core/ampere_direct_spirv.cpp
@@ -252,6 +254,7 @@ if(TARGET nx2_core)
         video_core/spirv_fragment_shuffle.cpp
         video_core/spirv_software_matrix.cpp
         video_core/spirv_storage_alignment.cpp
+        video_core/staging_buffer_bucket.cpp
         video_core/split_write_tracker.cpp
         video_core/syncpoint_manager.cpp
         video_core/texture_cache_budget.cpp

@@ -185,6 +185,25 @@ private:
     };
     static_assert(sizeof(IoctlGetWaitbase) == 8, "IoctlGetWaitbase is incorrect size");
 
+    struct IoctlGetUserSyncpoint {
+        u64_le gpu_va{};
+        u32_le syncpoint_id{};
+        u32_le syncpoint_max{};
+    };
+    static_assert(sizeof(IoctlGetUserSyncpoint) == 16,
+                  "IoctlGetUserSyncpoint is incorrect size");
+
+    struct IoctlSetupBind {
+        u32_le num_gpfifo_entries{};
+        u32_le num_inflight_jobs{};
+        u32_le flags{};
+        u32_le user_dmem_handle{};
+        u32_le user_gpfifo_handle{};
+        u32_le work_submit_token{};
+        std::array<u64_le, 7> reserved{};
+    };
+    static_assert(sizeof(IoctlSetupBind) == 0x50, "IoctlSetupBind is incorrect size");
+
     s32_le nvmap_fd{};
     u64_le user_data{};
     IoctlZCullBind zcull_params{};
@@ -217,6 +236,8 @@ private:
     NvResult GetWaitbase(IoctlGetWaitbase& params);
     NvResult ChannelSetTimeout(IoctlChannelSetTimeout& params);
     NvResult ChannelSetTimeslice(IoctlSetTimeslice& params);
+    NvResult GetUserSyncpoint(IoctlGetUserSyncpoint& params);
+    NvResult SetupBind(IoctlSetupBind& params);
 
     EventInterface& events_interface;
     NvCore::Container& core;

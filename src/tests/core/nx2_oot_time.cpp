@@ -100,3 +100,30 @@ TEST_CASE("NX2 Ocarina trampoline encodings match PC-relative offsets", "[core][
     REQUIRE(Service::Nx2OotTime::ReturnInstruction ==
             encode_branch(Service::Nx2OotTime::ReturnOffset, Service::Nx2OotTime::HookOffset + 4));
 }
+
+TEST_CASE("NX2 Ocarina v1.0.0 trampoline encodings match PC-relative offsets", "[core][nx2_oot_time]") {
+    constexpr auto encode_branch = [](u64 pc, u64 target) -> u32 {
+        const s64 delta = static_cast<s64>(target) - static_cast<s64>(pc);
+        return 0x14000000U | (static_cast<u32>(delta >> 2) & 0x03FFFFFFU);
+    };
+    constexpr auto encode_ldr_s_lit = [](u64 pc, u64 target, u32 rt) -> u32 {
+        const s64 delta = static_cast<s64>(target) - static_cast<s64>(pc);
+        return 0x1C000000U | ((static_cast<u32>(delta >> 2) & 0x7FFFFU) << 5) | (rt & 0x1FU);
+    };
+
+    REQUIRE(Service::Nx2OotTime::HookInstructionV1 ==
+            encode_branch(Service::Nx2OotTime::HookOffsetV1,
+                          Service::Nx2OotTime::LoadDeltaOffsetV1));
+    REQUIRE(Service::Nx2OotTime::LoadDeltaInstructionV1 ==
+            encode_ldr_s_lit(Service::Nx2OotTime::LoadDeltaOffsetV1,
+                             Service::Nx2OotTime::DeltaOffsetV1, 8));
+    REQUIRE(Service::Nx2OotTime::LoadSixtyInstructionV1 ==
+            encode_ldr_s_lit(Service::Nx2OotTime::LoadSixtyOffsetV1,
+                             Service::Nx2OotTime::SixtyOffsetV1, 0));
+    REQUIRE(Service::Nx2OotTime::ScaleBaseInstructionV1 == 0x1E201821U);
+    REQUIRE(Service::Nx2OotTime::ApplyScaleInstructionV1 == 0x1E210908U);
+    REQUIRE(Service::Nx2OotTime::ReturnInstructionV1 ==
+            encode_branch(Service::Nx2OotTime::ReturnOffsetV1,
+                          Service::Nx2OotTime::HookOffsetV1 + 4));
+    REQUIRE(Service::Nx2OotTime::Variants.size() == 2);
+}

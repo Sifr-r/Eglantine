@@ -2820,7 +2820,7 @@ bool PlainGpuUnswizzleVerify() {
 bool ImageAllocationReuseEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_IMAGE_ALLOCATION_REUSE");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
     }();
     return enabled;
 }

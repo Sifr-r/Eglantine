@@ -34,8 +34,10 @@ public:
 private:
     void GetEvent(HLERequestContext& ctx) {
         LOG_WARNING(Service, "(STUBBED) stpl:u::0 {}, returning an event", ctx.GetCommand());
-        IPC::ResponseBuilder rb{ctx, 2, 1};
+        IPC::ResponseBuilder rb{ctx, 6, 1};
         rb.Push(ResultSuccess);
+        rb.Push<u64>(0);
+        rb.Push<u64>(0);
         rb.PushCopyObjects(ctx, event->GetReadableEvent());
     }
 

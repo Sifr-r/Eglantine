@@ -557,7 +557,7 @@ fn search_switchiconshowdown(
             (score >= MIN_CANDIDATE_SCORE).then_some((score, id))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     for &(_, id) in scored.iter().take(MAX_ICON_DOWNLOADS) {
         for url in [

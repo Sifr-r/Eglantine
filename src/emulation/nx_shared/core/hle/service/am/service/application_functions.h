@@ -81,11 +81,15 @@ private:
     Result ClearUserChannel();
     Result UnpopToUserChannel(SharedPointer<IStorage> storage);
     Result GetPreviousProgramIndex(Out<s32> out_previous_program_index);
+    Result EnableApplicationAllThreadDumpOnCrash(bool enabled);
     Result GetGpuErrorDetectedSystemEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);
+    Result SetDelayTimeToAbortOnGpuError(s64 delay_ns);
     Result GetFriendInvitationStorageChannelEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);
     Result TryPopFromFriendInvitationStorageChannel(Out<SharedPointer<IStorage>> out_storage);
     Result GetNotificationStorageChannelEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);
     Result GetHealthWarningDisappearedSystemEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);
+    Result SetHdcpAuthenticationActivated(bool activated);
+    Result GetLastApplicationExitReason(Out<s32> out_reason);
     Result CreateApplicationAndRequestToStart(u64 application_id);
     Result GetOperationModeRefreshEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);
     Result IsTensorRtSupported(Out<bool> out_is_supported);

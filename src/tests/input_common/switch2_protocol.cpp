@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +22,9 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "core/hle/service/hid/hid_server.h"
+#include "hid_core/resources/npad/npad_types.h"
+#include "hid_core/resources/shared_memory_format.h"
 #include "input_common/drivers/mouse.h"
 #include "input_common/drivers/switch2.h"
 #include "input_common/helpers/switch2_protocol/switch2_driver.h"
@@ -1930,4 +1934,67 @@ TEST_CASE("ParseBleHandoffList parses valid MAC:PID entries and ignores invalid 
     REQUIRE(parsed[1].product_id == ProductId::JoyCon2Right);
     REQUIRE(parsed[2].bluetooth_addr == 0x112233445566ULL);
     REQUIRE(parsed[2].product_id == ProductId::NsoGameCube);
+}
+
+static_assert(sizeof(Service::HID::CButtonSharedMemoryFormat) == 0x200);
+static_assert(offsetof(Service::HID::SharedMemoryFormat, c_button) == 0x3E000);
+static_assert(offsetof(Service::HID::SharedMemoryFormat, mouse_pointer_speed_scale) == 0x3E2C0);
+static_assert(sizeof(Service::HID::SharedMemoryFormat) == 0x40000);
+static_assert(sizeof(Service::HID::NPadSystemProperties) == 0x8);
+static_assert(sizeof(Service::HID::TransferMemoryLifoHeader) == 0x20);
+static_assert(Service::HID::JcmsLayout::LifoHeader +
+                  Service::HID::JcmsLayout::EntryStride * Service::HID::JcmsLayout::EntryCount ==
+              Service::HID::JcmsLayout::SlotStride);
+static_assert(Service::HID::NmouseLayout::StateLifoHeader +
+                  Service::HID::NmouseLayout::StateEntryStride *
+                      Service::HID::NmouseLayout::EntryCount ==
+              Service::HID::NmouseLayout::StateLifoStride);
+static_assert(Service::HID::NmouseLayout::HandleTableOffset +
+                  Service::HID::NmouseLayout::StateLifoCount *
+                      Service::HID::NmouseLayout::HandleEntrySize <=
+              Service::HID::NmouseLayout::StateArrayOffset);
+static_assert(Service::HID::NmouseLayout::StateArrayOffset +
+                  Service::HID::NmouseLayout::StateLifoCount *
+                      Service::HID::NmouseLayout::StateLifoStride <=
+              Service::HID::NmouseLayout::MetaArrayOffset);
+
+TEST_CASE("Switch 2 HID shared memory, NPad capability bit 18, and JCMS/Nmouse layouts",
+          "[switch2]") {
+    SECTION("SharedMemoryFormat defaults and Initialize() set mouse_pointer_speed_scale to 1.0f") {
+        auto shm = std::make_unique<Service::HID::SharedMemoryFormat>();
+        REQUIRE(shm->mouse_pointer_speed_scale == 1.0f);
+        REQUIRE(shm->c_button.c_button_lifo.total_buffer_count == 17);
+
+        shm->mouse_pointer_speed_scale = 0.0f;
+        shm->Initialize();
+        REQUIRE(shm->mouse_pointer_speed_scale == 1.0f);
+    }
+
+    SECTION("NPadSystemProperties has_c_button maps to bit 18") {
+        Service::HID::NPadSystemProperties props{};
+        REQUIRE(props.raw == 0);
+        props.has_c_button.Assign(1);
+        REQUIRE(props.raw == (1LL << 18));
+        REQUIRE(props.has_c_button.Value() == 1ULL);
+    }
+
+    SECTION("JCMS and Nmouse transfer memory layout constants and LIFO header defaults") {
+        REQUIRE(Service::HID::JcmsLayout::SlotStride == 0x2C8);
+        REQUIRE(Service::HID::JcmsLayout::LifoHeader == 0x20);
+        REQUIRE(Service::HID::JcmsLayout::EntryStride == 0x28);
+        REQUIRE(Service::HID::JcmsLayout::EntryCount == 17);
+
+        REQUIRE(Service::HID::NmouseLayout::HandleTableOffset == 0x0000);
+        REQUIRE(Service::HID::NmouseLayout::HandleEntrySize == 0x10);
+        REQUIRE(Service::HID::NmouseLayout::StateArrayOffset == 0x0220);
+        REQUIRE(Service::HID::NmouseLayout::StateLifoStride == 0x818);
+        REQUIRE(Service::HID::NmouseLayout::MetaArrayOffset == 0x8C40);
+        REQUIRE(Service::HID::NmouseLayout::MetaEntrySize == 0x1C);
+
+        const Service::HID::TransferMemoryLifoHeader header{};
+        REQUIRE(header.timestamp == 0);
+        REQUIRE(header.buffer_count == 17);
+        REQUIRE(header.tail == 0);
+        REQUIRE(header.count == 1);
+    }
 }

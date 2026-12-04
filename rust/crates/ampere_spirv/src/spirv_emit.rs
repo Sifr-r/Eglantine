@@ -30,6 +30,8 @@ const OP_TYPE_BOOL: u16 = 20;
 const OP_TYPE_INT: u16 = 21;
 const OP_TYPE_FLOAT: u16 = 22;
 const OP_TYPE_VECTOR: u16 = 23;
+const OP_TYPE_IMAGE: u16 = 25;
+const OP_TYPE_SAMPLED_IMAGE: u16 = 27;
 const OP_TYPE_ARRAY: u16 = 28;
 const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_TYPE_STRUCT: u16 = 30;
@@ -53,6 +55,14 @@ const OP_MEMBER_DECORATE: u16 = 72;
 const OP_COMPOSITE_CONSTRUCT: u16 = 80;
 const OP_COMPOSITE_EXTRACT: u16 = 81;
 const OP_COPY_OBJECT: u16 = 83;
+const OP_IMAGE_SAMPLE_EXPLICIT_LOD: u16 = 88;
+const OP_IMAGE_FETCH: u16 = 95;
+const OP_IMAGE_GATHER: u16 = 96;
+const OP_IMAGE_READ: u16 = 98;
+const OP_IMAGE_WRITE: u16 = 99;
+const OP_IMAGE: u16 = 100;
+const OP_IMAGE_QUERY_SIZE_LOD: u16 = 103;
+const OP_IMAGE_QUERY_LEVELS: u16 = 106;
 
 const OP_CONVERT_F_TO_U: u16 = 109;
 const OP_CONVERT_F_TO_S: u16 = 110;
@@ -148,6 +158,11 @@ const OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN: u16 = 348;
 const CAP_SHADER: u32 = 1;
 const CAP_FLOAT16: u32 = 9;
 const CAP_INT64: u32 = 11;
+const CAP_SAMPLED_1D: u32 = 43;
+const CAP_IMAGE_1D: u32 = 44;
+const CAP_IMAGE_QUERY: u32 = 50;
+const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
+const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
 const CAP_GROUP_NON_UNIFORM: u32 = 61;
 const CAP_GROUP_NON_UNIFORM_VOTE: u32 = 62;
 const CAP_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
@@ -159,6 +174,7 @@ const CAP_VULKAN_MEMORY_MODEL_DEVICE_SCOPE: u32 = 5346;
 const EXEC_MODEL_GL_COMPUTE: u32 = 5;
 const EXEC_MODE_LOCAL_SIZE: u32 = 17;
 
+const SC_UNIFORM_CONSTANT: u32 = 0;
 const SC_INPUT: u32 = 1;
 const SC_UNIFORM: u32 = 2;
 const SC_WORKGROUP: u32 = 4;
@@ -212,11 +228,13 @@ fn encode_str_words(s: &str) -> Vec<u32> {
 fn glsl_op_code(op: GlslOp) -> u32 {
     match op {
         GlslOp::RoundEven => 2,
+        GlslOp::Trunc => 3,
         GlslOp::Floor => 8,
         GlslOp::Ceil => 9,
         GlslOp::SAbs => 5,
         GlslOp::Sin => 13,
         GlslOp::Cos => 14,
+        GlslOp::Tanh => 21,
         GlslOp::Exp2 => 29,
         GlslOp::Log2 => 30,
         GlslOp::Sqrt => 31,
@@ -260,6 +278,9 @@ struct SpirvModule {
     ty_u32x4: Option<u32>,
     ty_u32_pair_struct: Option<u32>,
     ptr_types: BTreeMap<(u32, u32), u32>,
+    vec_types: BTreeMap<(u32, u32), u32>,
+    img_types: BTreeMap<(u32, u32, u32), u32>,
+    sampled_img_types: BTreeMap<u32, u32>,
     const_bool: [Option<u32>; 2],
     const_u32: BTreeMap<u32, u32>,
     const_u64: BTreeMap<u64, u32>,
@@ -268,6 +289,8 @@ struct SpirvModule {
     // Descriptor & storage variable caches
     cbuf_vars: BTreeMap<u32, u32>,
     ssbo_vars: BTreeMap<usize, u32>,
+    tex_vars: BTreeMap<usize, (u32, u32, u32)>, // (var_id, sampled_img_ty, img_ty)
+    img_vars: BTreeMap<usize, (u32, u32)>,      // (var_id, img_ty)
     shared_var: Option<(u32, u32)>, // (var_id, ptr_u32_ty)
     local_var: Option<(u32, u32)>,
     builtin_vars: BTreeMap<u32, u32>,
@@ -298,12 +321,17 @@ impl SpirvModule {
             ty_u32x4: None,
             ty_u32_pair_struct: None,
             ptr_types: BTreeMap::new(),
+            vec_types: BTreeMap::new(),
+            img_types: BTreeMap::new(),
+            sampled_img_types: BTreeMap::new(),
             const_bool: [None, None],
             const_u32: BTreeMap::new(),
             const_u64: BTreeMap::new(),
             coop_types: BTreeMap::new(),
             cbuf_vars: BTreeMap::new(),
             ssbo_vars: BTreeMap::new(),
+            tex_vars: BTreeMap::new(),
+            img_vars: BTreeMap::new(),
             shared_var: None,
             local_var: None,
             builtin_vars: BTreeMap::new(),
@@ -417,6 +445,61 @@ impl SpirvModule {
         let id = self.alloc();
         push_inst(&mut self.types_consts_globals, OP_TYPE_VECTOR, &[id, f16, 2]);
         self.ty_f16x2 = Some(id);
+        id
+    }
+
+    fn ty_vec(&mut self, elem_ty: u32, count: u32) -> u32 {
+        if count <= 1 {
+            return elem_ty;
+        }
+        if let Some(&id) = self.vec_types.get(&(elem_ty, count)) {
+            return id;
+        }
+        let id = self.alloc();
+        push_inst(&mut self.types_consts_globals, OP_TYPE_VECTOR, &[id, elem_ty, count]);
+        self.vec_types.insert((elem_ty, count), id);
+        id
+    }
+
+    fn ty_image(&mut self, sampled_ty: u32, tex_type: u32, sampled: u32) -> u32 {
+        let key = (sampled_ty, tex_type, sampled);
+        if let Some(&id) = self.img_types.get(&key) {
+            return id;
+        }
+        let (dim, arrayed) = match tex_type {
+            crate::reflect::TEX_TYPE_1D => (0u32, 0u32),
+            crate::reflect::TEX_TYPE_ARRAY_1D => (0, 1),
+            crate::reflect::TEX_TYPE_2D => (1, 0),
+            crate::reflect::TEX_TYPE_ARRAY_2D => (1, 1),
+            crate::reflect::TEX_TYPE_3D => (2, 0),
+            crate::reflect::TEX_TYPE_CUBE => (3, 0),
+            crate::reflect::TEX_TYPE_ARRAY_CUBE => (3, 1),
+            _ => (1, 0),
+        };
+        if dim == 0 {
+            if sampled == 1 {
+                self.capabilities.insert(CAP_SAMPLED_1D);
+            } else {
+                self.capabilities.insert(CAP_IMAGE_1D);
+            }
+        }
+        let id = self.alloc();
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_IMAGE,
+            &[id, sampled_ty, dim, 0, arrayed, 0, sampled, 0],
+        );
+        self.img_types.insert(key, id);
+        id
+    }
+
+    fn ty_sampled_image(&mut self, img_ty: u32) -> u32 {
+        if let Some(&id) = self.sampled_img_types.get(&img_ty) {
+            return id;
+        }
+        let id = self.alloc();
+        push_inst(&mut self.types_consts_globals, OP_TYPE_SAMPLED_IMAGE, &[id, img_ty]);
+        self.sampled_img_types.insert(img_ty, id);
         id
     }
 
@@ -596,6 +679,7 @@ impl SpirvModule {
                 out
             }
             S2rSpecial::VariableRate => self.c_u32(0x0001_0100),
+            S2rSpecial::NtidX | S2rSpecial::NtidY | S2rSpecial::NtidZ => self.c_u32(1),
             S2rSpecial::Unsupported(_) => self.c_u32(0),
         }
     }
@@ -660,6 +744,7 @@ struct EmitCtx {
     blk_labels: Vec<u32>,
     val_ids: BTreeMap<ValueId, u32>,
     hmma_results: BTreeMap<ValueId, [u32; 2]>,
+    tex_results: BTreeMap<ValueId, u32>,
 }
 
 /// Emits a complete, valid SPIR-V 1.6 module (`Vec<u32>`) from an optimized `SsaProgram`.
@@ -676,7 +761,19 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     } else {
         program.initial_bindings.storage_buffer
     };
-    emit_ssbo_descriptors(&mut m, program, ty_u32, ssbo_binding);
+    let ssbo_end_binding = emit_ssbo_descriptors(&mut m, program, ty_u32, ssbo_binding);
+    let tex_binding = if program.profile.unified_descriptor_binding {
+        ssbo_end_binding
+    } else {
+        program.initial_bindings.texture
+    };
+    let tex_end_binding = emit_texture_descriptors(&mut m, program, tex_binding);
+    let img_binding = if program.profile.unified_descriptor_binding {
+        tex_end_binding
+    } else {
+        program.initial_bindings.image
+    };
+    emit_image_descriptors(&mut m, program, img_binding);
     emit_shared_memory_decl(&mut m, program, ty_u32);
 
     let (blk_labels, val_ids) = alloc_ssa_ids(&mut m, program);
@@ -695,6 +792,7 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
         blk_labels,
         val_ids,
         hmma_results: BTreeMap::new(),
+        tex_results: BTreeMap::new(),
     };
 
     let mut did_emit_fn_local = false;
@@ -719,7 +817,7 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     assemble_spirv_words(&m, program.workgroup_size)
 }
 
-fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) -> u32 {
+fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, _ty_u32: u32) -> u32 {
     let mut ubo_binding = if program.profile.unified_descriptor_binding {
         program.initial_bindings.unified
     } else {
@@ -729,10 +827,11 @@ fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32)
         return ubo_binding;
     }
 
-    let len_id = m.c_u32(65536 / 4);
+    let ty_u32x4 = m.ty_u32x4();
+    let len_id = m.c_u32(65536 / 16);
     let arr_ty = m.alloc();
-    push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32, len_id]);
-    m.decorate(arr_ty, DEC_ARRAY_STRIDE, &[4]);
+    push_inst(&mut m.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, ty_u32x4, len_id]);
+    m.decorate(arr_ty, DEC_ARRAY_STRIDE, &[16]);
 
     let struct_ty = m.alloc();
     push_inst(&mut m.types_consts_globals, OP_TYPE_STRUCT, &[struct_ty, arr_ty]);
@@ -753,9 +852,9 @@ fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32)
     ubo_binding
 }
 
-fn emit_ssbo_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32, mut ssbo_binding: u32) {
+fn emit_ssbo_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32, mut ssbo_binding: u32) -> u32 {
     if program.info.storage_buffer_descriptors.is_empty() {
-        return;
+        return ssbo_binding;
     }
 
     let rt_arr = m.alloc();
@@ -787,6 +886,48 @@ fn emit_ssbo_descriptors(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32,
         m.ssbo_vars.insert(idx, var);
         ssbo_binding += desc.count;
     }
+    ssbo_binding
+}
+
+fn emit_texture_descriptors(m: &mut SpirvModule, program: &SsaProgram, mut tex_binding: u32) -> u32 {
+    if program.info.texture_descriptors.is_empty() {
+        return tex_binding;
+    }
+    let ty_f32 = m.ty_f32();
+    for (idx, desc) in program.info.texture_descriptors.iter().enumerate() {
+        let img_ty = m.ty_image(ty_f32, desc.type_, 1);
+        let sampled_ty = m.ty_sampled_image(img_ty);
+        let ptr_ty = m.ty_ptr(SC_UNIFORM_CONSTANT, sampled_ty);
+        let var = m.alloc();
+        push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_ty, var, SC_UNIFORM_CONSTANT]);
+        m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(var, DEC_BINDING, &[tex_binding]);
+        m.name(var, &format!("tex{idx}"));
+        m.interface_vars.push(var);
+        m.tex_vars.insert(idx, (var, sampled_ty, img_ty));
+        tex_binding += desc.count;
+    }
+    tex_binding
+}
+
+fn emit_image_descriptors(m: &mut SpirvModule, program: &SsaProgram, mut img_binding: u32) -> u32 {
+    if program.info.image_descriptors.is_empty() {
+        return img_binding;
+    }
+    let ty_u32 = m.ty_u32();
+    for (idx, desc) in program.info.image_descriptors.iter().enumerate() {
+        let img_ty = m.ty_image(ty_u32, desc.type_, 2);
+        let ptr_ty = m.ty_ptr(SC_UNIFORM_CONSTANT, img_ty);
+        let var = m.alloc();
+        push_inst(&mut m.types_consts_globals, OP_VARIABLE, &[ptr_ty, var, SC_UNIFORM_CONSTANT]);
+        m.decorate(var, DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(var, DEC_BINDING, &[img_binding]);
+        m.name(var, &format!("img{idx}"));
+        m.interface_vars.push(var);
+        m.img_vars.insert(idx, (var, img_ty));
+        img_binding += desc.count;
+    }
+    img_binding
 }
 
 fn emit_shared_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) {
@@ -833,7 +974,13 @@ fn alloc_ssa_ids(m: &mut SpirvModule, program: &SsaProgram) -> (Vec<u32>, BTreeM
                 SsaOp::ConstU32(v) => m.c_u32(*v),
                 SsaOp::ConstBool(b) => m.c_bool(*b),
                 SsaOp::ConstU64(v) => m.c_u64(*v),
-                SsaOp::CoopHmma { .. } => continue,
+                SsaOp::CoopHmma { .. }
+                | SsaOp::TexSample { .. }
+                | SsaOp::TexFetch { .. }
+                | SsaOp::TexGather { .. }
+                | SsaOp::TexQuerySize { .. }
+                | SsaOp::ImgRead { .. }
+                | SsaOp::ImgWrite { .. } => continue,
                 _ => m.alloc(),
             };
             val_ids.insert(insn.id, spv_id);
@@ -864,8 +1011,25 @@ fn emit_ssa_insn(m: &mut SpirvModule, program: &SsaProgram, insn: &SsaInsn, ctx:
     if matches!(insn.op, SsaOp::Phi(_) | SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_)) {
         return;
     }
-    let res_ty = m.spv_ty(insn.ty);
     let res_id = ctx.val_ids.get(&insn.id).copied().unwrap_or(0);
+    if matches!(
+        insn.op,
+        SsaOp::CoopHmma { .. }
+            | SsaOp::TexSample { .. }
+            | SsaOp::TexFetch { .. }
+            | SsaOp::TexGather { .. }
+            | SsaOp::TexQuerySize { .. }
+            | SsaOp::ImgRead { .. }
+            | SsaOp::ImgWrite { .. }
+    ) {
+        if matches!(insn.op, SsaOp::CoopHmma { .. }) {
+            emit_subgroup_and_coop_op(m, program, insn, 0, res_id, ctx);
+        } else {
+            emit_tex_and_img_op(m, insn, 0, res_id, ctx);
+        }
+        return;
+    }
+    let res_ty = m.spv_ty(insn.ty);
     let v = &ctx.val_ids;
 
     match &insn.op {
@@ -959,7 +1123,19 @@ fn emit_ssa_insn(m: &mut SpirvModule, program: &SsaProgram, insn: &SsaInsn, ctx:
         | SsaOp::MemoryBarrier { .. }
         | SsaOp::CoopHmma { .. }
         | SsaOp::CoopHmmaExtract { .. } => emit_subgroup_and_coop_op(m, program, insn, res_ty, res_id, ctx),
-        SsaOp::ConstU32(_) | SsaOp::ConstBool(_) | SsaOp::ConstU64(_) | SsaOp::Phi(_) => {}
+        SsaOp::TexQueryLevels { .. } | SsaOp::TexExtract { .. } => {
+            emit_tex_and_img_op(m, insn, res_ty, res_id, ctx);
+        }
+        SsaOp::TexSample { .. }
+        | SsaOp::TexFetch { .. }
+        | SsaOp::TexGather { .. }
+        | SsaOp::TexQuerySize { .. }
+        | SsaOp::ImgRead { .. }
+        | SsaOp::ImgWrite { .. }
+        | SsaOp::ConstU32(_)
+        | SsaOp::ConstBool(_)
+        | SsaOp::ConstU64(_)
+        | SsaOp::Phi(_) => {}
     }
 }
 
@@ -1089,18 +1265,25 @@ fn emit_mem_and_atomic_op(m: &mut SpirvModule, insn: &SsaInsn, res_ty: u32, res_
     match &insn.op {
         SsaOp::ReadCbuf { bank, word_offset } => {
             let var = m.cbuf_vars[bank];
-            let off_id = m.c_u32(*word_offset);
+            let vec_idx = m.c_u32(*word_offset >> 2);
+            let comp_idx = m.c_u32(*word_offset & 3);
             let ptr = m.alloc();
-            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, off_id]);
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, vec_idx, comp_idx]);
             push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
         }
         SsaOp::ReadCbufDynamic { bank, byte_offset } => {
             let var = m.cbuf_vars[bank];
+            let four = m.c_u32(4);
             let two = m.c_u32(2);
+            let three = m.c_u32(3);
+            let vec_idx = m.alloc();
+            push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[ctx.ty_u32, vec_idx, v[byte_offset], four]);
             let word_idx = m.alloc();
             push_inst(&mut m.fn_body, OP_SHIFT_RIGHT_LOGICAL, &[ctx.ty_u32, word_idx, v[byte_offset], two]);
+            let comp_idx = m.alloc();
+            push_inst(&mut m.fn_body, OP_BITWISE_AND, &[ctx.ty_u32, comp_idx, word_idx, three]);
             let ptr = m.alloc();
-            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, word_idx]);
+            push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ctx.ptr_ubo_u32, ptr, var, ctx.c0, vec_idx, comp_idx]);
             push_inst(&mut m.fn_body, OP_LOAD, &[res_ty, res_id, ptr]);
         }
         SsaOp::LoadSsboWord { ssbo_idx, word_idx } => {
@@ -1135,13 +1318,13 @@ fn emit_mem_and_atomic_op(m: &mut SpirvModule, insn: &SsaInsn, res_ty: u32, res_
             push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
             push_inst(&mut m.fn_body, OP_STORE, &[ptr, v[val]]);
         }
-        SsaOp::AtomicSharedWord { word_idx, op, data } => {
+        SsaOp::AtomicSharedWord { word_idx, op, signed, data } => {
             let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
             let ptr = m.alloc();
             push_inst(&mut m.fn_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, var, v[word_idx]]);
             let scope = m.c_u32(SCOPE_WORKGROUP);
             let sem = m.c_u32(SEM_NONE);
-            push_inst(&mut m.fn_body, atomic_spv_op(*op, false), &[res_ty, res_id, ptr, scope, sem, v[data]]);
+            push_inst(&mut m.fn_body, atomic_spv_op(*op, *signed), &[res_ty, res_id, ptr, scope, sem, v[data]]);
         }
         SsaOp::AtomicSharedCas { word_idx, comparator, value } => {
             let (var, ptr_ty) = m.shared_var.expect("shared_var declared when shared_bytes > 0");
@@ -1250,6 +1433,179 @@ fn emit_subgroup_and_coop_op(
     }
 }
 
+fn build_coord_vec(m: &mut SpirvModule, elem_ty: u32, coords: &[ValueId], bitcast_to_f32: bool, v: &BTreeMap<ValueId, u32>) -> u32 {
+    let mut ids = [0u32; 4];
+    for (i, &c) in coords.iter().enumerate() {
+        ids[i] = if bitcast_to_f32 {
+            let id = m.alloc();
+            push_inst(&mut m.fn_body, OP_BITCAST, &[elem_ty, id, v[&c]]);
+            id
+        } else {
+            v[&c]
+        };
+    }
+    if coords.len() == 1 {
+        return ids[0];
+    }
+    let vec_ty = m.ty_vec(elem_ty, coords.len() as u32);
+    let vec_id = m.alloc();
+    let mut ops = Vec::with_capacity(2 + coords.len());
+    ops.push(vec_ty);
+    ops.push(vec_id);
+    ops.extend_from_slice(&ids[..coords.len()]);
+    push_inst(&mut m.fn_body, OP_COMPOSITE_CONSTRUCT, &ops);
+    vec_id
+}
+
+fn emit_tex_and_img_op(
+    m: &mut SpirvModule,
+    insn: &SsaInsn,
+    res_ty: u32,
+    res_id: u32,
+    ctx: &mut EmitCtx,
+) {
+    let v = &ctx.val_ids;
+    match &insn.op {
+        SsaOp::TexSample { tex_idx, coords, coord_len, lod, .. } => {
+            let (var, sampled_ty, _) = m.tex_vars[tex_idx];
+            let s_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[sampled_ty, s_id, var]);
+            let ty_f32 = m.ty_f32();
+            let coord_val = build_coord_vec(m, ty_f32, &coords[..*coord_len], true, v);
+            let lod_f32 = m.alloc();
+            push_inst(&mut m.fn_body, OP_BITCAST, &[ty_f32, lod_f32, v[lod]]);
+            let ty_f32x4 = m.ty_vec(ty_f32, 4);
+            let vec4_id = m.alloc();
+            push_inst(
+                &mut m.fn_body,
+                OP_IMAGE_SAMPLE_EXPLICIT_LOD,
+                &[ty_f32x4, vec4_id, s_id, coord_val, 0x2, lod_f32],
+            );
+            ctx.tex_results.insert(insn.id, vec4_id);
+        }
+        SsaOp::TexFetch { tex_idx, coords, coord_len, lod, .. } => {
+            let (var, sampled_ty, img_ty) = m.tex_vars[tex_idx];
+            let s_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[sampled_ty, s_id, var]);
+            let img_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_IMAGE, &[img_ty, img_id, s_id]);
+            let ty_u32 = m.ty_u32();
+            let coord_val = build_coord_vec(m, ty_u32, &coords[..*coord_len], false, v);
+            let ty_f32 = m.ty_f32();
+            let ty_f32x4 = m.ty_vec(ty_f32, 4);
+            let vec4_id = m.alloc();
+            push_inst(
+                &mut m.fn_body,
+                OP_IMAGE_FETCH,
+                &[ty_f32x4, vec4_id, img_id, coord_val, 0x2, v[lod]],
+            );
+            ctx.tex_results.insert(insn.id, vec4_id);
+        }
+        SsaOp::TexGather { tex_idx, coords, coord_len, comp, .. } => {
+            let (var, sampled_ty, _) = m.tex_vars[tex_idx];
+            let s_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[sampled_ty, s_id, var]);
+            let ty_f32 = m.ty_f32();
+            let coord_val = build_coord_vec(m, ty_f32, &coords[..*coord_len], true, v);
+            let comp_id = m.c_u32(u32::from(*comp));
+            let ty_f32x4 = m.ty_vec(ty_f32, 4);
+            let vec4_id = m.alloc();
+            push_inst(
+                &mut m.fn_body,
+                OP_IMAGE_GATHER,
+                &[ty_f32x4, vec4_id, s_id, coord_val, comp_id],
+            );
+            ctx.tex_results.insert(insn.id, vec4_id);
+        }
+        SsaOp::TexQuerySize { tex_idx, tex_type, lod } => {
+            m.capabilities.insert(CAP_IMAGE_QUERY);
+            let (var, sampled_ty, img_ty) = m.tex_vars[tex_idx];
+            let s_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[sampled_ty, s_id, var]);
+            let img_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_IMAGE, &[img_ty, img_id, s_id]);
+            let comp_cnt = match *tex_type {
+                crate::reflect::TEX_TYPE_1D => 1u32,
+                crate::reflect::TEX_TYPE_ARRAY_1D
+                | crate::reflect::TEX_TYPE_2D
+                | crate::reflect::TEX_TYPE_CUBE => 2,
+                _ => 3,
+            };
+            let ty_u32 = m.ty_u32();
+            let sz_ty = m.ty_vec(ty_u32, comp_cnt);
+            let sz_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_IMAGE_QUERY_SIZE_LOD, &[sz_ty, sz_id, img_id, v[lod]]);
+            let mut elems = [ctx.c0; 4];
+            if comp_cnt == 1 {
+                elems[0] = sz_id;
+            } else {
+                for (i, elem) in elems.iter_mut().enumerate().take(comp_cnt as usize) {
+                    let e = m.alloc();
+                    push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[ty_u32, e, sz_id, i as u32]);
+                    *elem = e;
+                }
+            }
+            let ty_u32x4 = m.ty_u32x4();
+            let vec4_id = m.alloc();
+            push_inst(
+                &mut m.fn_body,
+                OP_COMPOSITE_CONSTRUCT,
+                &[ty_u32x4, vec4_id, elems[0], elems[1], elems[2], elems[3]],
+            );
+            ctx.tex_results.insert(insn.id, vec4_id);
+        }
+        SsaOp::TexQueryLevels { tex_idx, .. } => {
+            m.capabilities.insert(CAP_IMAGE_QUERY);
+            let (var, sampled_ty, img_ty) = m.tex_vars[tex_idx];
+            let s_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[sampled_ty, s_id, var]);
+            let img_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_IMAGE, &[img_ty, img_id, s_id]);
+            push_inst(&mut m.fn_body, OP_IMAGE_QUERY_LEVELS, &[res_ty, res_id, img_id]);
+        }
+        SsaOp::TexExtract { tex_op, comp, bitcast_f32_to_u32 } => {
+            let vec4_id = ctx.tex_results[tex_op];
+            if *bitcast_f32_to_u32 {
+                let ty_f32 = m.ty_f32();
+                let tmp = m.alloc();
+                push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[ty_f32, tmp, vec4_id, u32::from(*comp)]);
+                push_inst(&mut m.fn_body, OP_BITCAST, &[res_ty, res_id, tmp]);
+            } else {
+                push_inst(&mut m.fn_body, OP_COMPOSITE_EXTRACT, &[res_ty, res_id, vec4_id, u32::from(*comp)]);
+            }
+        }
+        SsaOp::ImgRead { img_idx, coords, coord_len, .. } => {
+            m.capabilities.insert(CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
+            let (var, img_ty) = m.img_vars[img_idx];
+            let img_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[img_ty, img_id, var]);
+            let ty_u32 = m.ty_u32();
+            let coord_val = build_coord_vec(m, ty_u32, &coords[..*coord_len], false, v);
+            let ty_u32x4 = m.ty_u32x4();
+            let vec4_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_IMAGE_READ, &[ty_u32x4, vec4_id, img_id, coord_val]);
+            ctx.tex_results.insert(insn.id, vec4_id);
+        }
+        SsaOp::ImgWrite { img_idx, coords, coord_len, data, .. } => {
+            m.capabilities.insert(CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
+            let (var, img_ty) = m.img_vars[img_idx];
+            let img_id = m.alloc();
+            push_inst(&mut m.fn_body, OP_LOAD, &[img_ty, img_id, var]);
+            let ty_u32 = m.ty_u32();
+            let coord_val = build_coord_vec(m, ty_u32, &coords[..*coord_len], false, v);
+            let ty_u32x4 = m.ty_u32x4();
+            let texel_id = m.alloc();
+            push_inst(
+                &mut m.fn_body,
+                OP_COMPOSITE_CONSTRUCT,
+                &[ty_u32x4, texel_id, v[&data[0]], v[&data[1]], v[&data[2]], v[&data[3]]],
+            );
+            push_inst(&mut m.fn_body, OP_IMAGE_WRITE, &[img_id, coord_val, texel_id]);
+        }
+        _ => {}
+    }
+}
+
 fn emit_block_terminator(m: &mut SpirvModule, block: &SsaBlock, ctx: &EmitCtx) {
     match &block.merge {
         MergeHint::None => {}
@@ -1351,7 +1707,8 @@ fn compute_rpo(blocks: &[crate::ssa_ir::SsaBlock]) -> Vec<usize> {
                 dfs(continue_block, blocks, visited, postorder);
             }
             MergeHint::Selection { merge_block } => {
-                // Visit targets before merge so merge ends up earlier in postorder -> later in RPO.
+                // Visit merge_block first so it ends up earlier in postorder -> later in RPO even if arms return.
+                dfs(merge_block, blocks, visited, postorder);
                 match blocks[blk].terminator {
                     Terminator::Branch { target } => dfs(target, blocks, visited, postorder),
                     Terminator::BranchCond { true_target, false_target, .. } => {
@@ -1360,7 +1717,6 @@ fn compute_rpo(blocks: &[crate::ssa_ir::SsaBlock]) -> Vec<usize> {
                     }
                     Terminator::Return | Terminator::Unreachable => {}
                 }
-                dfs(merge_block, blocks, visited, postorder);
                 postorder.push(blk);
                 return;
             }

@@ -31,6 +31,8 @@ public:
 private:
     Result GetEventHandle(OutCopyHandle<Kernel::KReadableEvent> out_event);
     Result ReceiveMessage(Out<AppletMessage> out_applet_message);
+    Result GetThisAppletKind(Out<AppletKind> out_applet_kind);
+    Result GetCradleStatus(Out<u8> out_cradle_status);
     Result GetCurrentFocusState(Out<FocusState> out_focus_state);
     Result RequestToAcquireSleepLock();
     Result ReleaseSleepLock();
@@ -56,6 +58,10 @@ private:
     Result GetDefaultDisplayResolution(Out<s32> out_width, Out<s32> out_height);
     Result GetBuiltInDisplayType(Out<s32> out_display_type);
     Result PerformSystemButtonPressingIfInFocus(SystemButtonType type);
+    Result CancelCpuBoostMode();
+    Result SetPerformanceConfigurationChangedNotification(bool enabled);
+    Result GetCurrentPerformanceConfiguration(
+        Out<APM::PerformanceConfiguration> out_performance_configuration);
     Result EnableStartupLogoDisappearedMessage();
     Result GetOperationModeSystemInfo(Out<u32> out_operation_mode_system_info);
     Result GetAppletLaunchedHistory(Out<s32> out_count,

@@ -22,7 +22,13 @@ public:
     ~ISystemLocalCommunicationService() override;
 
 private:
-    Result InitializeSystem2();
+    Result InitializeSystem(ClientProcessId process_id);
+    Result FinalizeSystem();
+    Result SetOperationMode(u32 mode);
+    Result InitializeSystem2(u32 version, ClientProcessId process_id);
+
+    bool is_initialized{};
+    u32 operation_mode{};
 };
 
 } // namespace Service::LDN

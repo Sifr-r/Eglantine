@@ -292,10 +292,6 @@ void Switch2Driver::SetHorizontalHold(bool horizontal) {
     horizontal_hold.store(horizontal, std::memory_order_relaxed);
 }
 
-bool Switch2Driver::IsHorizontalHold() const {
-    return horizontal_hold.load(std::memory_order_relaxed);
-}
-
 GyroMouseOutput Switch2Driver::ProcessGyroMouse(const Switch2InputReport& report,
                                                 bool trigger_pressed) {
     const ControllerType controller_type = GetControllerType();

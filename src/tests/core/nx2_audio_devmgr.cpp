@@ -17,12 +17,19 @@ TEST_CASE("NX2 audio devmgr policy distinguishes output and input functionalitie
     REQUIRE(Policy::ListVirtualDeviceCount(Policy::FunctionalityOutput, Policy::DeviceNameSize) == 1);
     REQUIRE(Policy::ListVirtualDeviceCount(Policy::FunctionalityOutput, Policy::DeviceNameSize - 1) ==
             0);
-    REQUIRE(Policy::ListVirtualDeviceCount(Policy::FunctionalityInput, Policy::DeviceNameSize) == 0);
+    REQUIRE(Policy::ListVirtualDeviceCount(Policy::FunctionalityInput, Policy::DeviceNameSize) == 1);
+    REQUIRE(Policy::ListVirtualDeviceCount(Policy::FunctionalityInput, Policy::DeviceNameSize - 1) ==
+            0);
+    REQUIRE(Policy::ListVirtualDeviceCount(99, Policy::DeviceNameSize) == 0);
 
     REQUIRE(Policy::IsKnownVirtualDevice(Policy::FunctionalityOutput,
                                          Policy::DefaultVirtualOutputName));
+    REQUIRE(Policy::IsKnownVirtualDevice(Policy::FunctionalityInput,
+                                         Policy::DefaultVirtualInputName));
     REQUIRE_FALSE(Policy::IsKnownVirtualDevice(Policy::FunctionalityInput,
                                                Policy::DefaultVirtualOutputName));
+    REQUIRE_FALSE(Policy::IsKnownVirtualDevice(Policy::FunctionalityOutput,
+                                               Policy::DefaultVirtualInputName));
     REQUIRE_FALSE(Policy::IsKnownVirtualDevice(Policy::FunctionalityOutput, "OtherDevice"));
 
     REQUIRE(Policy::ResolvePhysicalDeviceName(Policy::FunctionalityOutput,
@@ -30,10 +37,19 @@ TEST_CASE("NX2 audio devmgr policy distinguishes output and input functionalitie
             Policy::DefaultPhysicalOutputName);
     REQUIRE(Policy::ResolvePhysicalDeviceName(Policy::FunctionalityOutput, "") ==
             Policy::DefaultPhysicalOutputName);
+    REQUIRE(Policy::ResolvePhysicalDeviceName(Policy::FunctionalityInput,
+                                              Policy::DefaultVirtualInputName) ==
+            Policy::DefaultPhysicalInputName);
+    REQUIRE(Policy::ResolvePhysicalDeviceName(Policy::FunctionalityInput, "") ==
+            Policy::DefaultPhysicalInputName);
     REQUIRE_FALSE(
         Policy::ResolvePhysicalDeviceName(Policy::FunctionalityOutput, "OtherDevice").has_value());
     REQUIRE_FALSE(
         Policy::ResolvePhysicalDeviceName(Policy::FunctionalityInput,
                                           Policy::DefaultVirtualOutputName)
+            .has_value());
+    REQUIRE_FALSE(
+        Policy::ResolvePhysicalDeviceName(Policy::FunctionalityOutput,
+                                          Policy::DefaultVirtualInputName)
             .has_value());
 }

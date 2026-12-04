@@ -420,11 +420,55 @@ public:
         return std::nullopt;
     }
 
+    /// Copies the compute engine state translation reads and stops using the engine, so the
+    /// program can be translated on a worker thread while the GPU thread moves on. Returns false,
+    /// leaving the environment unchanged, when the texture pool isn't one contiguous device range
+    /// or the GPU has written it.
+    [[nodiscard]] bool Detach(Tegra::MaxwellDeviceMemoryManager& device_memory);
+
+    /// Bytes of constant buffer contents copied by Detach (0 if not detached).
+    [[nodiscard]] size_t SnapshotSizeBytes() const noexcept;
+
+    /// Frees the constant buffers Detach copied, once translation is done: serialization only
+    /// needs the recorded reads. The texture pool location is kept.
+    void ReleaseSnapshotBuffers() noexcept;
+
+    /// Returns true if Detach has succeeded and this environment no longer references the engine.
+    [[nodiscard]] bool IsDetached() const noexcept;
+
 private:
+    /// The compute engine state a detached environment reads instead of the engine.
+    struct ComputeSnapshot {
+        struct ConstBuffer {
+            bool enabled{};
+            u32 size{};
+            /// One word longer than `size`, so a read at any offset below `size` stays inside.
+            std::vector<u8> bytes;
+        };
+        std::array<ConstBuffer, 8> const_buffers;
+
+        /// The texture pool is located, not copied (it can hold thousands of entries); its
+        /// entries are read through the device memory manager, which outlives the GPU address
+        /// space.
+        Tegra::MaxwellDeviceMemoryManager* device_memory{};
+        GPUVAddr texture_pool_gpu{};
+        DAddr texture_pool{};
+        u32 texture_pool_limit{};
+        bool via_header_index{};
+        bool native_tiling{};
+    };
+
+    /// Texture descriptor (TIC entry) of a texture handle, from the engine or the snapshot.
+    Tegra::Texture::TICEntry ReadTextureDescriptor(u32 handle);
+
+    /// Texture descriptor of a texture handle from the snapshot's pool.
+    Tegra::Texture::TICEntry ReadSnapshotDescriptor(u32 handle) const;
+
     void PreprobeNativeCbuf(u32 cbuf_index, u32 cbuf_offset, bool probe_pointer_slot) override;
     void PreprobeNativeTexture(u32 cbuf_index, u32 cbuf_offset) override;
 
     Tegra::Engines::KeplerCompute* kepler_compute{};
+    std::optional<ComputeSnapshot> snapshot;
 };
 
 /// Answers for reads a FileEnvironment has no record of (shader precache: programs from the game

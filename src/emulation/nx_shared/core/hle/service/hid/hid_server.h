@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <unordered_map>
 
 #include "core/hle/service/cmif_types.h"
@@ -30,6 +31,48 @@ class IActiveVibrationDeviceList;
 class IAppletResource;
 class ResourceManager;
 class HidFirmwareSettings;
+
+struct TransferMemoryLifoHeader {
+    s64 timestamp{};
+    s64 buffer_count{17};
+    s64 tail{};
+    s64 count{1};
+};
+static_assert(sizeof(TransferMemoryLifoHeader) == 0x20,
+              "TransferMemoryLifoHeader is an invalid size");
+
+namespace JcmsLayout {
+inline constexpr std::size_t LifoHeader = 0x20;
+inline constexpr std::size_t EntryStride = 0x28;
+inline constexpr std::size_t EntryCount = 17;
+inline constexpr std::size_t SlotStride = 0x2C8;
+
+static_assert(LifoHeader == sizeof(TransferMemoryLifoHeader), "JCMS LifoHeader size mismatch");
+static_assert(LifoHeader + EntryStride * EntryCount == SlotStride,
+              "JCMS SlotStride layout mismatch");
+} // namespace JcmsLayout
+
+namespace NmouseLayout {
+inline constexpr std::size_t HandleTableOffset = 0x0000;
+inline constexpr std::size_t HandleEntrySize = 0x10;
+inline constexpr std::size_t StateArrayOffset = 0x0220;
+inline constexpr std::size_t StateLifoHeader = 0x20;
+inline constexpr std::size_t StateEntryStride = 0x78;
+inline constexpr std::size_t EntryCount = 17;
+inline constexpr std::size_t StateLifoStride = 0x818;
+inline constexpr std::size_t StateLifoCount = 17;
+inline constexpr std::size_t MetaArrayOffset = 0x8C40;
+inline constexpr std::size_t MetaEntrySize = 0x1C;
+
+static_assert(StateLifoHeader == sizeof(TransferMemoryLifoHeader),
+              "Nmouse StateLifoHeader size mismatch");
+static_assert(StateLifoHeader + StateEntryStride * EntryCount == StateLifoStride,
+              "Nmouse StateLifoStride layout mismatch");
+static_assert(HandleTableOffset + StateLifoCount * HandleEntrySize <= StateArrayOffset,
+              "Nmouse HandleTable overlaps StateArray");
+static_assert(StateArrayOffset + StateLifoCount * StateLifoStride <= MetaArrayOffset,
+              "Nmouse StateArray overlaps MetaArray");
+} // namespace NmouseLayout
 
 class IHidServer final : public ServiceFramework<IHidServer> {
 public:
@@ -215,8 +258,9 @@ private:
     // Switch 2 mouse mode (Nmouse). The pointer ranges (the screen size the pointer moves in) an
     // application sets with InitializeNmouse2 or SetNmousePointerRanges are what
     // GetNmousePointerRanges reads back. No mouse is ever attached, so the shared memory the title
-    // hands over stays as it is. InitializeNmouse (3130) stays a placeholder: no title has been
-    // seen calling it, so its layout is unconfirmed.
+    // hands over is zeroed and seeded with valid LIFO headers.
+    void InitializeJcms(HLERequestContext& ctx);
+    void InitializeNmouse(HLERequestContext& ctx);
     Result InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                              ClientAppletResourceUserId aruid, u64 t_mem_size,
                              InCopyHandle<Kernel::KTransferMemory> t_mem);

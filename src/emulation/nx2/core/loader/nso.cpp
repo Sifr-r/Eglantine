@@ -439,14 +439,19 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     // Load codeset for current process
     LOG_INFO(Loader, "Module {} loaded at {:#x} (size {:#x})", nso_file.GetName(), load_base, image_size);
     if (name == "main" && process.GetProgramId() == Service::Nx2OotTime::ProgramId) {
-        const size_t hook = module_start + Service::Nx2OotTime::HookOffset;
-        u32 word = 0;
-        if (codeset.memory.size() >= hook + sizeof(word)) {
-            std::memcpy(&word, codeset.memory.data() + hook, sizeof(word));
+        u64 delta_address = 0;
+        for (const auto& variant : Service::Nx2OotTime::Variants) {
+            const size_t hook = module_start + variant.hook_offset;
+            u32 word = 0;
+            if (codeset.memory.size() >= hook + sizeof(word)) {
+                std::memcpy(&word, codeset.memory.data() + hook, sizeof(word));
+            }
+            if (word == variant.hook_instruction) {
+                delta_address = load_base + module_start + variant.delta_offset;
+                break;
+            }
         }
-        process.SetOotDeltaAddress(word == Service::Nx2OotTime::HookInstruction
-                                       ? load_base + module_start + Service::Nx2OotTime::DeltaOffset
-                                       : 0);
+        process.SetOotDeltaAddress(delta_address);
     }
     if (frame_interval_offset != 0) {
         process.SetFrameIntervalAddresses(load_base + module_start + frame_interval_offset,

@@ -264,6 +264,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 #endif
 
     gpu.RendererFrameEndNotify();
+    device.TickAllocatorFrame();
     rasterizer.TickFrame();
 }
 

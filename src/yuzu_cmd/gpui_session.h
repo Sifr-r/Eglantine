@@ -61,6 +61,7 @@ struct SwkbdShowParams {
     bool password{};
     bool multiline{};
     bool disable_cancel{};
+    bool inline_mode{};
 };
 
 struct Request {
@@ -78,6 +79,7 @@ struct Request {
     std::uint64_t swkbd_request_id{};
     std::string swkbd_text;
     bool swkbd_confirmed{};
+    bool swkbd_edit{};
 };
 
 // Owns the private inherited pipes and translates bounded JSON messages on the SDL main thread.

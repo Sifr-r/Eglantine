@@ -27,12 +27,12 @@ ICommonStateGetter::ICommonStateGetter(Core::System& system_, std::shared_ptr<Ap
     static const FunctionInfo functions[] = {
         {0, D<&ICommonStateGetter::GetEventHandle>, "GetEventHandle"},
         {1, D<&ICommonStateGetter::ReceiveMessage>, "ReceiveMessage"},
-        {2, &ICommonStateGetter::StubReplyZeroed, "GetThisAppletKind"},
+        {2, D<&ICommonStateGetter::GetThisAppletKind>, "GetThisAppletKind"},
         {3, &ICommonStateGetter::StubReplyZeroed, "AllowToEnterSleep"},
         {4, &ICommonStateGetter::StubReplyZeroed, "DisallowToEnterSleep"},
         {5, D<&ICommonStateGetter::GetOperationMode>, "GetOperationMode"},
         {6, D<&ICommonStateGetter::GetPerformanceMode>, "GetPerformanceMode"},
-        {7, &ICommonStateGetter::StubReplyZeroed, "GetCradleStatus"},
+        {7, D<&ICommonStateGetter::GetCradleStatus>, "GetCradleStatus"},
         {8, D<&ICommonStateGetter::GetBootMode>, "GetBootMode"},
         {9, D<&ICommonStateGetter::GetCurrentFocusState>, "GetCurrentFocusState"},
         {10, D<&ICommonStateGetter::RequestToAcquireSleepLock>, "RequestToAcquireSleepLock"},
@@ -60,11 +60,11 @@ ICommonStateGetter::ICommonStateGetter(Core::System& system_, std::shared_ptr<Ap
         {64, &ICommonStateGetter::StubReplyZeroed, "SetTvPowerStateMatchingMode"},
         {65, &ICommonStateGetter::StubReplyZeroed, "GetApplicationIdByContentActionName"},
         {66, &ICommonStateGetter::SetCpuBoostMode, "SetCpuBoostMode"},
-        {67, &ICommonStateGetter::StubReplyZeroed, "CancelCpuBoostMode"},
+        {67, D<&ICommonStateGetter::CancelCpuBoostMode>, "CancelCpuBoostMode"},
         {68, D<&ICommonStateGetter::GetBuiltInDisplayType>, "GetBuiltInDisplayType"},
         {80, D<&ICommonStateGetter::PerformSystemButtonPressingIfInFocus>, "PerformSystemButtonPressingIfInFocus"},
-        {90, &ICommonStateGetter::StubReplyZeroed, "SetPerformanceConfigurationChangedNotification"},
-        {91, &ICommonStateGetter::StubReplyZeroed, "GetCurrentPerformanceConfiguration"},
+        {90, D<&ICommonStateGetter::SetPerformanceConfigurationChangedNotification>, "SetPerformanceConfigurationChangedNotification"},
+        {91, D<&ICommonStateGetter::GetCurrentPerformanceConfiguration>, "GetCurrentPerformanceConfiguration"},
         {100, D<&ICommonStateGetter::SetHandlingHomeButtonShortPressedEnabled>, "SetHandlingHomeButtonShortPressedEnabled"},
         {110, &ICommonStateGetter::StubReplyInterface, "OpenMyGpuErrorHandler"},
         {120, D<&ICommonStateGetter::GetAppletLaunchedHistory>, "GetAppletLaunchedHistory"}, //13.0.0+
@@ -119,6 +119,38 @@ Result ICommonStateGetter::ReceiveMessage(Out<AppletMessage> out_applet_message)
     LOG_DEBUG(Service_AM, "called, returning message={} to applet_id={}",
              static_cast<u32>(*out_applet_message), static_cast<u32>(m_applet->applet_id));
 
+    R_SUCCEED();
+}
+
+Result ICommonStateGetter::GetThisAppletKind(Out<AppletKind> out_applet_kind) {
+    LOG_DEBUG(Service_AM, "called");
+
+    std::scoped_lock lk{m_applet->lock};
+    switch (m_applet->type) {
+    case AppletType::Application:
+        *out_applet_kind = AppletKind::Application;
+        break;
+    case AppletType::SystemApplet:
+        *out_applet_kind = AppletKind::SystemApplet;
+        break;
+    case AppletType::LibraryApplet:
+        *out_applet_kind = AppletKind::LibraryApplet;
+        break;
+    case AppletType::OverlayApplet:
+        *out_applet_kind = AppletKind::OverlayApplet;
+        break;
+    default:
+        *out_applet_kind = AppletKind::Application;
+        break;
+    }
+
+    R_SUCCEED();
+}
+
+Result ICommonStateGetter::GetCradleStatus(Out<u8> out_cradle_status) {
+    const bool is_docked = Settings::IsDockedMode();
+    LOG_DEBUG(Service_AM, "called, is_docked={}", is_docked);
+    *out_cradle_status = is_docked ? u8{1} : u8{0};
     R_SUCCEED();
 }
 
@@ -250,8 +282,9 @@ Result ICommonStateGetter::EndVrModeEx() {
 
 Result ICommonStateGetter::IsInControllerFirmwareUpdateSection(
     Out<bool> out_is_in_controller_firmware_update_section) {
-    LOG_INFO(Service_AM, "called");
-    *out_is_in_controller_firmware_update_section = false;
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{m_applet->lock};
+    *out_is_in_controller_firmware_update_section = m_applet->in_controller_firmware_update_section;
     R_SUCCEED();
 }
 
@@ -277,6 +310,32 @@ void ICommonStateGetter::SetCpuBoostMode(HLERequestContext& ctx) {
     ASSERT(apm_sys != nullptr);
 
     apm_sys->SetCpuBoostMode(ctx);
+}
+
+Result ICommonStateGetter::CancelCpuBoostMode() {
+    LOG_DEBUG(Service_AM, "called");
+    {
+        std::scoped_lock lk{m_applet->lock};
+        m_applet->boost_mode = APM::CpuBoostMode::Normal;
+    }
+    system.GetAPMController().SetFromCpuBoostMode(APM::CpuBoostMode::Normal);
+    R_SUCCEED();
+}
+
+Result ICommonStateGetter::SetPerformanceConfigurationChangedNotification(bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->performance_configuration_changed_notification_enabled = enabled;
+    R_SUCCEED();
+}
+
+Result ICommonStateGetter::GetCurrentPerformanceConfiguration(
+    Out<APM::PerformanceConfiguration> out_performance_configuration) {
+    LOG_DEBUG(Service_AM, "called");
+    auto& apm = system.GetAPMController();
+    *out_performance_configuration =
+        apm.GetCurrentPerformanceConfiguration(apm.GetCurrentPerformanceMode());
+    R_SUCCEED();
 }
 
 Result ICommonStateGetter::GetBuiltInDisplayType(Out<s32> out_display_type) {

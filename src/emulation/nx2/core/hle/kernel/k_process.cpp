@@ -1218,6 +1218,16 @@ Result KProcess::LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMeta
         flag |= Svc::CreateProcessFlag::Is64Bit;
     }
 
+    if (metadata.OptimizeMemoryAllocation()) {
+        flag |= Svc::CreateProcessFlag::OptimizeMemoryAllocation;
+    }
+    if (metadata.DisableDeviceAddressSpaceMerge()) {
+        flag |= Svc::CreateProcessFlag::DisableDeviceAddressSpaceMerge;
+    }
+    if (metadata.EnableAliasRegionExtraSize()) {
+        flag |= Svc::CreateProcessFlag::EnableAliasRegionExtraSize;
+    }
+
     // Set the address space type and code address.
     switch (metadata.GetAddressSpaceType()) {
     case FileSys::ProgramAddressSpaceType::Is39Bit:

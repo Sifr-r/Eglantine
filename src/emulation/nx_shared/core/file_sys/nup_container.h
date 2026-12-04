@@ -104,6 +104,8 @@ public:
         Base = 0,
         Update = 1,
         Addon = 2,
+        AddonUpdate = 3,
+        System = 4,
     };
 
     struct PackageInfo {
@@ -118,6 +120,8 @@ public:
         u32 meta_size{};
 
         std::vector<u8> npdm;
+        std::vector<u8> nacp_bytes;
+        std::vector<u8> build_id;
         std::string title_name;
         std::string publisher;
         std::string source_dump;

@@ -396,14 +396,21 @@ void MemoryAllocator::FreeSparseMemory(VmaAllocation allocation) const {
 bool MemoryAllocator::CreateBufferInSeparatePool(const VkBufferCreateInfo& ci, MemoryUsage usage,
                                                  const VmaAllocationCreateInfo& alloc_ci,
                                                  VkBuffer& handle, VmaAllocation& allocation,
-                                                 VmaAllocationInfo& alloc_info) const {
+                                                 VmaAllocationInfo& alloc_info,
+                                                 VkDeviceSize min_alignment) const {
     // The buffer cache's buffers, churned by its collector: in a pool of their own (see
     // Device::SeparatePool). Anything over half a block takes the default blocks (dedicated).
-    if (usage != MemoryUsage::DeviceLocal || ci.size > Device::SeparatePoolBlockSize / 2) {
+    if (usage != MemoryUsage::DeviceLocal || ci.size > Device::SeparatePoolBlockSize / 2 ||
+        min_alignment > Device::SeparatePoolBlockSize / 2) {
         return false;
     }
     u32 memory_type{};
-    {
+    const bool packable = (ci.flags >> 24) == 0;
+    const u64 packed_key = (u64{ci.usage} << 32) | (u64{ci.flags & 0xFFFFFFu} << 8);
+    const u64 cached = packable ? last_buffer_type_entry.load(std::memory_order_relaxed) : 0;
+    if (packable && cached != 0 && (cached & ~0xFFULL) == packed_key) {
+        memory_type = static_cast<u32>(cached & 0xFFULL) - 1;
+    } else {
         std::scoped_lock lk{buffer_type_mutex};
         const auto key = (u64{ci.usage} << 32) | ci.flags;
         if (const auto it = buffer_memory_types.find(key); it != buffer_memory_types.end()) {
@@ -414,6 +421,10 @@ bool MemoryAllocator::CreateBufferInSeparatePool(const VkBufferCreateInfo& ci, M
         } else {
             return false;
         }
+        if (packable && memory_type < 255) {
+            last_buffer_type_entry.store(packed_key | u64{memory_type + 1},
+                                         std::memory_order_relaxed);
+        }
     }
     const VmaPool pool = device.GetSeparatePool(Device::SeparatePool::DeviceBuffers, memory_type);
     if (pool == VK_NULL_HANDLE) {
@@ -422,15 +433,28 @@ bool MemoryAllocator::CreateBufferInSeparatePool(const VkBufferCreateInfo& ci, M
     VmaAllocationCreateInfo pool_ci = alloc_ci;
     pool_ci.pool = pool;
     pool_ci.memoryTypeBits = 0;
+    if (min_alignment > 1) {
+        if (!std::has_single_bit(min_alignment)) {
+            min_alignment = std::bit_ceil(min_alignment);
+        }
+        return vmaCreateBufferWithAlignment(allocator, &ci, &pool_ci, min_alignment, &handle,
+                                            &allocation, &alloc_info) == VK_SUCCESS;
+    }
     return vmaCreateBuffer(allocator, &ci, &pool_ci, &handle, &allocation, &alloc_info) ==
            VK_SUCCESS;
 }
 
-vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage) const {
+vk::Buffer MemoryAllocator::CreateBufferImpl(const VkBufferCreateInfo& ci, MemoryUsage usage,
+                                             VkDeviceSize min_alignment) const {
+    if (min_alignment > 1 && !std::has_single_bit(min_alignment)) {
+        min_alignment = std::bit_ceil(min_alignment);
+    }
+
     // MESA will do memcpy() if not marked as host cached, so just force mark it for most buffers
-    auto const anv_flags = (usage == MemoryUsage::Stream
-        && device.GetDriverID() == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
-        ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;
+    const auto anv_flags =
+        (usage == MemoryUsage::Stream && device.GetDriverID() == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
+            ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+            : 0;
     const VmaAllocationCreateInfo alloc_ci = {
         .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | MemoryUsageVmaFlags(usage),
         .usage = MemoryUsageVma(usage),
@@ -447,22 +471,49 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
     VmaAllocation allocation{};
     VkMemoryPropertyFlags property_flags{};
 
-    if (!CreateBufferInSeparatePool(ci, usage, alloc_ci, handle, allocation, alloc_info)) {
-        vk::Check(vmaCreateBuffer(allocator, &ci, &alloc_ci, &handle, &allocation, &alloc_info));
+    const auto create_default = [&](const VmaAllocationCreateInfo& info) {
+        if (min_alignment > 1) {
+            return vmaCreateBufferWithAlignment(allocator, &ci, &info, min_alignment, &handle,
+                                                &allocation, &alloc_info);
+        }
+        return vmaCreateBuffer(allocator, &ci, &info, &handle, &allocation, &alloc_info);
+    };
+
+    VkResult result = VK_SUCCESS;
+    if (!CreateBufferInSeparatePool(ci, usage, alloc_ci, handle, allocation, alloc_info,
+                                    min_alignment)) {
+        result = create_default(alloc_ci);
     }
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        if (usage == MemoryUsage::DeviceLocal) {
+            pressure_events.fetch_add(1, std::memory_order_relaxed);
+        }
+        VmaAllocationCreateInfo relaxed = alloc_ci;
+        relaxed.flags &= ~VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+        if (!CreateBufferInSeparatePool(ci, usage, relaxed, handle, allocation, alloc_info,
+                                        min_alignment)) {
+            result = create_default(relaxed);
+        } else {
+            result = VK_SUCCESS;
+        }
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && usage == MemoryUsage::DeviceLocal) {
+            VmaAllocationCreateInfo host = relaxed;
+            host.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+            host.preferredFlags = 0;
+            result = create_default(host);
+        }
+    }
+    vk::Check(result);
     vmaGetAllocationMemoryProperties(allocator, allocation, &property_flags);
 
     // Log GPU memory allocation for buffers
-    if (GPU::Logging::IsActive() &&
-        Settings::values.gpu_log_memory_tracking.GetValue()) {
+    if (GPU::Logging::IsActive() && Settings::values.gpu_log_memory_tracking.GetValue()) {
         GPU::Logging::GPULogger::GetInstance().LogMemoryAllocation(
             reinterpret_cast<uintptr_t>(alloc_info.deviceMemory),
-            static_cast<u64>(alloc_info.size),
-            property_flags
-        );
+            static_cast<u64>(alloc_info.size), property_flags);
     }
 
-    u8 *data = reinterpret_cast<u8 *>(alloc_info.pMappedData);
+    u8* data = reinterpret_cast<u8*>(alloc_info.pMappedData);
     const std::span<u8> mapped_data = data ? std::span<u8>{data, ci.size} : std::span<u8>{};
     const bool is_coherent = (property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 
@@ -475,54 +526,13 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
                       location, device.GetDispatchLoader());
 }
 
-vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage,
+vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo& ci, MemoryUsage usage) const {
+    return CreateBufferImpl(ci, usage, 0);
+}
+
+vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo& ci, MemoryUsage usage,
                                          VkDeviceSize min_alignment) const {
-    if (min_alignment <= 1) {
-        return CreateBuffer(ci, usage);
-    }
-    VkMemoryPropertyFlags anv_flags = 0;
-    if (usage == MemoryUsage::Stream &&
-        device.GetDriverID() == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {
-        anv_flags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    }
-    u32 memory_type_bits = valid_memory_types;
-    if (usage == MemoryUsage::Stream) {
-        memory_type_bits = 0u;
-    }
-    const VmaAllocationCreateInfo alloc_ci = {
-        .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | MemoryUsageVmaFlags(usage),
-        .usage = MemoryUsageVma(usage),
-        .requiredFlags = 0,
-        .preferredFlags = MemoryUsagePreferredVmaFlags(usage) | anv_flags,
-        .memoryTypeBits = memory_type_bits,
-        .pool = VK_NULL_HANDLE,
-        .pUserData = nullptr,
-        .priority = 0.f,
-    };
-
-    VkBuffer handle{};
-    VmaAllocationInfo alloc_info{};
-    VmaAllocation allocation{};
-    VkMemoryPropertyFlags property_flags{};
-
-    vk::Check(vmaCreateBufferWithAlignment(allocator, &ci, &alloc_ci, min_alignment, &handle,
-                                           &allocation, &alloc_info));
-    vmaGetAllocationMemoryProperties(allocator, allocation, &property_flags);
-
-    u8 *data = reinterpret_cast<u8 *>(alloc_info.pMappedData);
-    std::span<u8> mapped_data{};
-    if (data) {
-        mapped_data = std::span<u8>{data, ci.size};
-    }
-    const bool is_coherent = (property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-
-    const vk::MemoryLocation location{
-        .memory = alloc_info.deviceMemory,
-        .offset = alloc_info.offset,
-        .memory_type = alloc_info.memoryType,
-    };
-    return vk::Buffer(handle, *device.GetLogical(), allocator, allocation, mapped_data, is_coherent,
-                      location, device.GetDispatchLoader());
+    return CreateBufferImpl(ci, usage, min_alignment);
 }
 
 MemoryCommit MemoryAllocator::Commit(const VkMemoryRequirements &reqs, MemoryUsage usage)

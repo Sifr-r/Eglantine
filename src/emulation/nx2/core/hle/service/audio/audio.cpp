@@ -203,6 +203,7 @@ void LoopProcess(Core::System& system) {
     server_manager->RegisterNamedService("audout:u", std::make_shared<IAudioOutManager>(system), 30);
     server_manager->RegisterNamedService("audout:a", std::make_shared<IAudioOutManagerForApplet>(system), 30);
     server_manager->RegisterNamedService("auddev", std::make_shared<IAudioSnoopManager>(system), 30);
+    server_manager->RegisterNamedService("auddev:s", std::make_shared<IAudioSnoopManager>(system), 30);
     // Depends on audout:u and audin:u on ctor!
     server_manager->RegisterNamedService("audctl", std::make_shared<IAudioController>(system), 30);
     server_manager->RegisterNamedService("audrec:a", std::make_shared<IFinalOutputRecorderManagerForApplet>(system), 30);
@@ -213,6 +214,8 @@ void LoopProcess(Core::System& system) {
     auto sysmix_streams = std::make_shared<Nx2SysmixStreams>();
     server_manager->RegisterNamedService(
         "auddmg:u", std::make_shared<Devmgr::IUserSessionManager>(system, sysmix_streams), 30);
+    server_manager->RegisterNamedService(
+        "auddmg:s", std::make_shared<Devmgr::IUserSessionManager>(system, sysmix_streams), 30);
     server_manager->RegisterNamedService(
         "audsmx:u", std::make_shared<Sysmix::IUserSessionManager>(system, std::move(sysmix_streams)),
         30);

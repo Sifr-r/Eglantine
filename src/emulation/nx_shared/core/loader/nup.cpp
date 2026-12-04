@@ -57,6 +57,10 @@ void CopyDeveloperToEntry(FileSys::LanguageEntry& entry, std::string_view develo
 
 std::unique_ptr<FileSys::NACP> BuildNacp(const NupContainer::PackageInfo& base,
                                          const std::string& version) {
+    if (base.nacp_bytes.size() == sizeof(FileSys::RawNACP)) {
+        return std::make_unique<FileSys::NACP>(
+            std::make_shared<FileSys::VectorVfsFile>(base.nacp_bytes, "control.nacp"));
+    }
     const std::string& effective_title =
         !base.title_name.empty() ? base.title_name : base.source_dump;
     if (effective_title.empty() && base.localized_titles.empty() && base.publisher.empty() &&
@@ -80,13 +84,6 @@ std::unique_ptr<FileSys::NACP> BuildNacp(const NupContainer::PackageInfo& base,
     }
     if (!base.publisher.empty()) {
         CopyDeveloperToEntry(nacp->raw.language_entries.language_entries[0], base.publisher);
-    }
-    if (!base.publisher.empty()) {
-        auto& entry = nacp->raw.language_entries.language_entries[0];
-        const std::size_t length =
-            std::min(base.publisher.size(), entry.developer_name.size() - 1);
-        std::memcpy(entry.developer_name.data(), base.publisher.data(), length);
-        entry.developer_name[length] = '\0';
     }
     if (!version.empty()) {
         const std::size_t length = std::min(version.size(), nacp->raw.version_string.size() - 1);
@@ -230,12 +227,15 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
     const auto addon_count = std::count_if(nup->GetPackages().begin(), nup->GetPackages().end(),
                                            [](const auto& package) {
                                                return package.kind ==
-                                                      NupContainer::PackageKind::Addon;
+                                                          NupContainer::PackageKind::Addon ||
+                                                      package.kind ==
+                                                          NupContainer::PackageKind::AddonUpdate;
                                            });
     if (addon_count > 0) {
         LOG_WARNING(Loader,
-                    "NUP container has {} add-on content package(s); AoC mounting is not "
-                    "supported yet",
+                    "NUP container has {} add-on content package(s); AoC mounting into "
+                    "ManualContentProvider is not supported yet (requires NCA objects rather than "
+                    "loose RomFS)",
                     addon_count);
     }
 }
@@ -362,6 +362,47 @@ ResultStatus AppLoader_NUP::ReadProgramMetadata(Core::System& system,
         return ResultStatus::ErrorNUPNoBasePackage;
     }
     return secondary_loader->ReadProgramMetadata(system, out_metadata);
+}
+
+std::vector<u64> AppLoader_NUP::GetAddonTitleIds() const {
+    std::vector<u64> ids;
+    if (nup == nullptr || nup->GetStatus() != ResultStatus::Success) {
+        return ids;
+    }
+    for (const auto& package : nup->GetPackages()) {
+        if ((package.kind == NupContainer::PackageKind::Addon ||
+             package.kind == NupContainer::PackageKind::AddonUpdate) &&
+            std::find(ids.begin(), ids.end(), package.title_id) == ids.end()) {
+            ids.push_back(package.title_id);
+        }
+    }
+    return ids;
+}
+
+FileSys::VirtualFile AppLoader_NUP::ReadAddonRomFS(u64 addon_title_id) const {
+    if (nup == nullptr || nup->GetStatus() != ResultStatus::Success) {
+        return nullptr;
+    }
+    const auto addon_index = nup->FindPackage(NupContainer::PackageKind::Addon, addon_title_id);
+    std::optional<std::size_t> update_index;
+    u32 best_version = 0;
+    const auto& packages = nup->GetPackages();
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (packages[i].kind == NupContainer::PackageKind::AddonUpdate &&
+            packages[i].title_id == addon_title_id &&
+            (!update_index || packages[i].version >= best_version)) {
+            best_version = packages[i].version;
+            update_index = i;
+        }
+    }
+    const auto addon_romfs = addon_index ? nup->GetRomFSDir(*addon_index) : FileSys::VirtualDir{};
+    const auto update_romfs =
+        update_index ? nup->GetRomFSDir(*update_index) : FileSys::VirtualDir{};
+    const auto merged = FileSys::NupContainer::MergeShadowDirs(addon_romfs, update_romfs);
+    if (merged == nullptr) {
+        return nullptr;
+    }
+    return FileSys::CreateRomFS(merged);
 }
 
 } // namespace Loader

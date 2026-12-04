@@ -240,6 +240,17 @@ private:
     };
     static_assert(sizeof(IoctlGetSyncRoMap) == 16);
     NvResult GetSyncRoMap(IoctlGetSyncRoMap& params);
+
+    struct IoctlMappingModify {
+        u16_le type{};
+        u16_le flags{};
+        u32_le reserved{};
+        u64_le gpu_va{};
+        u64_le size{};
+        u64_le kind{};
+    };
+    static_assert(sizeof(IoctlMappingModify) == 0x20, "IoctlMappingModify is incorrect size");
+    NvResult MappingModify(IoctlMappingModify& params);
     bool nx2_syncpoint_shim{};
 
     // Switch 2: maps GPU-accessible process memory (CPU range) at a GPU address.

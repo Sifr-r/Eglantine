@@ -91,12 +91,12 @@ the Switch service names, which makes them a ready-made parity table against
 | Recomp module | Switch service | Eglantine | State in Eglantine |
 | --- | --- | --- | --- |
 | `nnapplet.c` | `am::applet` | `am/` | Present; HOME-menu applet calls unimplemented (below) |
-| `nnalbum.c`, `hle_album.cpp` | `nn::album` | — | **No service.** Only `nn::album::*` type comments in `caps/caps_types.h` |
-| `nnpl.c`, `hle_pl.cpp` | `nn::pl` (Permission Library) | — | **No service.** Only a comment at `ns/platform_service_manager.cpp:293` |
-| `nnfontll.c` | `nn::font` | — | **No service** (font data comes from `ns`, not a font service) |
-| `nnmovie.c`, `hle_movie.cpp` | `nn::movie` | — | **No service** (`hle/service/nx2_movie_pacing.h` is NX2 video pacing, unrelated) |
+| `nnalbum.c`, `hle_album.cpp` | `nn::album` (`caps:u`/`caps:su`) | `caps/` | Present (`caps:u`, `caps:su` incl. `SaveScreenShotEx2` cmd 210); 78 `nullptr` cmds / 24 stubs (`caps:dc` JPEG decode `nullptr`) |
+| `nnpl.c`, `hle_pl.cpp` | `nn::pl` (`pl:u`/`pl:s`) | `ns/platform_service_manager.cpp` | Present (`pl:u`/`pl:s` shared fonts cmds `0..6`); cmds `100..106`, `1000..1001` `nullptr` |
+| `nnfontll.c` | `nn::font` (`nn::fontll`) | — | **Client-side in-guest** (`nnSdk.nss`); font data comes from `pl:u` / `ns` |
+| `nnmovie.c`, `hle_movie.cpp` | `nn::movie` | — | **Client-side in-guest** (`multimedia.nss` / `subsdk0`, calling `mm:u` + `nvdrv`); `hle/service/nx2_movie_pacing.h` is NX2 video pacing |
 | `nnmisc.c` | `nn::misc` | — | **No service** |
-| `hle_jpeg.cpp` | `nn::jpeg` | — | **No service** |
+| `hle_jpeg.cpp` | `nn::jpeg` (`nn::image`) | — | **Client-side in-guest** (`nnSdk.nss`) |
 | `hle_vsock.cpp` | `nn::vsock` | — | **No service** (host I/O is handled inside `sockets/`) |
 | `nnaudio.c`, `hle_audio.cpp` | `nn::audio` | `audio/` | Present, 11 stubbed paths |
 | `nnfs.c`, `nnfsdir.c`, `hle_fs.cpp` | `nn::fs` | `filesystem/` | Present, 21 stubbed paths |
@@ -112,7 +112,7 @@ the Switch service names, which makes them a ready-made parity table against
 | `nnunwind.c` | unwinder | `core/` | Present |
 | `hle_bcat.cpp` | `nn::bcat` | `bcat/` | Present, 10 stubbed paths |
 | `hle_friends.cpp` | `nn::friends` | `friend/` | Present, 20 stubbed paths |
-| `hle_ngc.cpp` | `ngc` (NX2 catalogue) | `ngc/` | Present, 6 stubbed paths; update check unwired |
+| `hle_ngc.cpp` | `ngc` (profanity filter) / `stpl:u` (GameShare) | `ngc/`, `nx2_streamplay.h` | `ngc` present; `stpl:u` stubbed |
 | `hle_npns.cpp` | `nn::npns` | `npns/` | Present, 6 stubbed paths |
 | `hle_olsc.cpp` | `nn::olsc` | `olsc/` | Present, 17 stubbed paths |
 | `hle_ssl.cpp` | `ssl` | `ssl/` | Present, 31 stubbed paths |
@@ -125,9 +125,9 @@ See also [Gameport Switch](https://gameport.games/systems/switch) (339 projects,
 
 Read this table as a coverage statement, not a defect list. A recomp runtime implements the
 services its *one* game happens to touch; Eglantine implements the services a *whole
-catalogue* of games might touch, so some rows are deliberately thinner. The seven rows
-where Eglantine has no counterpart at all — `nn::album`, `nn::pl`, `nn::font`,
-`nn::movie`, `nn::jpeg`, `nn::misc`, `nn::vsock` — are the only genuine absences.
+catalogue* of games might touch, so some rows are deliberately thinner. The remaining
+rows without an HOS counterpart — `nn::misc`, `nn::vsock`, and client-side `nnSdk.nss` /
+`multimedia.nss` libraries (`nn::fontll`, `nn::movie`, `nn::image`) — are not missing OS services.
 
 ## Device-behaviour surfaces, ordered by what the catalogue demands
 
@@ -148,10 +148,11 @@ In `ldn/user_local_communication_service.cpp`, `GetIpv4Address` returns a `/24` 
 
 **Catalog, updates and DLC.** `totk-pc-recomp` supports "Game updates 1.1.0, 1.2.1 and
 1.4.3; 1.2.1 and 1.4.3 saves carry over between them", and `ssbu-recomp`'s installer
-applies the update and the DLC. On Eglantine's side the Switch 2 catalogue service
-`ngc` leaves `ConfigureAutoUpdateSetting` (100) and `RequestResourceUpdateCheck` (101)
-unwired, `bcat` is 10 stubbed paths, and NUP content is recognised but **not mounted**
-(`src/emulation/nx{1,2}/core/loader/nup.h:25`).
+applies the update and the DLC. On Eglantine's side `ngc` (the profanity filter service;
+`stpl:u` is GameShare) leaves `ConfigureAutoUpdateSetting` (100) and `RequestResourceUpdateCheck` (101)
+unwired, `bcat` is 10 stubbed paths, and while `AppLoader_NUP::GetAddonTitleIds()` / `ReadAddonRomFS()`
+expose NUP addon data (`src/emulation/nx_shared/core/loader/nup.h`), `ManualContentProvider` AoC
+mounting still requires NCA objects.
 
 **Save mounting and versioning.** `ssbu-recomp` lays its save out as a `save_data`
 folder holding `system_data.bin`, `mii`, `spirits` and `stage`, and imports from JKSV,
@@ -173,10 +174,11 @@ service*, not Nintendo's — so the honest target is `nn::ldn` local wireless pl
 **Applets and the HOME menu.** A title needs applets for settings, the software
 keyboard, the album, the web browser and the controller pairing. Eglantine's applet core
 is real (`am/applet_manager.cpp`, `am/window_system.cpp` with three foreground roots:
-QLaunch, the running application and the overlay). The SDL hosts launch
-`AppletId::Application` and install `HostSoftwareKeyboardApplet`. In a GPUI session,
-the host sends keyboard requests over the session protocol and GPUI renders the
-keyboard overlay. See the [frontend card](frontends.md).
+QLaunch, the running application and the overlay). The desktop hosts launch
+`AppletId::Application` and install `HostSoftwareKeyboardApplet` /
+`SoftwareKeyboardController`, which support both normal and inline (`inline_mode`,
+`swkbd_edit`) keyboard sessions across SDL and GPUI (where GPUI renders the keyboard
+overlay). See the [frontend card](frontends.md).
 
 **Amiibo and NFC.** SavageWindRecomp ships `runtime/amiibo.c` and documents a "virtual
 amiibo reader"; ACNHRecomp has `runtime/src/amiibo_decode.cpp` and
@@ -189,9 +191,9 @@ load limits; only `nfp` `WriteNtf` is stubbed (`nfp/nfp_interface.cpp:447`).
 states that the "Island clock follows your computer's date, time and time zone, as on the
 console"; SavageWindRecomp has `runtime/language.c`, `runtime/dlc_check.c` and
 `runtime/game_versions.h`. Eglantine has `language_index`, `region_index`,
-`time_zone_index` and `custom_rtc_*` settings, but `set/system_settings_server.cpp:1222`
-returns a hard-coded `GetProductModel` of `1` and `:1432` a hard-coded `GetPlatformRegion`
-of `Global`.
+`time_zone_index` and `custom_rtc_*` settings, but `set/system_settings_server.cpp`
+returns a hard-coded `GetProductModel` of `1` and a hard-coded `GetPlatformRegion`
+of `Global` (and adds 20.0.0+ `Unknown243..246` stubs).
 
 **Launch flags.** `SavageWindRecomp/runtime/launch_flags.h` is worth reading as a
 statement of what the Switch hands a game at launch — operation mode, profile, locale —
@@ -200,16 +202,20 @@ frame.
 
 ## Gaps, in the order they are worth closing
 
-1. **Operation-mode setters.** `prepo` command 20200 and `ldn`
-   `ISystemLocalCommunicationService` command 402 still leave `SetOperationMode` unwired.
+1. **Operation-mode and SDK 16.2.0.0 `am`/`prepo` contracts.** `prepo` command `20200` (`SetOperationMode(s64)`) and `ldn`
+   `ISystemLocalCommunicationService` commands `400`–`403` (including `402 SetOperationMode(u32)`)
+   are wired against `nnSdk 11.4.3` client contracts; `ldn:s` still stubs `0`–`304` and
+   records `operation_mode` without full system-AP policy enforcement. Against `nnSdk 16.2.0.0`,
+   both cores also wire `ICommonStateGetter` (`2` `GetThisAppletKind`, `7` `GetCradleStatus`,
+   `55` `IsInControllerFirmwareUpdateSection`, `67` `CancelCpuBoostMode`, `90` `SetPerformanceConfigurationChangedNotification`,
+   `91` `GetCurrentPerformanceConfiguration`), `ISelfController` (`17`, `18`, `20`, `21`, `62` range guard, `66`, `71`),
+   `IApplicationFunctions` (`124`, `131`, `170`, `200`), and `prepo` (`30100`, `30200`, `30300`, `30500`, `40100`, `40101`).
 2. **Guest HOME menu.** `am/service/home_menu_functions.cpp` leaves
    `LaunchSystemApplet` (50) and `LaunchStarter` (51) unwired in both cores.
-3. **Default applet behavior.** Hosts using the default keyboard applet receive the
-   fixed string `"Eden"`. The default amiibo cabinet returns a failure immediately.
-4. **`nn::album` and `nn::pl` do not exist.** Both are implemented by the ACNH runtime;
-   `nn::album` is reachable from ordinary gameplay (the BOTW decompilation has an
-   `actionDownloadAlbum` action), and `nn::pl` supplies built-in font data that
-   `ns/platform_service_manager.cpp:293` already references in a comment.
+3. **Default applet behavior.** Desktop hosts use `HostSoftwareKeyboardApplet` with full normal and inline keyboard support; only hosts using `DefaultSoftwareKeyboardApplet` still receive the fixed string `"Eden"`. The default amiibo cabinet returns a failure immediately.
+4. **`caps` (`nn::album`) and `ns`/`pl` gaps.** Both `caps:u`/`caps:su` and `pl:u`/`pl:s`
+   are registered and active, but `caps:dc` JPEG decode, `caps_u` `Unknown145..148`, and
+   `pl` authorization/blacklist commands `100..106` remain unwired.
 5. **Catalogue and update checks.** `ngc` update commands and the unwired NUP mounting
    mean update-carrying titles (`totk-pc-recomp` supports three update levels) and DLC
    cannot be exercised.

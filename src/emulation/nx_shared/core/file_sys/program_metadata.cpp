@@ -174,6 +174,18 @@ bool ProgramMetadata::Is64BitProgram() const {
     return bool(npdm_header.has_64_bit_instructions);
 }
 
+bool ProgramMetadata::OptimizeMemoryAllocation() const {
+    return bool(npdm_header.optimize_memory_allocation);
+}
+
+bool ProgramMetadata::DisableDeviceAddressSpaceMerge() const {
+    return bool(npdm_header.disable_device_address_space_merge);
+}
+
+bool ProgramMetadata::EnableAliasRegionExtraSize() const {
+    return bool(npdm_header.enable_alias_region_extra_size);
+}
+
 ProgramAddressSpaceType ProgramMetadata::GetAddressSpaceType() const {
     return npdm_header.address_space_type;
 }

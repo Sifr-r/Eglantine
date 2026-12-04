@@ -17,12 +17,10 @@ function(add_frontend_common_variant target_name core_target)
         game_list_discovery.h
         game_list_metadata.cpp
         game_list_metadata.h
-        data_manager.h data_manager.cpp
         play_time_manager.cpp
         play_time_manager.h
         sentry_crash_reporter.cpp
-        sentry_crash_reporter.h
-        mod_manager.h mod_manager.cpp)
+        sentry_crash_reporter.h)
 
     if (ENABLE_UPDATE_CHECKER)
         target_link_libraries(${target_name} PRIVATE httplib::httplib)

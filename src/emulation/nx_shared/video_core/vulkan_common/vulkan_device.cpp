@@ -812,6 +812,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     if (extensions.buffer_device_address) {
         flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     }
+#if VMA_KHR_MAINTENANCE4
+    if (extensions.maintenance4 && ApiVersion() < VK_API_VERSION_1_3) {
+        flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE4_BIT;
+    }
+#endif
     // EDEN_NX2_VRAM_LIMIT_MIB: VMA fails allocations past the limit, like a smaller card.
     std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS> heap_size_limits;
     heap_size_limits.fill(VK_WHOLE_SIZE);
@@ -866,8 +871,9 @@ Device::~Device() {
     }
     ShutdownGPULogging();
     for (auto& pools : separate_pools) {
-        for (VmaPool pool : pools) {
-            if (pool != VK_NULL_HANDLE) {
+        for (const auto& pool_slot : pools) {
+            if (const VmaPool pool = pool_slot.load(std::memory_order_relaxed);
+                pool != VK_NULL_HANDLE) {
                 vmaDestroyPool(allocator, pool);
             }
         }
@@ -875,25 +881,43 @@ Device::~Device() {
     vmaDestroyAllocator(allocator);
 }
 
-VmaPool Device::GetSeparatePool(SeparatePool kind, u32 memory_type) const {
-    std::scoped_lock lk{separate_pools_mutex};
-    VmaPool& pool = separate_pools[static_cast<u32>(kind)][memory_type];
-    if (pool == VK_NULL_HANDLE) {
-        const VmaPoolCreateInfo ci{
-            .memoryTypeIndex = memory_type,
-            .flags = 0,
-            .blockSize = SeparatePoolBlockSize,
-            .minBlockCount = 0,
-            .maxBlockCount = 0,
-            .priority = 0.f,
-            .minAllocationAlignment = 0,
-            .pMemoryAllocateNext = nullptr,
-        };
-        if (vmaCreatePool(allocator, &ci, &pool) != VK_SUCCESS) {
-            pool = VK_NULL_HANDLE;
-        }
+void Device::TickAllocatorFrame() const noexcept {
+    if (allocator != nullptr) {
+        vmaSetCurrentFrameIndex(allocator,
+                                allocator_frame_index.fetch_add(1, std::memory_order_relaxed) + 1);
     }
-    return pool;
+}
+
+VmaPool Device::GetSeparatePool(SeparatePool kind, u32 memory_type) const {
+    if (memory_type >= VK_MAX_MEMORY_TYPES) {
+        return VK_NULL_HANDLE;
+    }
+    auto& slot = separate_pools[static_cast<u32>(kind)][memory_type];
+    if (const VmaPool existing = slot.load(std::memory_order_acquire);
+        existing != VK_NULL_HANDLE) {
+        return existing;
+    }
+    std::scoped_lock lk{separate_pools_mutex};
+    if (const VmaPool existing = slot.load(std::memory_order_relaxed);
+        existing != VK_NULL_HANDLE) {
+        return existing;
+    }
+    const VmaPoolCreateInfo ci{
+        .memoryTypeIndex = memory_type,
+        .flags = 0,
+        .blockSize = SeparatePoolBlockSize,
+        .minBlockCount = 0,
+        .maxBlockCount = 0,
+        .priority = 0.f,
+        .minAllocationAlignment = 0,
+        .pMemoryAllocateNext = nullptr,
+    };
+    VmaPool created = VK_NULL_HANDLE;
+    if (vmaCreatePool(allocator, &ci, &created) != VK_SUCCESS) {
+        return VK_NULL_HANDLE;
+    }
+    slot.store(created, std::memory_order_release);
+    return created;
 }
 
 void Device::LoadStaticPipelineCache() {
@@ -1932,10 +1956,18 @@ void Device::ReleaseCustomBorderColorSamplers(size_t count) const {
 }
 
 u64 Device::GetDeviceMemoryUsage() const {
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heap_budgets{};
+    if (allocator != nullptr && extensions.memory_budget) {
+        vmaGetHeapBudgets(allocator, heap_budgets.data());
+        u64 result{};
+        for (const size_t heap : valid_heap_memory) {
+            result += AllocatedUsage(heap_budgets[heap].usage, heap_budgets[heap]);
+        }
+        return result;
+    }
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
     budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
     physical.GetMemoryProperties(&budget);
-    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heap_budgets{};
     if (allocator != nullptr) {
         vmaGetHeapBudgets(allocator, heap_budgets.data());
     }
@@ -1960,24 +1992,29 @@ u64 Device::GetDeviceMemoryBudget() const {
     if (!extensions.memory_budget) {
         return 0;
     }
-    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
-    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-    physical.GetMemoryProperties(&budget);
     std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heap_budgets{};
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+    u64 result{};
     if (allocator != nullptr) {
         vmaGetHeapBudgets(allocator, heap_budgets.data());
+        // Only the main heap's budget: summing every heap's counted VRAM twice on AMD (an 8 GB
+        // card reported 8.5 GB) and kept the collector's thresholds above the heap the images
+        // fill. What the other heaps use is added the way GetDeviceMemoryUsage() counts it, so the
+        // usage reaches this when the main heap's does its budget.
+        result = heap_budgets[main_heap].budget;
+    } else {
+        budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        physical.GetMemoryProperties(&budget);
+        result = budget.heapBudget[main_heap];
     }
-    // Only the main heap's budget: summing every heap's counted VRAM twice on AMD (an 8 GB card
-    // reported 8.5 GB) and kept the collector's thresholds above the heap the images fill. What
-    // the other heaps use is added the way GetDeviceMemoryUsage() counts it, so the usage reaches
-    // this when the main heap's does its budget.
-    u64 result = budget.heapBudget[main_heap];
     if (heap_size_limit != 0) {
         result = (std::min)(result, heap_size_limit);
     }
     for (const size_t heap : valid_heap_memory) {
         if (heap != main_heap) {
-            result += AllocatedUsage(budget.heapUsage[heap], heap_budgets[heap]);
+            const VkDeviceSize driver_usage =
+                allocator != nullptr ? heap_budgets[heap].usage : budget.heapUsage[heap];
+            result += AllocatedUsage(driver_usage, heap_budgets[heap]);
         }
     }
     if (is_integrated) {

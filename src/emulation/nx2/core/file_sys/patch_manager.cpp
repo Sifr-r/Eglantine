@@ -69,6 +69,10 @@ constexpr std::array OCARINA_MAX_RESOLUTION{
     BuiltinPatchWord{0x805BD0, 0x360041E8, 0x1400020F}, // tbz w8, #0, 0x80640c -> b 0x80640c
 };
 
+constexpr std::array OCARINA_MAX_RESOLUTION_V1{
+    BuiltinPatchWord{0x7E7F10, 0x36004228, 0x14000211},
+};
+
 constexpr std::array OCARINA_REAL_TIME{
     BuiltinPatchWord{Service::Nx2OotTime::DeltaOffset, 0x00000000, 0x3F800000}, // 1.0f
     BuiltinPatchWord{Service::Nx2OotTime::LoadDeltaOffset, 0x00000000,
@@ -88,6 +92,25 @@ constexpr std::array OCARINA_REAL_TIME{
                      Service::Nx2OotTime::HookInstruction},
 };
 
+constexpr std::array OCARINA_REAL_TIME_V1{
+    BuiltinPatchWord{Service::Nx2OotTime::DeltaOffsetV1, 0x00000000, 0x3F800000}, // 1.0f
+    BuiltinPatchWord{Service::Nx2OotTime::LoadDeltaOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::LoadDeltaInstructionV1}, // ldr s8, 0x3be6860
+    BuiltinPatchWord{Service::Nx2OotTime::LoadSixtyOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::LoadSixtyInstructionV1}, // ldr s0, 0x3be6878
+    BuiltinPatchWord{Service::Nx2OotTime::ScaleBaseOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::ScaleBaseInstructionV1}, // fdiv s1, s1, s0
+    BuiltinPatchWord{Service::Nx2OotTime::ApplyScaleOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::ApplyScaleInstructionV1}, // fmul s8, s8, s1
+    BuiltinPatchWord{Service::Nx2OotTime::ReturnOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::ReturnInstructionV1}, // b 0x6b5a0c
+    BuiltinPatchWord{Service::Nx2OotTime::SixtyOffsetV1, 0x00000000,
+                     Service::Nx2OotTime::SixtyFloatBits}, // 60.0f
+    // fdiv s8, s1, s0 -> b 0x3be6864
+    BuiltinPatchWord{Service::Nx2OotTime::HookOffsetV1, 0x1E201828,
+                     Service::Nx2OotTime::HookInstructionV1},
+};
+
 constexpr std::array BUILTIN_PATCHES{
     // Ocarina of Time takes its "dynamic resolution disabled" path, so the 3D renders at full scale
     // instead of following the GPU-time controller down to its 480p floor.
@@ -98,6 +121,13 @@ constexpr std::array BUILTIN_PATCHES{
         .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
         .words = OCARINA_MAX_RESOLUTION,
     },
+    BuiltinPatch{
+        .name = "Max Resolution (built-in)",
+        .title_id = 0x0400486024DEC000,
+        .module = "main",
+        .build_id = "33FA6C2C23848282A77E8B88A0A93F4887C55920",
+        .words = OCARINA_MAX_RESOLUTION_V1,
+    },
     // Ocarina of Time's frame delta comes from the measured frame time, so it doesn't run in slow
     // motion below 60 fps: see nx2_oot_time.h.
     BuiltinPatch{
@@ -106,6 +136,13 @@ constexpr std::array BUILTIN_PATCHES{
         .module = "main",
         .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
         .words = OCARINA_REAL_TIME,
+    },
+    BuiltinPatch{
+        .name = "Real-time speed (built-in)",
+        .title_id = Service::Nx2OotTime::ProgramId,
+        .module = "main",
+        .build_id = "33FA6C2C23848282A77E8B88A0A93F4887C55920",
+        .words = OCARINA_REAL_TIME_V1,
     },
 };
 
@@ -539,7 +576,9 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
             LOG_INFO(Loader, "    - Skipping \"{}\": disabled in Add-Ons", patch.name);
             continue;
         }
-        if (patch.build_id != build_id) {
+        const auto patch_build_id =
+            patch.build_id.substr(0, patch.build_id.find_last_not_of('0') + 1);
+        if (patch_build_id != build_id) {
             LOG_INFO(Loader, "    - Skipping \"{}\": build id {} is not {}", patch.name, build_id,
                      patch.build_id);
             continue;
@@ -1130,6 +1169,11 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
 
     for (const auto& patch : BUILTIN_PATCHES) {
         if (patch.title_id != title_id) {
+            continue;
+        }
+        if (std::ranges::any_of(out, [&](const Patch& existing) {
+                return existing.name == patch.name;
+            })) {
             continue;
         }
         const auto patch_disabled =

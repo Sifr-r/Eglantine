@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <opus.h>
+#include <opus_multistream.h>
 #include "audio_core/opus/decoder_manager.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
@@ -40,8 +41,14 @@ public:
         RegisterHandlers(functions);
     }
     ~IHwacodManager() override {
-        for (auto& [id, state] : instances)
-            opus_decoder_destroy(state.decoder);
+        for (auto& [id, state] : instances) {
+            if (state.decoder != nullptr) {
+                opus_decoder_destroy(state.decoder);
+            }
+            if (state.ms_decoder != nullptr) {
+                opus_multistream_decoder_destroy(state.ms_decoder);
+            }
+        }
         context.CloseEvent(event);
         transfer->Close(system.Kernel());
     }
@@ -51,10 +58,22 @@ public:
 
 private:
     struct Instance {
-        ::OpusDecoder* decoder;
-        u32 rate;
-        u32 channels;
+        ::OpusDecoder* decoder{};
+        ::OpusMSDecoder* ms_decoder{};
+        u32 kind{};
+        u32 rate{};
+        u32 channels{};
     };
+    static void DestroyInstance(Instance& state) {
+        if (state.decoder != nullptr) {
+            opus_decoder_destroy(state.decoder);
+            state.decoder = nullptr;
+        }
+        if (state.ms_decoder != nullptr) {
+            opus_multistream_decoder_destroy(state.ms_decoder);
+            state.ms_decoder = nullptr;
+        }
+    }
     void Reply(HLERequestContext& ctx, Result result) {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result);
@@ -69,28 +88,70 @@ private:
             return;
         }
         std::memcpy(p.data(), bytes.data(), sizeof(p));
-        LOG_INFO(Service_Audio, "hwacod initialize id={} kind={} rate={} channels={}", id, p[0],
-                 p[2], p[3]);
-        if (id >= layout[14] || p[0] != 1 || p[1] != 0) {
+        const u64 kind = u64{p[0]} | (u64{p[1]} << 32);
+        const u32 rate = p[2];
+        const u32 channels = p[3];
+        LOG_INFO(Service_Audio, "hwacod initialize id={} kind={} rate={} channels={}", id, kind,
+                 rate, channels);
+        if (id >= layout[14]) {
             Reply(ctx, ResultNotSupported);
             return;
         }
-        int error{};
-        auto* decoder = opus_decoder_create(static_cast<int>(p[2]), static_cast<int>(p[3]), &error);
-        if (!decoder || error != OPUS_OK) {
-            Reply(ctx, ResultLibOpusBadArg);
+        Instance next{};
+        next.kind = static_cast<u32>(kind);
+        next.rate = rate;
+        next.channels = channels;
+        if (kind == 0) {
+            if (channels < 1) {
+                Reply(ctx, ResultInvalidArgument);
+                return;
+            }
+        } else if (kind == 1) {
+            int error{};
+            next.decoder =
+                opus_decoder_create(static_cast<int>(rate), static_cast<int>(channels), &error);
+            if (!next.decoder || error != OPUS_OK) {
+                Reply(ctx, ResultLibOpusBadArg);
+                return;
+            }
+        } else if (kind == 2) {
+            const u32 total_streams = p[6];
+            const u32 coupled_streams = p[7];
+            if (channels < 1 || channels > 255 || total_streams < 1 || total_streams > 255 ||
+                coupled_streams > total_streams || total_streams + coupled_streams > channels) {
+                Reply(ctx, ResultInvalidArgument);
+                return;
+            }
+            const u8* mapping = bytes.data() + 0x20;
+            for (u32 i = 0; i < channels; ++i) {
+                if (mapping[i] != 0xFF && mapping[i] >= total_streams + coupled_streams) {
+                    Reply(ctx, ResultInvalidArgument);
+                    return;
+                }
+            }
+            int error{};
+            next.ms_decoder = opus_multistream_decoder_create(
+                static_cast<int>(rate), static_cast<int>(channels), static_cast<int>(total_streams),
+                static_cast<int>(coupled_streams), mapping, &error);
+            if (!next.ms_decoder || error != OPUS_OK) {
+                Reply(ctx, ResultLibOpusBadArg);
+                return;
+            }
+        } else {
+            Reply(ctx, ResultNotSupported);
             return;
         }
-        if (auto it = instances.find(id); it != instances.end())
-            opus_decoder_destroy(it->second.decoder);
-        instances[id] = {decoder, p[2], p[3]};
+        if (auto it = instances.find(id); it != instances.end()) {
+            DestroyInstance(it->second);
+        }
+        instances[id] = next;
         Reply(ctx, ResultSuccess);
     }
     void FinalizeInstance(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const auto id = rp.Pop<u32>();
         if (auto it = instances.find(id); it != instances.end()) {
-            opus_decoder_destroy(it->second.decoder);
+            DestroyInstance(it->second);
             instances.erase(it);
         }
         Reply(ctx, ResultSuccess);
@@ -148,16 +209,34 @@ private:
                             count -= 8;
                         }
                     }
-                    if (tasks[offset + 12])
-                        opus_decoder_ctl(state.decoder, OPUS_RESET_STATE);
-                    const int frames = opus_decode(state.decoder, data, static_cast<int>(count),
-                                                   pcm.data(), static_cast<int>(max_frames), 0);
-                    if (frames < 0)
-                        result = ResultLibOpusInvalidPacket;
-                    else {
-                        output_bytes = static_cast<u32>(frames) * state.channels * 2;
-                        memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
-                                          output_bytes);
+                    if (state.kind == 0) {
+                        output_bytes = 0;
+                    } else if (state.kind == 2) {
+                        if (tasks[offset + 12]) {
+                            opus_multistream_decoder_ctl(state.ms_decoder, OPUS_RESET_STATE);
+                        }
+                        const int frames = opus_multistream_decode(
+                            state.ms_decoder, data, static_cast<int>(count), pcm.data(),
+                            static_cast<int>(max_frames), 0);
+                        if (frames < 0) {
+                            result = ResultLibOpusInvalidPacket;
+                        } else {
+                            output_bytes = static_cast<u32>(frames) * state.channels * 2;
+                            memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
+                                              output_bytes);
+                        }
+                    } else {
+                        if (tasks[offset + 12])
+                            opus_decoder_ctl(state.decoder, OPUS_RESET_STATE);
+                        const int frames = opus_decode(state.decoder, data, static_cast<int>(count),
+                                                       pcm.data(), static_cast<int>(max_frames), 0);
+                        if (frames < 0)
+                            result = ResultLibOpusInvalidPacket;
+                        else {
+                            output_bytes = static_cast<u32>(frames) * state.channels * 2;
+                            memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
+                                              output_bytes);
+                        }
                     }
                 }
             }

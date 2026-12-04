@@ -300,6 +300,17 @@ private:
 
     [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;
 
+    struct TranslatedComputePipeline {
+        ComputePipelineCacheKey key;
+        ComputePipelineCacheEntry entry;
+        VideoCommon::ComputeEnvironment env;
+    };
+
+    void AdoptTranslatedComputePipelines();
+
+    bool QueueComputeRebuild(const ComputePipelineCacheKey& key, const ShaderInfo* shader,
+                             std::span<const u64> keep_pointers);
+
     /// Translates the current compute program, binding the pointers in keep_pointers whatever
     /// their slots hold now (see GenericEnvironment::KeepStoragePointers)
     ComputePipelineCacheEntry CreateComputePipeline(const ComputePipelineCacheKey& key,
@@ -497,6 +508,10 @@ private:
     std::vector<TranslatedGraphicsPipeline> translated_graphics;
     std::atomic<size_t> num_translated{};
     std::atomic<u64> parallel_stage_pipelines{}; ///< Pipelines whose stages translated in parallel
+    std::unordered_set<ComputePipelineCacheKey> translating_compute;
+    std::mutex translated_compute_mutex;
+    std::vector<TranslatedComputePipeline> translated_compute;
+    std::atomic<size_t> num_translated_compute{};
     /// Null when asynchronous translation is off. Joined first in the destructor.
     std::unique_ptr<Common::ThreadWorker> translation_workers;
 };

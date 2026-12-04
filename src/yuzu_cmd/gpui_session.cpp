@@ -303,7 +303,7 @@ void Session::Parse(std::string_view line, std::vector<Request>& requests) {
             .viewport_width = static_cast<int>(width),
             .viewport_height = static_cast<int>(height),
         });
-    } else if (command == "swkbd_submit") {
+    } else if (command == "swkbd_submit" || command == "swkbd_edit") {
         if (!message.contains("request_id") || !message["request_id"].is_number_unsigned() ||
             !message.contains("text") || !message["text"].is_string()) {
             Reply(id, "Invalid software keyboard submit payload");
@@ -323,6 +323,7 @@ void Session::Parse(std::string_view line, std::vector<Request>& requests) {
             .swkbd_request_id = message["request_id"].get<std::uint64_t>(),
             .swkbd_text = message["text"].get<std::string>(),
             .swkbd_confirmed = confirmed,
+            .swkbd_edit = command == "swkbd_edit",
         });
     } else if (command == "swkbd_cancel") {
         if (!message.contains("request_id") || !message["request_id"].is_number_unsigned()) {
@@ -436,6 +437,7 @@ void Session::ShowSoftwareKeyboard(const SwkbdShowParams& params) {
         {"password", params.password},
         {"multiline", params.multiline},
         {"disable_cancel", params.disable_cancel},
+        {"inline_mode", params.inline_mode},
     };
     Write(message.dump(-1, ' ', false, Json::error_handler_t::replace));
 }

@@ -2,11 +2,14 @@
 
 #pragma once
 
-#include <algorithm>
-#include <limits>
+#include <cassert>
+#include <cstddef>
+#include <deque>
+#include <iterator>
+#include <list>
 #include <optional>
+#include <unordered_map>
 #include <utility>
-#include <vector>
 
 #include "common/common_types.h"
 #include "video_core/surface.h"
@@ -36,9 +39,7 @@ template <typename Resource>
 class ImageAllocationPool {
 public:
     ImageAllocationPool(u64 max_bytes_, size_t max_entries_, u64 max_age_)
-        : max_bytes{max_bytes_}, max_entries{max_entries_}, max_age{max_age_} {
-        entries.reserve(max_entries);
-    }
+        : max_bytes{max_bytes_}, max_entries{max_entries_}, max_age{max_age_} {}
 
     template <typename IsFree>
     bool Recycle(const ImageAllocationKey& key, Resource& resource, u64 size, u64 tick,
@@ -53,25 +54,33 @@ public:
         };
         while (!entries.empty() &&
                (bytes > max_bytes - extra_bytes() || entries.size() >= max_entries)) {
-            Remove(0);
+            RemoveOldest();
             ++evicted;
         }
         bytes += extra_bytes();
         allocation_bytes += size;
         entries.push_back({key, std::move(resource), size, frame, block_id, budget_bytes});
+        by_key[key].push_back(std::prev(entries.end()));
+        if (block_id != 0) {
+            ++block_counts[block_id];
+        }
         ++recycled;
         return true;
     }
 
     Resource Acquire(const ImageAllocationKey& key) {
-        const auto it = std::find_if(entries.begin(), entries.end(),
-                                     [&](const auto& entry) { return entry.key == key; });
-        if (it == entries.end()) {
+        const auto bucket_it = by_key.find(key);
+        if (bucket_it == by_key.end() || bucket_it->second.empty()) {
             ++misses;
             return {};
         }
-        Resource resource = std::move(it->resource);
-        Remove(static_cast<size_t>(it - entries.begin()));
+        const auto entry_it = bucket_it->second.front();
+        bucket_it->second.pop_front();
+        if (bucket_it->second.empty()) {
+            by_key.erase(bucket_it);
+        }
+        Resource resource = std::move(entry_it->resource);
+        RemoveEntry(entry_it);
         ++hits;
         return resource;
     }
@@ -81,10 +90,12 @@ public:
         under_pressure = pressure;
         if (pressure) {
             entries.clear();
+            by_key.clear();
+            block_counts.clear();
             bytes = allocation_bytes = 0;
         } else {
             while (!entries.empty() && frame - entries.front().frame > max_age) {
-                Remove(0);
+                RemoveOldest();
             }
         }
     }
@@ -98,6 +109,18 @@ public:
     u64 Evicted() const { return evicted; }
 
 private:
+    struct KeyHash {
+        size_t operator()(const ImageAllocationKey& key) const noexcept {
+            const auto combine = [](u64 seed, u64 value) noexcept {
+                return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
+            };
+            u64 hash = static_cast<u64>(key.format);
+            hash = combine(hash, key.size.width);
+            hash = combine(hash, key.size.height);
+            hash = combine(hash, key.size.depth);
+            return static_cast<size_t>(hash);
+        }
+    };
     struct Entry {
         ImageAllocationKey key;
         Resource resource;
@@ -106,26 +129,40 @@ private:
         u64 block_id;
         u64 budget_bytes;
     };
-    bool HasBlock(u64 block_id, size_t ignore = (std::numeric_limits<size_t>::max)()) const {
-        if (block_id == 0) {
-            return false;
+    bool HasBlock(u64 block_id) const {
+        return block_id != 0 && block_counts.contains(block_id);
+    }
+    void RemoveOldest() {
+        assert(!entries.empty());
+        const auto entry_it = entries.begin();
+        const auto bucket_it = by_key.find(entry_it->key);
+        assert(bucket_it != by_key.end() && !bucket_it->second.empty() &&
+               bucket_it->second.front() == entry_it);
+        bucket_it->second.pop_front();
+        if (bucket_it->second.empty()) {
+            by_key.erase(bucket_it);
         }
-        for (size_t i = 0; i < entries.size(); ++i) {
-            if (i != ignore && entries[i].block_id == block_id) {
-                return true;
+        RemoveEntry(entry_it);
+    }
+    void RemoveEntry(typename std::list<Entry>::iterator entry_it) {
+        const auto& entry = *entry_it;
+        if (entry.block_id == 0) {
+            bytes -= entry.budget_bytes;
+        } else {
+            const auto count_it = block_counts.find(entry.block_id);
+            assert(count_it != block_counts.end() && count_it->second > 0);
+            if (--count_it->second == 0) {
+                block_counts.erase(count_it);
+                bytes -= entry.budget_bytes;
             }
         }
-        return false;
-    }
-    void Remove(size_t index) {
-        const auto& entry = entries[index];
-        if (!HasBlock(entry.block_id, index)) {
-            bytes -= entry.budget_bytes;
-        }
         allocation_bytes -= entry.bytes;
-        entries.erase(entries.begin() + index);
+        entries.erase(entry_it);
     }
-    std::vector<Entry> entries;
+    std::list<Entry> entries;
+    std::unordered_map<ImageAllocationKey, std::deque<typename std::list<Entry>::iterator>, KeyHash>
+        by_key;
+    std::unordered_map<u64, u32> block_counts;
     u64 max_bytes;
     size_t max_entries;
     u64 max_age;

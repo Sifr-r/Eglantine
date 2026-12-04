@@ -1252,13 +1252,56 @@ bool KeplerCompute::ProcessOcarinaUpscale(u64 program_id, u64 native_key, u64 sh
     return rasterizer->AccelerateCameraMotionUpscale(surface(*input), surface(*output));
 }
 
+namespace {
+bool IsValidDlssColorFormat(Texture::TextureFormat fmt) {
+    return fmt == Texture::TextureFormat::B10G11R11 ||
+           fmt == Texture::TextureFormat::R16G16B16A16 ||
+           fmt == Texture::TextureFormat::A2B10G10R10;
+}
+
+template <typename ReadImageFn>
+std::optional<std::pair<Texture::TICEntry, Texture::TICEntry>> FindDlssOutputPair(
+    u32 cbuf_size, GPUVAddr dlss_motion_color, const ReadImageFn& image) {
+    const auto check_pair = [&](u32 in_off, u32 out_off)
+        -> std::optional<std::pair<Texture::TICEntry, Texture::TICEntry>> {
+        if (cbuf_size < out_off + 4) {
+            return std::nullopt;
+        }
+        const auto input = image(in_off);
+        const auto output = image(out_off);
+        if (!input || !output || input->Address() != dlss_motion_color || output->Address() == 0 ||
+            !IsValidDlssColorFormat(input->format) || !IsValidDlssColorFormat(output->format) ||
+            output->Width() < input->Width() || output->Height() < input->Height()) {
+            return std::nullopt;
+        }
+        return std::pair{*input, *output};
+    };
+    if (auto pair = check_pair(0x328, 0x348)) {
+        return pair;
+    }
+    for (u32 in_off = 0x218; in_off <= 0x228; in_off += 4) {
+        for (u32 out_off = 0x230; out_off <= 0x240; out_off += 4) {
+            if (auto pair = check_pair(in_off, out_off)) {
+                return pair;
+            }
+        }
+    }
+    for (u32 in_off = 0x228; in_off <= 0x268; in_off += 4) {
+        for (u32 out_off = 0x280; out_off <= 0x298; out_off += 4) {
+            if (auto pair = check_pair(in_off, out_off)) {
+                return pair;
+            }
+        }
+    }
+    return std::nullopt;
+}
+} // namespace
+
 // Fortune's Weave's last DLSS network pass: it reads the input colour (the first pass's) through
-// cbuf0+0x328 and writes the upscaled image through +0x348.
+// cbuf0+0x328 and writes the upscaled image through +0x348. Star Fox uses cuda_engine_output_*
+// (0x218..0x228 -> 0x230..0x240) and hiluma_engine_output_* (0x228..0x268 -> 0x280..0x298).
 bool KeplerCompute::IsDlssOutputPass() {
     const auto& cbuf = launch_description.const_buffer_config[0];
-    if (cbuf.size.Value() < 0x34c) {
-        return false;
-    }
     const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
     const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
         const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
@@ -1267,9 +1310,7 @@ bool KeplerCompute::IsDlssOutputPass() {
         }
         return GetTICEntry(tic_index);
     };
-    const auto input = image(0x328), output = image(0x348);
-    return input && output && input->Address() == dlss_motion_color && output->Address() != 0 &&
-           input->format == output->format && output->Width() > input->Width();
+    return FindDlssOutputPair(cbuf.size.Value(), dlss_motion_color, image).has_value();
 }
 
 // Logs the images a rejected program's handles (constant bank 0, bytes 0x80-0x11c) point to, so a
@@ -1306,29 +1347,69 @@ std::atomic<u64> g_nx2_scene_target_size{};
 // less 0.5) at +0x1b0.
 bool KeplerCompute::RememberDlssMotionVectors() {
     const auto& cbuf = launch_description.const_buffer_config[0];
-    if (cbuf.size.Value() < 0x294) return false;
+    const u32 cbuf_size = cbuf.size.Value();
+    if (cbuf_size < 0x210) return false;
     const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
     const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
         const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
     };
-    const auto color = image(0x278), motion = image(0x290);
-    if (!color || !motion || color->format != Texture::TextureFormat::B10G11R11 ||
-        motion->format != Texture::TextureFormat::R16G16 || motion->Address() == 0 ||
-        motion->Width() != color->Width() || motion->Height() != color->Height() ||
-        !motion->IsBlockLinear())
-        return false;
+    std::optional<Texture::TICEntry> color, motion, depth;
+    if (cbuf_size >= 0x294) {
+        const auto cnn_color = image(0x278), cnn_motion = image(0x290);
+        if (cnn_color && cnn_motion && IsValidDlssColorFormat(cnn_color->format) &&
+            cnn_color->Address() != 0 && cnn_motion->format == Texture::TextureFormat::R16G16 &&
+            cnn_motion->Address() != 0 && cnn_motion->Width() == cnn_color->Width() &&
+            cnn_motion->Height() == cnn_color->Height() && cnn_motion->IsBlockLinear()) {
+            color = cnn_color;
+            motion = cnn_motion;
+            if (cbuf_size >= 0x29c) {
+                const auto cnn_depth = image(0x298);
+                if (cnn_depth && cnn_depth->format == Texture::TextureFormat::Z32 &&
+                    cnn_depth->Address() != 0 && cnn_depth->Width() == cnn_color->Width() &&
+                    cnn_depth->Height() == cnn_color->Height() && cnn_depth->IsBlockLinear()) {
+                    depth = cnn_depth;
+                }
+            }
+        }
+    }
+    if (!color || !motion) {
+        // HiLuma/v2 cbuf0 (0x208..0x240): probe TIC entries for matching color + R16G16 block-linear
+        // motion vector pair of the same dimensions, plus optional Z32 depth.
+        const u32 probe_end = std::min<u32>(cbuf_size, 0x244);
+        std::vector<Texture::TICEntry> entries;
+        for (u32 offset = 0x208; offset + 4 <= probe_end; offset += 4) {
+            if (const auto tic = image(offset); tic && tic->Address() != 0 && tic->Width() >= 64) {
+                entries.push_back(*tic);
+            }
+        }
+        for (const auto& c : entries) {
+            if (!IsValidDlssColorFormat(c.format)) continue;
+            for (const auto& m : entries) {
+                if (m.format == Texture::TextureFormat::R16G16 && m.IsBlockLinear() &&
+                    m.Width() == c.Width() && m.Height() == c.Height()) {
+                    color = c;
+                    motion = m;
+                    break;
+                }
+            }
+            if (color && motion) break;
+        }
+        if (color && motion) {
+            for (const auto& d : entries) {
+                if (d.format == Texture::TextureFormat::Z32 && d.IsBlockLinear() &&
+                    d.Width() == color->Width() && d.Height() == color->Height()) {
+                    depth = d;
+                    break;
+                }
+            }
+        }
+    }
+    if (!color || !motion) return false;
     dlss_motion_vectors = *motion;
     dlss_motion_color = color->Address();
-    const auto depth = cbuf.size.Value() >= 0x29c ? image(0x298) : std::nullopt;
-    if (depth && depth->format == Texture::TextureFormat::Z32 && depth->Address() != 0 &&
-        depth->Width() == color->Width() && depth->Height() == color->Height() &&
-        depth->IsBlockLinear()) {
-        dlss_depth = *depth;
-    } else {
-        dlss_depth.reset();
-    }
+    dlss_depth = depth;
     dlss_jitter = {std::bit_cast<f32>(memory_manager.Read<u32>(cbuf_address + 0x1b0)),
                    std::bit_cast<f32>(memory_manager.Read<u32>(cbuf_address + 0x1b4))};
     return true;
@@ -1466,11 +1547,20 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
         output->Width() == 1920 && output->Height() == 1080;
     bool have_pair = upscale_pair(input, output, !starfox_conversion);
     bool fortunes_weave = false;
+    bool dlss_output_pass = false;
     if (!have_pair) {
         input = image(0x328);
         output = image(0x348);
         fortunes_weave = upscale_pair(input, output);
         have_pair = fortunes_weave;
+    }
+    if (!have_pair && dlss_motion_color != 0) {
+        if (const auto dlss_pair = FindDlssOutputPair(cbuf.size.Value(), dlss_motion_color, image)) {
+            input = dlss_pair->first;
+            output = dlss_pair->second;
+            dlss_output_pass = true;
+            have_pair = true;
+        }
     }
     bool has_program_handles = false;
     if (!have_pair) {
@@ -1655,8 +1745,10 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
             const char* value = std::getenv("EDEN_NX2_TEMPORAL_UPSCALE");
             return value == nullptr || std::string_view{value} != "0";
         }();
-        if (!fortunes_weave || !enabled || !dlss_motion_vectors ||
-            dlss_motion_color != input->Address())
+        if (!enabled || !dlss_motion_vectors || dlss_motion_color != input->Address())
+            return false;
+        const bool matches_dlss_pass = fortunes_weave || dlss_output_pass || IsDlssOutputPass();
+        if (!matches_dlss_pass)
             return false;
         Fermi2D::Surface motion = surface(*dlss_motion_vectors);
         motion.format = RTFormat::R16G16_FLOAT;

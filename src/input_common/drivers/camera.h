@@ -20,9 +20,6 @@ public:
 
     void SetCameraData(std::size_t width, std::size_t height, std::span<const u32> data);
 
-    std::size_t getImageWidth() const;
-    std::size_t getImageHeight() const;
-
     Common::Input::DriverResult SetCameraFormat(const PadIdentifier& identifier_,
                                                 Common::Input::CameraFormat camera_format) override;
 

@@ -163,8 +163,8 @@ fn parse_spirv_module(words: &[u32]) -> Vec<ParsedOp<'_>> {
         // Track result IDs for instructions whose operand layout puts result_id after result_type
         // or directly at operand 0.
         match opcode {
-            11 | 19..=33 | 41..=44 | 54 | 59 | 61 | 65 | 80..=83 | 109..=205 | 229..=245
-            | 333..=348 | OP_COOPERATIVE_MATRIX_MUL_ADD_KHR => {
+            11 | 19..=33 | 41..=44 | 54 | 59 | 61 | 65 | 80..=83 | 88 | 95 | 96 | 98 | 100 | 103 | 106
+            | 109..=205 | 229..=245 | 333..=348 | OP_COOPERATIVE_MATRIX_MUL_ADD_KHR => {
                 // OpExtInstImport / OpType* / OpVariable / OpFunction / OpLabel define result_id at operands[0] (except OpFunction/OpVariable/OpConstant* have [ty, id]).
                 let res = if matches!(opcode, 11 | 19..=33) {
                     operands[0]
@@ -298,6 +298,68 @@ fn assert_valid_spirv_1_6(words: &[u32], expected_wg: [u32; 3]) -> Vec<ParsedOp<
         );
     }
     let _ = const_u32_map;
+
+    // Strict intra-function structural checks: block terminators, OpPhi placement, merge instructions, UBO stride.
+    let mut in_block = false;
+    let mut seen_non_phi = false;
+    let mut pending_merge = false;
+    for (i, op) in ops.iter().enumerate() {
+        match op.opcode {
+            248 => {
+                // OpLabel
+                assert!(!in_block, "previous block did not terminate before OpLabel at op {i}");
+                assert!(!pending_merge, "OpSelectionMerge/OpLoopMerge without branch before OpLabel");
+                in_block = true;
+                seen_non_phi = false;
+            }
+            245 => {
+                // OpPhi
+                assert!(in_block, "OpPhi outside block");
+                assert!(!seen_non_phi, "OpPhi must appear at start of block before other instructions");
+            }
+            246 | 247 => {
+                // OpLoopMerge / OpSelectionMerge
+                assert!(in_block, "merge instruction outside block");
+                assert!(!pending_merge, "consecutive merge instructions");
+                pending_merge = true;
+                seen_non_phi = true;
+            }
+            249 | 250 | 253 | 255 => {
+                // OpBranch, OpBranchConditional, OpReturn, OpUnreachable
+                assert!(in_block, "terminator outside block");
+                if pending_merge {
+                    assert!(
+                        matches!(op.opcode, 249 | 250),
+                        "OpSelectionMerge/OpLoopMerge must immediately precede OpBranch/OpBranchConditional"
+                    );
+                    pending_merge = false;
+                }
+                in_block = false;
+            }
+            56 => {
+                // OpFunctionEnd
+                assert!(!in_block, "unterminated block before OpFunctionEnd");
+                assert!(!pending_merge, "unconsumed merge before OpFunctionEnd");
+            }
+            71 if op.operands.len() >= 3 && op.operands[1] == 6 => {
+                // OpDecorate %arr ArrayStride N: if Uniform array exists, ensure no ArrayStride 4 on OpTypeArray (28)
+                let target_id = op.operands[0];
+                let stride = op.operands[2];
+                let is_fixed_array = ops.iter().any(|o| o.opcode == 28 && o.operands[0] == target_id);
+                if is_fixed_array {
+                    assert_eq!(stride, 16, "std140 fixed OpTypeArray must use ArrayStride 16, got {stride}");
+                }
+            }
+            _ if in_block => {
+                assert!(!pending_merge, "non-terminator op {} between merge and branch", op.opcode);
+                if op.opcode != 59 {
+                    seen_non_phi = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     ops
 }
 
@@ -851,7 +913,9 @@ mod regression_tests {
         );
         assert!(matches!(decode_insn(0, &hfma_relu).op, DecodedOp::Hfma2 { relu: true, .. }));
         let relu_code = [hfma_relu, exit_insn(7, false)];
-        assert!(compile_shader(&default_compute_input(&relu_code)).fallback.is_some());
+        let relu_out = compile_shader(&default_compute_input(&relu_code));
+        assert!(relu_out.fallback.is_none(), "HFMA2.RELU unexpected fallback: {:?}", relu_out.fallback);
+        let _ = assert_valid_spirv_1_6(&relu_out.spirv_words, [32, 1, 1]);
     }
 
     fn assert_uimad_and_ushf_form2() {
@@ -980,8 +1044,8 @@ mod regression_tests {
         assert!(ssa.blocks[0].insns.iter().any(|i| matches!(i.op, SsaOp::ReadCbufDynamic { bank: 0, .. })));
 
         // F0050: IMAD.WIDE / IMAD.HI / UIMAD.WIDE include c:c+1 & neg_c carry into hi word.
-        let imad_wide = sm86(0x225 | (7 << 12) | (6 << 16) | (1 << 24), 2, 4 | (1 << 11), 0);
-        let imad_hi = sm86(0x227 | (7 << 12) | (8 << 16) | (1 << 24), 2, 4, 0);
+        let imad_wide = sm86(0x225 | (7 << 12) | (6 << 16) | (1 << 24), 2, 4 | (1 << 11) | (7 << 17) | (7 << 23), 0);
+        let imad_hi = sm86(0x227 | (7 << 12) | (8 << 16) | (1 << 24), 2, 4 | (7 << 17) | (7 << 23), 0);
         let uimad_wide = sm86(0x2a5 | (7 << 12) | (2 << 16), 1, 4, 0);
         let uldc_u64_pair0 = uldc_u64(0, 0, 0x140);
         let uldc_u64_pair4 = uldc_u64(4, 0, 0x148);
@@ -1375,7 +1439,8 @@ mod regression_tests {
             let w0 = 0x305 | (7 << 12) | ((dst & 0xff) << 16);
             let w2 = (u32::from(signed) << 8)
                 | ((size_bits & 3) << 11)
-                | ((round_mode & 3) << 14);
+                | ((round_mode & 3) << 14)
+                | (2 << 20);
             sm86(w0, src & 0xff, w2, 0)
         };
 
@@ -1480,7 +1545,7 @@ mod regression_tests {
         let rich_code = [
             uldc_u64(4, 0, 0x160),
             mov_imm(1, 0x3fc0_0000),
-            sm86(0x305 | (7 << 12) | (2 << 16), 1, 0x0000_0100 | (2 << 11), 0),
+            sm86(0x305 | (7 << 12) | (2 << 16), 1, 0x0020_0100 | (2 << 11), 0),
             sm86(0x9a8 | (7 << 12) | (3 << 16) | (255 << 24), 2, 0x081e_e140 | 4 | (8 << 23), 0),
             enc_shfl_imm(6, 0, 3, 1, 0x1f, 1),
             sm86(0x806 | (7 << 12) | (7 << 16), 0, 1 << 17, 0),
@@ -1512,5 +1577,201 @@ mod regression_tests {
         assert!(out.fallback.is_none(), "atoms.cas failed: {:?}", out.fallback);
         let ops = assert_valid_spirv_1_6(&out.spirv_words, [32, 1, 1]);
         assert_eq!(ops.iter().filter(|o| o.opcode == 230).count(), 2); // OpAtomicCompareExchange
+    }
+
+    #[test]
+    fn phase1_opcodes_cfg_and_reflection_fixes() {
+        // 1. IR_TYPE_U32 == 1 << 8 in reflection, std140 UBO ArrayStride 16.
+        let cbuf_code = [
+            uldc_u64(4, 0, 0x160),
+            mov_cbuf(2, 0, 0x20),
+            stg_ur(2, 255, 4, 0),
+            exit_insn(7, false),
+        ];
+        let cbuf_out = compile_shader(&default_compute_input(&cbuf_code));
+        assert!(cbuf_out.fallback.is_none(), "cbuf failed: {:?}", cbuf_out.fallback);
+        assert_eq!(cbuf_out.info.used_constant_buffer_types & (1 << 8), 1 << 8);
+        let _ = assert_valid_spirv_1_6(&cbuf_out.spirv_words, [32, 1, 1]);
+
+        // 2. BSSY/BSYNC/WARPSYNC, PLOP3, UPLOP3, P2R, R2P, UP2UR, USEL, IDP2A, SHFL 0x389, FRND, FSET, F2FP, I2FP, HMNMX2, HSET2, HSETP2, RED, ATOMS.INC, LDGSTS, LDG.DESC, NtidX/Y/Z, MUFU.TANH.
+        let bssy_nop = sm86(0x945 | (7 << 12), 0, 0, 0);
+        let bsync_nop = sm86(0x941 | (7 << 12), 0, 0, 0);
+        let warpsync_nop = sm86(0x948 | (7 << 12), 0, 0, 0);
+        let s2r_ntidx = s2r(2, 29);
+        let mufu_tanh = sm86(0x308 | (7 << 12) | (3 << 16), 2, 9 << 10, 0);
+        let frnd_floor = sm86(0x307 | (7 << 12) | (4 << 16), 3, (2 << 11) | (1 << 14) | (2 << 20), 0);
+        let fset_lt = sm86(0x20a | (7 << 12) | (5 << 16) | (3 << 24), 4, (1 << 12) | (7 << 23), 0);
+        let f2fp = sm86(0x23e | (7 << 12) | (6 << 16) | (3 << 24), 4, 0, 0);
+        let i2fp = sm86(0x245 | (7 << 12) | (7 << 16) | (2 << 24), 2, 0, 0);
+        let hmnmx2 = sm86(0x240 | (7 << 12) | (8 << 16) | (6 << 24), 7, 7 << 23, 0);
+        let hset2 = sm86(0x233 | (7 << 12) | (9 << 16) | (6 << 24), 7, (1 << 12) | (7 << 23), 0);
+        let hsetp2 = sm86(0x234 | (7 << 12) | (1 << 17) | (7 << 20) | (6 << 24), 7, (1 << 12) | (7 << 23), 0);
+        let plop3 = sm86(0x81c | (7 << 12) | (0xcc << 16), 0, (1 << 17) | (7 << 20) | (7 << 23), 0);
+        let uplop3 = sm86(0x89c | (7 << 12), 0, (1 << 17) | (7 << 20) | (7 << 23), 0);
+        let p2r = sm86(0x803 | (7 << 12) | (10 << 16) | (255 << 24), 0, 0xff << 8, 0);
+        let r2p = sm86(0x804 | (7 << 12) | (10 << 24), 0, 0x0f << 8, 0);
+        let up2ur = sm86(0x883 | (7 << 12) | (8 << 16) | (63 << 24), 0x7f, 0x0800_0000, 0);
+        let usel = sm86(0x287 | (7 << 12) | (9 << 16) | (4 << 24), 6, 7 << 23, 0);
+        let idp2a = sm86(0x226 | (7 << 12) | (11 << 16) | (2 << 24), 3, 255 | 0x1000, 0);
+        let shfl_389 = sm86(0x389 | (7 << 12) | (12 << 16) | (11 << 24), 1, 0x1f | (7 << 19), 0);
+        let atoms_inc = sm86(0xf8c | (7 << 12) | (13 << 16) | (255 << 24), 2, 0, 0);
+        let red_add = sm86(0x98e | (7 << 12) | (255 << 24), 13, 4 | (8 << 23), 0);
+        let mov_r15_ur4 = enc_op_dst(0xc02, 15, 4, 0);
+        let ldg_desc = sm86(0x981 | (7 << 12) | (14 << 16) | (15 << 24), 4, 0x0c1e_1100 | (4 << 9), 0);
+
+        let mixed_code = [
+            uldc_u64(4, 0, 0x160),
+            bssy_nop,
+            warpsync_nop,
+            s2r_ntidx,
+            mufu_tanh,
+            frnd_floor,
+            fset_lt,
+            f2fp,
+            i2fp,
+            hmnmx2,
+            hset2,
+            hsetp2,
+            plop3,
+            uplop3,
+            p2r,
+            r2p,
+            up2ur,
+            usel,
+            idp2a,
+            shfl_389,
+            atoms_inc,
+            red_add,
+            mov_r15_ur4,
+            ldg_desc,
+            bsync_nop,
+            stg_ur(12, 255, 4, 0),
+            stg_ur(14, 255, 4, 4),
+            exit_insn(7, false),
+        ];
+        let mut mixed_in = default_compute_input(&mixed_code);
+        mixed_in.shared_memory_size = 64;
+        let mixed_out = compile_shader(&mixed_in);
+        assert!(mixed_out.fallback.is_none(), "phase1 mixed failed: {:?}", mixed_out.fallback);
+        let _ = assert_valid_spirv_1_6(&mixed_out.spirv_words, [32, 1, 1]);
+
+        // 3. If inside Loop + Break + Both-arms-return selection merge ordering.
+        // Loop [1..6]: insn 1 @P0 BRA 3; insn 2 MOV R2, 1; insn 3 @P1 BRA 7 (break); insn 4 IADD3 R2, R2, 1; insn 5 @P0 BRA 1 (backedge)
+        let bra_if = sm86(0x947, 16, 0, 0); // @P0, target = 1 + 1 + 1 = 3
+        let bra_break = sm86(0x947 | (1 << 12), 32, 0, 0); // target = 3 + 1 + 2 = 6
+        let bra_back = sm86(0x947, (-5i32 * 16) as u32, 0xffff, 0); // @P0, target = 5 + 1 - 5 = 1
+        let cfg_code = [
+            uldc_u64(4, 0, 0x160), // 0
+            bra_if,                // 1 -> 3
+            mov_imm(2, 1),         // 2
+            bra_break,             // 3 -> 6 (break)
+            mov_imm(3, 2),         // 4
+            bra_back,              // 5 -> 1 (loop)
+            stg_ur(2, 255, 4, 0),  // 6
+            exit_insn(7, false),   // 7
+        ];
+        let cfg_out = compile_shader(&default_compute_input(&cfg_code));
+        assert!(cfg_out.fallback.is_none(), "if-in-loop cfg failed: {:?}", cfg_out.fallback);
+        let _ = assert_valid_spirv_1_6(&cfg_out.spirv_words, [32, 1, 1]);
+    }
+
+    #[test]
+    fn phase2_movm_ldsm_textures_and_surfaces() {
+        // MOVM R3, R2
+        let movm = sm86(0x23a | (7 << 12) | (3 << 16) | (2 << 24), 0, 0, 0);
+        // LDSM.16.M88.4 R4, [R2 + 0x20]
+        let ldsm_norm = sm86(0x83b | (7 << 12) | (4 << 16) | (2 << 24), 0x20 << 8, 2 << 8, 0);
+        // LDSM.16.MT88.2 R8, [R2 + UR4 + 0x40]
+        let ldsm_trans = sm86(
+            0x83b | (7 << 12) | (8 << 16) | (2 << 24),
+            4 | (0x40 << 8),
+            (1 << 8) | (1 << 14) | (1 << 27),
+            0,
+        );
+        // TEX.2D R10, R2, R3, c[0][0x20*4], mask=0xf, lod_mode=1 (LZ), dst1=12
+        let tex_2d = sm86(
+            0xb60 | (7 << 12) | (10 << 16) | (2 << 24),
+            3 | (0x20 << 8) | (1 << 29),
+            12 | (0xf << 8) | (7 << 17) | (1 << 23),
+            0,
+        );
+        // TLD.2D.LL R14, R2, R3, c[0][0x24*4], mask=0x3, lod_mode=3
+        let tld_2d = sm86(
+            0xb66 | (7 << 12) | (14 << 16) | (2 << 24),
+            3 | (0x24 << 8) | (1 << 28) | (1 << 29),
+            255 | (0x3 << 8) | (7 << 17) | (3 << 23),
+            0,
+        );
+        // TLD4.2D.R R16, R2, R3, c[0][0x28*4], mask=0xf
+        let tld4_2d = sm86(
+            0xb63 | (7 << 12) | (16 << 16) | (2 << 24),
+            3 | (0x28 << 8) | (1 << 29),
+            255 | (0xf << 8) | (7 << 17),
+            0,
+        );
+        // TXQ R20, R2, c[0][0x2c*4], mask=0xb (w,h,levels)
+        let txq_2d = sm86(
+            0xb6f | (7 << 12) | (20 << 16) | (2 << 24),
+            0x2c << 8,
+            255 | (0xb << 8),
+            0,
+        );
+        // SULD.P.2D R24, [R2], c[0][0x30*4], channels=0xf
+        let suld_2d = sm86(
+            0xb97 | (7 << 12) | (24 << 16) | (2 << 24),
+            (0x30 << 8) | (3 << 29),
+            0x001e_0000 | (0xf << 8),
+            0,
+        );
+        // SUST.P.2D [R2], R24, c[0][0x34*4], channels=0x3 (partial mask)
+        let sust_partial = sm86(
+            0xb9b | (7 << 12) | (2 << 24),
+            24 | (0x34 << 8) | (3 << 29),
+            0x0010_0000 | (0x3 << 8),
+            0,
+        );
+
+        let code = [
+            uldc_u64(4, 0, 0x160),
+            mov_imm(2, 0),
+            movm,
+            ldsm_norm,
+            ldsm_trans,
+            tex_2d,
+            tld_2d,
+            tld4_2d,
+            txq_2d,
+            suld_2d,
+            sust_partial,
+            stg_ur(3, 255, 4, 0),
+            stg_ur(4, 255, 4, 4),
+            stg_ur(8, 255, 4, 8),
+            stg_ur(10, 255, 4, 12),
+            stg_ur(14, 255, 4, 16),
+            stg_ur(16, 255, 4, 20),
+            stg_ur(20, 255, 4, 24),
+            stg_ur(22, 255, 4, 28),
+            exit_insn(7, false),
+        ];
+        let mut inp = default_compute_input(&code);
+        inp.shared_memory_size = 256;
+        assert!(compile_shader(&inp).fallback.is_some(), "SULD without typeless load support should fallback");
+        inp.profile.support_typeless_image_loads = true;
+        let out = compile_shader(&inp);
+        assert!(out.fallback.is_none(), "phase2 failed: {:?}", out.fallback);
+        assert_eq!(out.info.texture_descriptors.len(), 4);
+        assert_eq!(out.info.image_descriptors.len(), 2);
+        assert!(out.info.uses_typeless_image_reads);
+        assert!(out.info.uses_typeless_image_writes);
+        assert_eq!(out.updated_bindings.texture_scaling_index, 4);
+        assert_eq!(out.updated_bindings.image_scaling_index, 2);
+        let ops = assert_valid_spirv_1_6(&out.spirv_words, [32, 1, 1]);
+        assert!(ops.iter().any(|o| o.opcode == 88));  // OpImageSampleExplicitLod
+        assert!(ops.iter().any(|o| o.opcode == 95));  // OpImageFetch
+        assert!(ops.iter().any(|o| o.opcode == 96));  // OpImageGather
+        assert!(ops.iter().any(|o| o.opcode == 98));  // OpImageRead
+        assert!(ops.iter().any(|o| o.opcode == 99));  // OpImageWrite
+        assert!(ops.iter().any(|o| o.opcode == 103)); // OpImageQuerySizeLod
+        assert!(ops.iter().any(|o| o.opcode == 106)); // OpImageQueryLevels
     }
 }

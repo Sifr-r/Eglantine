@@ -950,7 +950,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
         // host-visible download buffer, as device-local ones are not mapped on every GPU).
         static const bool probe{std::getenv("EDEN_NX2_MESH_EMULATION_PROBE") != nullptr};
         const bool has_task{pipeline->MeshEmulationHasTask()};
-        const bool probe_draw{probe && !has_task && !mesh_probe.pending && groups != 0 &&
+        const bool probe_draw{probe && pipeline->MeshEmulation()->corners == 3 && !has_task && !mesh_probe.pending && groups != 0 &&
                               render_trace_frame % 60 == 0};
         // With a task program the draw's groups are task workgroups. The mesh workgroups they ask
         // for are only known on the GPU, so their output goes to the submission's arena.

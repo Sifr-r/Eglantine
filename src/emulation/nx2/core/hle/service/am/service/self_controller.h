@@ -47,7 +47,11 @@ private:
     Result SetRestartMessageEnabled(bool enabled);
     Result SetScreenShotAppletIdentityInfo(AppletIdentityInfo screen_shot_applet_identity_info);
     Result SetOutOfFocusSuspendingEnabled(bool enabled);
+    Result SetControllerFirmwareUpdateSection(bool enabled);
+    Result SetRequiresCaptureButtonShortPressedMessage(bool enabled);
     Result SetAlbumImageOrientation(Capture::AlbumImageOrientation album_image_orientation);
+    Result SetDesirableKeyboardLayout(u32 layout);
+    Result GetScreenShotProgramId(Out<u64> out_program_id);
     Result IsSystemBufferSharingEnabled();
     Result GetSystemSharedBufferHandle(Out<u64> out_buffer_id);
     Result GetSystemSharedLayerHandle(Out<u64> out_buffer_id, Out<u64> out_layer_id);
@@ -64,7 +68,9 @@ private:
     Result ReportUserIsActive();
     Result SetAutoSleepDisabled(bool is_auto_sleep_disabled);
     Result IsAutoSleepDisabled(Out<bool> out_is_auto_sleep_disabled);
+    Result GetCurrentIlluminance(Out<f32> out_illuminance);
     Result IsIlluminanceAvailable(Out<bool> out_is_illuminance_available);
+    Result GetCurrentIlluminanceEx(Out<bool> out_is_over_limit, Out<f32> out_illuminance);
     Result SetInputDetectionPolicy(InputDetectionPolicy input_detection_policy);
     Result GetAccumulatedSuspendedTickValue(Out<u64> out_accumulated_suspended_tick_value);
     Result GetAccumulatedSuspendedTickChangedEvent(OutCopyHandle<Kernel::KReadableEvent> out_event);

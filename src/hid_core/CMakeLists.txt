@@ -14,8 +14,6 @@ add_library(${target_name} STATIC
     frontend/emulated_devices.h
     frontend/input_converter.cpp
     frontend/input_converter.h
-    frontend/input_interpreter.cpp
-    frontend/input_interpreter.h
     frontend/motion_input.cpp
     frontend/motion_input.h
     hidbus/hidbus_base.cpp

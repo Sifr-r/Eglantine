@@ -262,13 +262,13 @@ void TextureCache<P>::RunGarbageCollector() {
             return;
         }
         if constexpr (requires(const Image& image) { image.MemoryBlock(); }) {
-            std::vector<ImageId> candidates;
+            gc_candidates.clear();
             const size_t limit = num_iterations * 8;
             lru_cache.ForEachItemBelow(frame_tick - ticks_to_destroy, [&](ImageId image_id) {
-                candidates.push_back(image_id);
-                return candidates.size() >= limit;
+                gc_candidates.push_back(image_id);
+                return gc_candidates.size() >= limit;
             });
-            if (candidates.empty()) {
+            if (gc_candidates.empty()) {
                 return;
             }
             if (block_image_bytes_frame == ~0ULL || frame_tick - block_image_bytes_frame >= 60) {
@@ -281,9 +281,9 @@ void TextureCache<P>::RunGarbageCollector() {
                     }
                 }
             }
-            std::vector<std::pair<double, ImageId>> ordered;
-            ordered.reserve(candidates.size());
-            for (const ImageId image_id : candidates) {
+            gc_ordered.clear();
+            gc_ordered.reserve(gc_candidates.size());
+            for (const ImageId image_id : gc_candidates) {
                 const auto block = slot_images[image_id].MemoryBlock();
                 double fill = 0.5;
                 if (block.block != 0 && block.block_size != 0) {
@@ -292,11 +292,11 @@ void TextureCache<P>::RunGarbageCollector() {
                                                                static_cast<double>(block.block_size)
                                                          : 0.0;
                 }
-                ordered.emplace_back(fill, image_id);
+                gc_ordered.emplace_back(fill, image_id);
             }
-            std::stable_sort(ordered.begin(), ordered.end(),
+            std::stable_sort(gc_ordered.begin(), gc_ordered.end(),
                              [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (const auto& [fill, image_id] : ordered) {
+            for (const auto& [fill, image_id] : gc_ordered) {
                 if (Cleanup(image_id)) {
                     break;
                 }

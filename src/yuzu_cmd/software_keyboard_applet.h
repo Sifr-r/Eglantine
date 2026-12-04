@@ -35,6 +35,11 @@ public:
     void InitializeNormal(Core::Frontend::KeyboardInitializeParameters params,
                           Core::Frontend::SoftwareKeyboardApplet::SubmitNormalCallback callback);
     void ShowNormal();
+    void InitializeInline(Core::Frontend::KeyboardInitializeParameters params,
+                          Core::Frontend::SoftwareKeyboardApplet::SubmitInlineCallback callback);
+    void ShowInline(const Core::Frontend::InlineAppearParameters& appear);
+    void SetInlineText(Core::Frontend::InlineTextParameters text);
+    void HideInline();
     void ShowTextCheck(Service::AM::Frontend::SwkbdTextCheckResult result,
                        std::u16string message);
     void ExitNormal();
@@ -42,7 +47,7 @@ public:
 
     // Called on the SDL main thread.
     bool Submit(std::uint64_t request_id, std::string_view utf8_text, bool confirmed,
-                std::string& error);
+                std::string& error, bool edit = false);
     bool Cancel(std::uint64_t request_id, std::string& error);
 
     void DrainGpuiEvents(Gpui::Session& session, EmuWindow_SDL3* emu_window);
@@ -51,6 +56,8 @@ public:
     [[nodiscard]] bool IsSdlActive() const;
 
 private:
+    void ShowLocked();
+    void PublishSdlEdit();
     struct ShowEvent {
         Gpui::SwkbdShowParams params;
     };
@@ -78,11 +85,13 @@ private:
     bool awaiting_confirm{false};
     Core::Frontend::KeyboardInitializeParameters parameters{};
     Core::Frontend::SoftwareKeyboardApplet::SubmitNormalCallback submit_normal_callback;
+    Core::Frontend::SoftwareKeyboardApplet::SubmitInlineCallback submit_inline_callback;
     std::vector<UiEvent> pending_events;
 
     // Main-thread-only state for standalone SDL fallback and GPUI embedded visibility.
     bool gpui_hid_embedded{false};
     bool sdl_open{false};
+    bool sdl_inline{false};
     std::uint64_t sdl_request_id{0};
     std::string sdl_header;
     std::string sdl_draft;
@@ -122,8 +131,6 @@ public:
 
 private:
     std::shared_ptr<SoftwareKeyboardController> controller;
-    mutable Core::Frontend::DefaultSoftwareKeyboardApplet inline_fallback;
-    bool is_inline_mode{false};
 };
 
 } // namespace YuzuCmd

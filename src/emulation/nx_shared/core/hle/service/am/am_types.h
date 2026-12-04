@@ -22,6 +22,14 @@ enum class AppletType {
     SystemApplet,
 };
 
+enum class AppletKind : u32 {
+    Application = 0,
+    SystemApplet = 1,
+    LibraryApplet = 2,
+    OverlayApplet = 3,
+    SystemApplication = 4,
+};
+
 enum class GamePlayRecordingState : u32 {
     Disabled,
     Enabled,

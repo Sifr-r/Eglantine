@@ -39,16 +39,16 @@ public:
             {20101, &PlayReport::SaveSystemReportWithUserOld, "SaveSystemReportWithUser"},
             {20102, &PlayReport::SaveSystemReport, "SaveSystemReport"},
             {20103, &PlayReport::SaveSystemReportWithUser, "SaveSystemReportWithUser"},
-            {20200, nullptr, "SetOperationMode"},
-            {30100, nullptr, "ClearStorage"},
-            {30200, nullptr, "ClearStatistics"},
-            {30300, nullptr, "GetStorageUsage"},
+            {20200, &PlayReport::SetOperationMode, "SetOperationMode"},
+            {30100, &PlayReport::ClearStorage, "ClearStorage"},
+            {30200, &PlayReport::ClearStatistics, "ClearStatistics"},
+            {30300, &PlayReport::GetStorageUsage, "GetStorageUsage"},
             {30400, nullptr, "GetStatistics"},
             {30401, nullptr, "GetThroughputHistory"},
-            {30500, nullptr, "GetLastUploadError"},
+            {30500, &PlayReport::GetLastUploadError, "GetLastUploadError"},
             {30600, nullptr, "GetApplicationUploadSummary"},
-            {40100, nullptr, "IsUserAgreementCheckEnabled"},
-            {40101, nullptr, "SetUserAgreementCheckEnabled"},
+            {40100, &PlayReport::IsUserAgreementCheckEnabled, "IsUserAgreementCheckEnabled"},
+            {40101, &PlayReport::SetUserAgreementCheckEnabled, "SetUserAgreementCheckEnabled"},
             {50100, nullptr, "ReadAllApplicationReportFiles"},
             {90100, nullptr, "ReadAllReportFiles"},
             {90101, nullptr, "Unknown90101"},
@@ -214,7 +214,73 @@ private:
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
+
+    void SetOperationMode(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        operation_mode = rp.PopRaw<s64>();
+
+        LOG_DEBUG(Service_PREPO, "called, operation_mode={}", operation_mode);
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void ClearStorage(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void ClearStatistics(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void GetStorageUsage(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 6};
+        rb.Push(ResultSuccess);
+        rb.Push<s64>(0);
+        rb.Push<s64>(0);
+    }
+
+    void GetLastUploadError(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void IsUserAgreementCheckEnabled(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "called, enabled={}", user_agreement_check_enabled);
+
+        IPC::ResponseBuilder rb{ctx, 3};
+        rb.Push(ResultSuccess);
+        rb.Push(user_agreement_check_enabled);
+    }
+
+    void SetUserAgreementCheckEnabled(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        user_agreement_check_enabled = rp.Pop<bool>();
+
+        LOG_DEBUG(Service_PREPO, "called, enabled={}", user_agreement_check_enabled);
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    s64 operation_mode{};
+    bool user_agreement_check_enabled{};
 };
+
+std::shared_ptr<ServiceFrameworkBase> CreatePlayReportService(const char* name,
+                                                              Core::System& system) {
+    return std::make_shared<PlayReport>(name, system);
+}
 
 void LoopProcess(Core::System& system) {
     auto server_manager = std::make_unique<ServerManager>(system);

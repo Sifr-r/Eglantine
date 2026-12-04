@@ -6,12 +6,19 @@
 
 #pragma once
 
+#include <memory>
+
 namespace Core {
 class System;
 }
 
+namespace Service {
+class ServiceFrameworkBase;
+}
+
 namespace Service::PlayReport {
 
+std::shared_ptr<ServiceFrameworkBase> CreatePlayReportService(const char* name, Core::System& system);
 void LoopProcess(Core::System& system);
 
 } // namespace Service::PlayReport

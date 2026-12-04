@@ -15,6 +15,7 @@ pub enum SwkbdTextCheckKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwkbdShowRequest {
+    pub inline_mode: bool,
     pub request_id: u64,
     pub header_text: String,
     pub sub_text: String,
@@ -36,6 +37,7 @@ pub enum TextCheckFeedback {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoftwareKeyboardState {
+    pub inline_mode: bool,
     pub request_id: u64,
     pub header_text: String,
     pub sub_text: String,
@@ -61,6 +63,7 @@ impl SoftwareKeyboardState {
         };
         let min_length = (req.min_length as usize).min(max_length);
         let mut state = Self {
+            inline_mode: req.inline_mode,
             request_id: req.request_id,
             header_text: req.header_text,
             sub_text: req.sub_text,
@@ -206,6 +209,7 @@ mod tests {
 
     fn sample_request() -> SwkbdShowRequest {
         SwkbdShowRequest {
+            inline_mode: false,
             request_id: 7,
             header_text: "Player Name".into(),
             sub_text: "Enter your name".into(),

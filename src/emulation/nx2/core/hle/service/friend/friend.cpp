@@ -576,6 +576,10 @@ public:
             {2, &IChatSession::StubReplyEvent, "AttachToRoomInfoChangedEvent"},
             {3, &IChatSession::StubReplyEvent, "AttachToLocalCameraImageProcessingModeChangedEvent"},
             {4, &IChatSession::StubReplyEvent, "AttachToLocalCameraZoomMagnificationChangedEvent"},
+            {5, &IChatSession::StubReplyEvent, "Unknown5 (GetEvent)"},
+            {6, &IChatSession::StubReplyEvent, "Unknown6 (GetEvent)"},
+            {7, &IChatSession::StubReplyEvent, "Unknown7 (GetEvent)"},
+            {8, &IChatSession::StubReplyEvent, "Unknown8 (GetEvent)"},
             {10, &IChatSession::StubReplyZeroed, "StartLocalCameraStreaming"},
             {11, &IChatSession::StubReplyZeroed, "StopLocalCameraStreaming"},
             {20, &IChatSession::StubReplyZeroed, "StartRemoteCameraStreaming"},
@@ -627,10 +631,14 @@ public:
             {2, &IChatService::OpenUserLayoutCustomizationShimScopedObject, "OpenUserLayoutCustomizationShimScopedObject"},
             {3, &IChatService::OpenStubObject, "OpenVirtualCameraShimScopedObject"},
             {4, &IChatService::OpenStubObject, "OpenUserSelectiveTalkShimScopedObject"},
+            {10, &IChatService::StubReplyZeroed, "Unknown10"},
             {11, &IChatService::GetRoomInfo, "GetRoomInfo"},
+            {12, &IChatService::GetRoomInfo, "GetRoomInfoEx"},
+            {13, &IChatService::StubReplyZeroed, "Unknown13"},
             {14, &IChatService::StubReplyZeroed, "GetLocalCameraImageProcessingMode"},
             {15, &IChatService::StubReplyZeroed, "SetLocalCameraZoomMagnification"},
             {16, &IChatService::StubReplyZeroed, "GetLocalCameraZoomMagnification"},
+            {17, &IChatService::StubReplyZeroed, "Unknown17"},
             {21, &IChatService::StubReplyZeroed, "SetScreenSharingDisallowList"},
             {22, &IChatService::StubReplyZeroed, "ClearScreenSharingDisallowList"},
             {23, &IChatService::StubReplyZeroed, "SetScreenSharingMode"},
@@ -638,6 +646,7 @@ public:
             {51, &IChatService::StubReplyZeroed, "CalculateRequiredAudioStreamWorkBufferSize"},
             {60, &IChatService::StubReplyZeroed, "SetSharingKey"},
             {61, &IChatService::StubReplyZeroed, "ClearSharingKey"},
+            {71, &IChatService::StubReplyZeroed, "Unknown71"},
         };
         RegisterHandlers(functions);
     }

@@ -11,6 +11,20 @@ pub const SPIRV_1_6_VERSION: u32 = 0x0001_0600;
 pub const MAX_CBUFS: usize = 18;
 pub const MAX_SSBOS: usize = 64;
 
+// Bit positions matching `Shader::IR::Type` in `frontend/ir/type.h`.
+pub const IR_TYPE_U8: u32 = 1 << 6;
+pub const IR_TYPE_U16: u32 = 1 << 7;
+pub const IR_TYPE_U32: u32 = 1 << 8;
+pub const IR_TYPE_U64: u32 = 1 << 9;
+
+pub const TEX_TYPE_1D: u32 = 0;
+pub const TEX_TYPE_ARRAY_1D: u32 = 1;
+pub const TEX_TYPE_2D: u32 = 2;
+pub const TEX_TYPE_ARRAY_2D: u32 = 3;
+pub const TEX_TYPE_3D: u32 = 4;
+pub const TEX_TYPE_CUBE: u32 = 5;
+pub const TEX_TYPE_ARRAY_CUBE: u32 = 6;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Stage {
@@ -332,8 +346,8 @@ impl ShaderInfo {
         if end > *slot {
             *slot = end;
         }
-        // Track BitField / Scalar U32 usage (bit 2 in IR::Type = U32 = 4).
-        self.used_constant_buffer_types |= 1u32 << 2;
+        // Track Scalar U32 usage (IR::Type::U32 = 1 << 8).
+        self.used_constant_buffer_types |= IR_TYPE_U32;
     }
 
     /// Registers or merges a storage buffer descriptor backed by `(cbuf_index, cbuf_offset)`.
@@ -370,8 +384,102 @@ impl ShaderInfo {
         Some(idx)
     }
 
+    /// Registers or merges a sampled texture descriptor backed by `(cbuf_index, cbuf_offset)`.
+    pub fn record_texture(
+        &mut self,
+        cbuf_index: u32,
+        cbuf_offset: u32,
+        tex_type: u32,
+        is_depth: bool,
+        is_multisample: bool,
+        is_integer: bool,
+    ) -> usize {
+        self.record_cbuf_read(cbuf_index, cbuf_offset, 4);
+        if tex_type == TEX_TYPE_1D || tex_type == TEX_TYPE_ARRAY_1D {
+            self.uses_sampled_1d = true;
+        }
+        if let Some((idx, _)) = self.texture_descriptors.iter().enumerate().find(|(_, d)| {
+            d.cbuf_index == cbuf_index
+                && d.cbuf_offset == cbuf_offset
+                && d.type_ == tex_type
+                && d.is_depth == is_depth
+                && d.is_multisample == is_multisample
+                && d.is_integer == is_integer
+        }) {
+            return idx;
+        }
+        let idx = self.texture_descriptors.len();
+        self.texture_descriptors.push(TextureDescriptor {
+            type_: tex_type,
+            cbuf_index,
+            cbuf_offset,
+            shift_left: 0,
+            secondary_cbuf_index: 0,
+            secondary_cbuf_offset: 0,
+            secondary_shift_left: 0,
+            count: 1,
+            size_shift: 0,
+            handle_program: u32::MAX,
+            is_depth,
+            is_multisample,
+            is_integer,
+            has_secondary: false,
+        });
+        idx
+    }
+
+    /// Registers or merges a storage image descriptor backed by `(cbuf_index, cbuf_offset)`.
+    pub fn record_image(
+        &mut self,
+        cbuf_index: u32,
+        cbuf_offset: u32,
+        tex_type: u32,
+        is_read: bool,
+        is_written: bool,
+        is_integer: bool,
+    ) -> usize {
+        self.record_cbuf_read(cbuf_index, cbuf_offset, 4);
+        if tex_type == TEX_TYPE_1D || tex_type == TEX_TYPE_ARRAY_1D {
+            self.uses_image_1d = true;
+        }
+        if is_read {
+            self.uses_typeless_image_reads = true;
+        }
+        if is_written {
+            self.uses_typeless_image_writes = true;
+        }
+        if let Some((idx, existing)) = self.image_descriptors.iter_mut().enumerate().find(|(_, d)| {
+            d.cbuf_index == cbuf_index
+                && d.cbuf_offset == cbuf_offset
+                && d.type_ == tex_type
+                && d.is_integer == is_integer
+        }) {
+            if is_read {
+                existing.is_read = true;
+            }
+            if is_written {
+                existing.is_written = true;
+            }
+            return idx;
+        }
+        let idx = self.image_descriptors.len();
+        self.image_descriptors.push(ImageDescriptor {
+            type_: tex_type,
+            format: 0, // ImageFormat::Typeless
+            cbuf_index,
+            cbuf_offset,
+            count: 1,
+            size_shift: 0,
+            handle_program: u32::MAX,
+            is_written,
+            is_read,
+            is_integer,
+        });
+        idx
+    }
+
     /// Sorts cbuf descriptors by binding index cleanly for deterministic descriptor set layout
-    /// while preserving storage buffer discovery order and updating Vulkan binding counters.
+    /// while preserving storage buffer, texture, and image discovery order and updating Vulkan binding counters.
     pub fn finalize_descriptors(&mut self, bindings: &mut Bindings, unified: bool) {
         self.constant_buffer_descriptors.sort_by_key(|d| d.index);
         for d in &self.constant_buffer_descriptors {
@@ -387,6 +495,22 @@ impl ShaderInfo {
             } else {
                 bindings.storage_buffer = bindings.storage_buffer.saturating_add(d.count);
             }
+        }
+        for d in &self.texture_descriptors {
+            if unified {
+                bindings.unified = bindings.unified.saturating_add(d.count);
+            } else {
+                bindings.texture = bindings.texture.saturating_add(d.count);
+            }
+            bindings.texture_scaling_index = bindings.texture_scaling_index.saturating_add(1);
+        }
+        for d in &self.image_descriptors {
+            if unified {
+                bindings.unified = bindings.unified.saturating_add(d.count);
+            } else {
+                bindings.image = bindings.image.saturating_add(d.count);
+            }
+            bindings.image_scaling_index = bindings.image_scaling_index.saturating_add(1);
         }
     }
 }

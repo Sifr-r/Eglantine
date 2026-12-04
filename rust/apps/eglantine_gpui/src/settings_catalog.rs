@@ -19,6 +19,7 @@ pub(super) fn tooltip(target: Target) -> &'static str {
 fn entry(target: Target) -> (&'static str, &'static str) {
     match target {
         Target::Setting(setting) => setting_entry(setting),
+        Target::SettingsPreset => ("Preset", "Apply a Low, Medium, High, or Debugging preset across CPU, graphics, and diagnostic settings without changing personal preferences."),
         Target::Theme(action) => theme_entry(action),
         Target::Category(category) => ("", category_description(category)),
         Target::ToggleGbaSettingColor => ("Game Boy Advance display", "Adjust colors to resemble the original Game Boy Advance LCD."),

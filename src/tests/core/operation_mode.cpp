@@ -23,16 +23,27 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/result.h"
 #include "core/hle/service/am/am_types.h"
+#include "core/hle/service/am/applet.h"
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/lifecycle_manager.h"
+#include "core/hle/service/am/service/application_functions.h"
 #include "core/hle/service/am/service/common_state_getter.h"
+#include "core/hle/service/am/service/self_controller.h"
 #include "core/hle/service/apm/apm_controller.h"
+#include "core/hle/service/apm/apm_interface.h"
+#include "core/hle/service/hid/hid_server.h"
+#include "core/hle/service/os/process.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/kernel_helpers.h"
+#include "core/hle/service/ldn/system_local_communication_service.h"
 #include "core/hle/service/omm/operation_mode_manager.h"
+#include "core/hle/service/prepo/prepo.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/service.h"
+#include "core/hle/service/sm/sm.h"
 #include "core/hle/service/vi/application_display_service.h"
+#include "core/hle/service/vi/container.h"
+#include "core/hle/service/vi/manager_root_service.h"
 #include "core/hle/service/vi/vi_types.h"
 #include "tests/core/system_test_context.h"
 
@@ -69,6 +80,30 @@ public:
             kernel.RunOnHostCoreProcess("op-mode-test-server", [&] { server->LoopProcess(); }));
         manager = std::make_shared<Service::SessionRequestManager>(kernel, *server);
 
+        service_manager = std::make_shared<Service::SM::ServiceManager>(kernel);
+        system.SetServiceManager(service_manager);
+        REQUIRE(service_manager
+                    ->RegisterService(&hid_port, "hid", 64,
+                                      [this]() {
+                                          return std::make_shared<Service::HID::IHidServer>(
+                                              system, nullptr, nullptr);
+                                      })
+                    .IsSuccess());
+        REQUIRE(service_manager
+                    ->RegisterService(&vi_m_port, "vi:m", 64,
+                                      [this]() {
+                                          return std::make_shared<Service::VI::IManagerRootService>(
+                                              system, nullptr);
+                                      })
+                    .IsSuccess());
+        REQUIRE(service_manager
+                    ->RegisterService(&apm_sys_port, "apm:sys", 64,
+                                      [this]() {
+                                          return std::make_shared<Service::APM::APM_Sys>(
+                                              system, system.GetAPMController());
+                                      })
+                    .IsSuccess());
+
         service_context.emplace(system, "op-mode-test");
         lifecycle.emplace(system, *service_context, true);
         // Match AppletManager::SetWindowSystem boot state for a foreground application.
@@ -97,6 +132,23 @@ public:
         server_thread.reset();
 
         auto& kernel = system.Kernel();
+        if (service_manager) {
+            service_manager->CancelBlockingGets();
+            for (const auto& [name, port] : std::array<std::pair<const char*, Kernel::KServerPort*&>, 3>{{
+                     {"apm:sys", apm_sys_port},
+                     {"vi:m", vi_m_port},
+                     {"hid", hid_port},
+                 }}) {
+                service_manager->UnregisterService(name);
+                if (port != nullptr) {
+                    port->Close(kernel);
+                    port = nullptr;
+                }
+            }
+            system.SetServiceManager(nullptr);
+            service_manager.reset();
+        }
+
         process->UnregisterThread(kernel, &*client);
         process->Close(kernel);
         kernel.UnregisterKernelObject(&*client);
@@ -114,19 +166,29 @@ public:
     OperationModeTestFixture& operator=(const OperationModeTestFixture&) = delete;
 
     CmifResponse InvokeCmif(Service::ServiceFrameworkBase& service, u32 command_id,
-                            std::initializer_list<u32> args = {}) {
+                            std::initializer_list<u32> args = {}, bool send_pid = false) {
         std::array<u32, IPC::COMMAND_BUFFER_LENGTH> words{};
         IPC::CommandHeader header{};
         header.type.Assign(IPC::CommandType::Request);
         header.data_size.Assign(static_cast<u32>(4 + args.size() + 4));
+        if (send_pid) {
+            header.enable_handle_descriptor.Assign(1);
+        }
         std::memcpy(words.data(), &header, sizeof(header));
 
-        words[4] = Common::MakeMagic('S', 'F', 'C', 'I');
-        words[5] = 0;
-        words[6] = command_id;
-        words[7] = 0;
+        if (send_pid) {
+            IPC::HandleDescriptorHeader handle_desc{};
+            handle_desc.send_current_pid.Assign(1);
+            std::memcpy(&words[2], &handle_desc, sizeof(handle_desc));
+        }
 
-        std::size_t idx = 8;
+        const std::size_t sfci_index = send_pid ? 8 : 4;
+        words[sfci_index + 0] = Common::MakeMagic('S', 'F', 'C', 'I');
+        words[sfci_index + 1] = 0;
+        words[sfci_index + 2] = command_id;
+        words[sfci_index + 3] = 0;
+
+        std::size_t idx = sfci_index + 4;
         for (const u32 arg : args) {
             words[idx++] = arg;
         }
@@ -311,6 +373,10 @@ public:
     std::optional<Service::ServerManager> server{};
     std::optional<std::jthread> server_thread{};
     std::shared_ptr<Service::SessionRequestManager> manager{};
+    std::shared_ptr<Service::SM::ServiceManager> service_manager{};
+    Kernel::KServerPort* hid_port{};
+    Kernel::KServerPort* vi_m_port{};
+    Kernel::KServerPort* apm_sys_port{};
     std::optional<Service::KernelHelpers::ServiceContext> service_context{};
     std::optional<Service::AM::LifecycleManager> lifecycle{};
     std::shared_ptr<Service::AM::ICommonStateGetter> common_state_getter{};
@@ -662,5 +728,199 @@ TEST_CASE("LifecycleManager matches nn::oe message IDs, resume opt-in, and focus
         CHECK(msg == Service::AM::AppletMessage::Exit);
         CHECK_FALSE(fixture.IsSystemEventSignaled());
         CHECK_FALSE(fixture.PopMessage().first);
+    }
+}
+
+TEST_CASE("prepo and ldn:s SetOperationMode CMIF commands match nnSdk 11.4.3 contracts",
+          "[core][operation-mode]") {
+    OperationModeTestFixture fixture{Settings::ConsoleMode::Handheld};
+
+    auto prepo = Service::PlayReport::CreatePlayReportService("prepo:u", fixture.system);
+    for (const u32 mode : {0U, 1U}) {
+        const auto resp = fixture.InvokeCmif(*prepo, 20200, {mode, 0U});
+        REQUIRE(resp.result.IsSuccess());
+    }
+
+    auto ldn_sys = std::make_shared<Service::LDN::ISystemLocalCommunicationService>(fixture.system);
+    REQUIRE(fixture.InvokeCmif(*ldn_sys, 400, {0U, 0U}, true).result.IsSuccess());
+    REQUIRE(fixture.InvokeCmif(*ldn_sys, 402, {0U}).result.IsSuccess());
+    REQUIRE(fixture.InvokeCmif(*ldn_sys, 402, {1U}).result.IsSuccess());
+    REQUIRE(fixture.InvokeCmif(*ldn_sys, 401).result.IsSuccess());
+    REQUIRE(fixture.InvokeCmif(*ldn_sys, 403, {1U, 0U, 0U, 0U}, true).result.IsSuccess());
+}
+
+TEST_CASE("ICommonStateGetter SDK 16.2 commands return applet kind, cradle, and boost state",
+          "[core][operation-mode][nx1][sdk16]") {
+    OperationModeTestFixture fixture{Settings::ConsoleMode::Handheld};
+
+    auto applet = std::make_shared<Service::AM::Applet>(
+        fixture.system, std::make_unique<Service::Process>(fixture.system), true);
+    applet->type = Service::AM::AppletType::Application;
+    auto csg = std::make_shared<Service::AM::ICommonStateGetter>(fixture.system, applet);
+
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 2); // GetThisAppletKind
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] ==
+              static_cast<u32>(Service::AM::AppletKind::Application));
+    }
+
+    applet->type = Service::AM::AppletType::LibraryApplet;
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 2);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] ==
+              static_cast<u32>(Service::AM::AppletKind::LibraryApplet));
+    }
+
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 7); // GetCradleStatus
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 0U);
+    }
+
+    Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Docked);
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 7);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 1U);
+    }
+
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 90, {1U}); // SetPerformanceConfigurationChangedNotification
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(applet->performance_configuration_changed_notification_enabled);
+    }
+
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 91); // GetCurrentPerformanceConfiguration
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] ==
+              static_cast<u32>(Service::APM::PerformanceConfiguration::Config7));
+    }
+
+    // SetCpuBoostMode(FastLoad = 1) -> Config13, then CancelCpuBoostMode -> Config7
+    REQUIRE(fixture.InvokeCmif(*csg, 66, {1U}).result.IsSuccess());
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 91);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] ==
+              static_cast<u32>(Service::APM::PerformanceConfiguration::Config13));
+    }
+
+    REQUIRE(fixture.InvokeCmif(*csg, 67).result.IsSuccess()); // CancelCpuBoostMode
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 91);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] ==
+              static_cast<u32>(Service::APM::PerformanceConfiguration::Config7));
+    }
+}
+
+TEST_CASE("ISelfController SDK 16.2 commands persist state and bound idle detection mode",
+          "[core][operation-mode][nx1][sdk16]") {
+    OperationModeTestFixture fixture{Settings::ConsoleMode::Handheld};
+
+    auto applet = std::make_shared<Service::AM::Applet>(
+        fixture.system, std::make_unique<Service::Process>(fixture.system), true);
+    applet->program_id = 0x01008CF01BAAC000ULL;
+
+    auto csg = std::make_shared<Service::AM::ICommonStateGetter>(fixture.system, applet);
+    auto self = std::make_shared<Service::AM::ISelfController>(
+        fixture.system, applet, &*fixture.process);
+
+    {
+        const auto resp = fixture.InvokeCmif(*self, 21); // GetScreenShotProgramId
+        REQUIRE(resp.result.IsSuccess());
+        u64 pid{};
+        std::memcpy(&pid, &resp.words[resp.sfco_index + 4], sizeof(pid));
+        CHECK(pid == 0x01008CF01BAAC000ULL);
+    }
+
+    // SetControllerFirmwareUpdateSection <-> IsInControllerFirmwareUpdateSection
+    REQUIRE(fixture.InvokeCmif(*self, 17, {1U}).result.IsSuccess());
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 55);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 1U);
+    }
+    REQUIRE(fixture.InvokeCmif(*self, 17, {0U}).result.IsSuccess());
+    {
+        const auto resp = fixture.InvokeCmif(*csg, 55);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 0U);
+    }
+
+    // IdleTimeDetectionExtension round-trips 0..2 and rejects out-of-range values (> 2)
+    for (const u32 mode : {0U, 1U, 2U}) {
+        REQUIRE(fixture.InvokeCmif(*self, 62, {mode}).result.IsSuccess());
+        const auto resp = fixture.InvokeCmif(*self, 63);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] == mode);
+    }
+    REQUIRE(fixture.InvokeCmif(*self, 62, {99U}).result.IsSuccess());
+    {
+        const auto resp = fixture.InvokeCmif(*self, 63);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] <= 2U);
+    }
+
+    REQUIRE(fixture.InvokeCmif(*self, 18, {1U}).result.IsSuccess());
+    CHECK(applet->handling_capture_button_short_pressed_message_enabled_for_applet);
+
+    REQUIRE(fixture.InvokeCmif(*self, 20, {7U}).result.IsSuccess());
+    CHECK(applet->desirable_keyboard_layout == 7U);
+
+    REQUIRE(fixture.InvokeCmif(*self, 66).result.IsSuccess()); // GetCurrentIlluminance
+    REQUIRE(fixture.InvokeCmif(*self, 71).result.IsSuccess()); // GetCurrentIlluminanceEx
+
+    self.reset();
+    csg.reset();
+    applet.reset();
+}
+
+TEST_CASE("IApplicationFunctions and IPrepoService SDK 16.2 commands succeed with expected replies",
+          "[core][operation-mode][nx1][sdk16]") {
+    OperationModeTestFixture fixture{Settings::ConsoleMode::Handheld};
+    auto applet = std::make_shared<Service::AM::Applet>(
+        fixture.system, std::make_unique<Service::Process>(fixture.system), true);
+
+    auto app_fn = std::make_shared<Service::AM::IApplicationFunctions>(fixture.system, applet);
+    REQUIRE(fixture.InvokeCmif(*app_fn, 124, {1U}).result.IsSuccess());
+    CHECK(applet->application_all_thread_dump_on_crash_enabled);
+
+    REQUIRE(fixture.InvokeCmif(*app_fn, 131, {1000U, 0U}).result.IsSuccess());
+    CHECK(applet->gpu_error_abort_delay_ns == 1000);
+
+    REQUIRE(fixture.InvokeCmif(*app_fn, 170, {1U}).result.IsSuccess());
+    CHECK(applet->hdcp_authentication_activated);
+
+    {
+        const auto resp = fixture.InvokeCmif(*app_fn, 200); // GetLastApplicationExitReason
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] == 0U);
+    }
+
+    auto prepo = Service::PlayReport::CreatePlayReportService("prepo:u", fixture.system);
+    REQUIRE(fixture.InvokeCmif(*prepo, 30100).result.IsSuccess()); // ClearStorage
+    REQUIRE(fixture.InvokeCmif(*prepo, 30200).result.IsSuccess()); // ClearStatistics
+    {
+        const auto resp = fixture.InvokeCmif(*prepo, 30300); // GetStorageUsage
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] == 0U);
+        CHECK(resp.words[resp.sfco_index + 6] == 0U);
+    }
+    REQUIRE(fixture.InvokeCmif(*prepo, 30500).result.IsSuccess()); // GetLastUploadError
+
+    {
+        const auto resp = fixture.InvokeCmif(*prepo, 40100); // IsUserAgreementCheckEnabled
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 0U);
+    }
+    REQUIRE(fixture.InvokeCmif(*prepo, 40101, {1U}).result.IsSuccess()); // SetUserAgreementCheckEnabled
+    {
+        const auto resp = fixture.InvokeCmif(*prepo, 40100);
+        REQUIRE(resp.result.IsSuccess());
+        CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 1U);
     }
 }

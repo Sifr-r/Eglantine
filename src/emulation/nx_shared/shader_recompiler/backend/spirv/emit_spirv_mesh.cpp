@@ -207,24 +207,25 @@ void ComputeMeshEpilogue(EmitContext& ctx) {
             copy();
         }
     }
-    // Primitive p: its three vertex indices, or 0 0 0 (a degenerate triangle) past the count.
+    // Unused primitive slots carry a sentinel so even point-list draws can discard them.
+    const u32 corners{mesh.PrimitiveVertices()};
     const Id index_base{ctx.OpIAdd(ctx.U32[1], block, ctx.Const(vertex_words))};
     for (u32 first = 0; first < mesh.max_primitives; first += threads) {
         const Id primitive{ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first))};
         const auto write = [&] {
             const Id used{ctx.OpULessThan(ctx.U1, primitive, count)};
-            const Id byte{ctx.OpIAdd(ctx.U32[1], ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(3U)),
+            const Id byte{ctx.OpIAdd(ctx.U32[1], ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(corners)),
                                      ctx.Const(4U))};
             const Id destination{ctx.OpIAdd(
-                ctx.U32[1], index_base, ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(3U)))};
-            for (u32 element = 0; element < 3; ++element) {
+                ctx.U32[1], index_base, ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(corners)))};
+            for (u32 element = 0; element < corners; ++element) {
                 const Id map_index{
                     Clamped(ctx, ctx.OpIAdd(ctx.U32[1], byte, ctx.Const(element)),
                             ctx.mesh_map_bytes)};
                 const Id value{ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, map_index))};
                 ctx.OpStore(
                     OutputWord(ctx, ctx.OpIAdd(ctx.U32[1], destination, ctx.Const(element))),
-                    ctx.OpSelect(ctx.U32[1], used, value, ctx.u32_zero_value));
+                    ctx.OpSelect(ctx.U32[1], used, value, ctx.Const(~0U)));
             }
         };
         if (first + threads > mesh.max_primitives) {
@@ -460,7 +461,7 @@ void EmitMeshEpilogue(EmitContext& ctx) {
 }
 
 std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo& mesh, u32 binding,
-                                         u32 args_binding, bool convert_depth) {
+                                         u32 args_binding, bool convert_depth, float fixed_point_size) {
     Sirit::Module module{profile.supported_spirv};
     module.AddCapability(spv::Capability::Shader);
     module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
@@ -511,6 +512,12 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     const Id position{module.AddGlobalVariable(output_vec4, spv::StorageClass::Output)};
     module.Decorate(position, spv::Decoration::BuiltIn, spv::BuiltIn::Position);
     interfaces.push_back(position);
+    Id point_size{};
+    if (mesh.topology == 0) {
+        point_size = module.AddGlobalVariable(output_f32, spv::StorageClass::Output);
+        module.Decorate(point_size, spv::Decoration::BuiltIn, spv::BuiltIn::PointSize);
+        interfaces.push_back(point_size);
+    }
     std::array<Id, IR::NUM_GENERICS> generics{};
     for (const u32 line : mesh.vertex_lines) {
         const IR::Attribute attribute{line};
@@ -540,11 +547,10 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     };
     const u32 vertex_lines{static_cast<u32>(mesh.vertex_lines.size())};
     const u32 max_primitives{(std::max)(mesh.max_primitives, 1U)};
-    // Vertex i of the draw: corner i % 3 of primitive slot i / 3, which belongs to workgroup
-    // slot / max_primitives.
+    const Id corners{constant(mesh.PrimitiveVertices())};
     const Id draw_vertex{module.OpBitcast(u32_type, module.OpLoad(s32_type, vertex_index))};
-    const Id slot{module.OpUDiv(u32_type, draw_vertex, constant(3))};
-    const Id corner{module.OpUMod(u32_type, draw_vertex, constant(3))};
+    const Id slot{module.OpUDiv(u32_type, draw_vertex, corners)};
+    const Id corner{module.OpUMod(u32_type, draw_vertex, corners)};
     const Id workgroup{module.OpUDiv(u32_type, slot, constant(max_primitives))};
     const Id primitive{module.OpUMod(u32_type, slot, constant(max_primitives))};
     Id block{module.OpIMul(u32_type, workgroup, constant(MeshEmulationBlockWords(mesh)))};
@@ -556,13 +562,17 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     }
     const Id index_word{module.OpIAdd(
         u32_type, module.OpIAdd(u32_type, block, constant(mesh.max_vertices * vertex_lines)),
-        module.OpIAdd(u32_type, module.OpIMul(u32_type, primitive, constant(3)), corner))};
-    const Id vertex{module.OpUMin(u32_type, load(index_word),
+        module.OpIAdd(u32_type, module.OpIMul(u32_type, primitive, corners), corner))};
+    const Id raw_index{load(index_word)};
+    const Id vertex{module.OpUMin(u32_type, raw_index,
                                   constant((std::max)(mesh.max_vertices, 1U) - 1))};
     const Id vertex_base{
         module.OpIAdd(u32_type, block, module.OpIMul(u32_type, vertex, constant(vertex_lines)))};
 
     module.OpStore(position, default_vec4);
+    if (Sirit::ValidId(point_size)) {
+        module.OpStore(point_size, module.Constant(f32_type, fixed_point_size));
+    }
     for (const Id generic : generics) {
         if (Sirit::ValidId(generic)) {
             module.OpStore(generic, default_vec4);
@@ -582,6 +592,8 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
             } else if (element == 3) {
                 position_w = value;
             }
+        } else if (attribute == IR::Attribute::PointSize && Sirit::ValidId(point_size)) {
+            module.OpStore(point_size, value);
         } else if (IR::IsGeneric(attribute)) {
             module.OpStore(module.OpAccessChain(output_f32,
                                                 generics[IR::GenericAttributeIndex(attribute)],
@@ -594,6 +606,14 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         const Id z{module.OpFMul(f32_type, module.OpFAdd(f32_type, position_z, position_w),
                                  module.Constant(f32_type, 0.5f))};
         module.OpStore(module.OpAccessChain(output_f32, position, constant(2)), z);
+    }
+    // Move every corner of an unused slot beyond the right clip plane.
+    const std::array<Id, 4> clipped{module.Constant(f32_type, 2.0f), zero_f, zero_f, one_f};
+    const Id unused{module.OpIEqual(module.TypeBool(), raw_index, constant(~0U))};
+    // Select the scalar components for compatibility with SPIR-V before 1.4.
+    for (u32 component = 0; component < clipped.size(); ++component) {
+        const Id dst{module.OpAccessChain(output_f32, position, constant(component))};
+        module.OpStore(dst, module.OpSelect(f32_type, unused, clipped[component], module.OpLoad(f32_type, dst)));
     }
     module.OpReturn();
     module.OpFunctionEnd();

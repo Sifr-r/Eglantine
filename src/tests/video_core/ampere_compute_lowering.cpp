@@ -796,4 +796,41 @@ TEST_CASE("Ampere STG accepts bit 78 constant/cache-scope modifier", "[video_cor
     invalid.words[2] |= 0x10000U;
     CHECK_FALSE(LowerToMaxwell(std::array{invalid, Exit}));
 }
+
+TEST_CASE("Ampere cbuf I2F (0xb06) and SHFL (0x389) lower to Maxwell", "[video_core][ampere]") {
+    const auto find_maxwell = [](const auto& lowered, u64 opcode, u32 shift) -> u64 {
+        const auto it = std::ranges::find_if(
+            lowered.instructions, [&](u64 word) { return (word >> shift) == opcode; });
+        return it != lowered.instructions.end() ? *it : 0;
+    };
+
+    // I2F.S32 R7, c[0x0][0x20]: opcode 0xb06, dst=7, cbuf bank=0 offset=0x20 ((0x20 >> 2) << 6),
+    // signed bit (bit 74 = 0x400), 32-bit int -> F32 (0x00201000).
+    const Instruction i2f_cbuf{{0x00077b06U, (0x20U >> 2) << 6, 0x00201400U, 0x000fe200U}};
+    const auto lowered_i2f = LowerToMaxwell(std::array{i2f_cbuf, Exit});
+    INFO(lowered_i2f.error);
+    REQUIRE(lowered_i2f);
+    const u64 i2f = find_maxwell(lowered_i2f, 0x5cb, 52);
+    REQUIRE(i2f != 0);
+    CHECK((i2f & 0xffULL) == 7ULL);
+    CHECK(((i2f >> 13) & 1ULL) == 1ULL);
+
+    // SHFL.DOWN PT, R7, R4, 0x2, 0x1f: opcode 0x389, dst=7, src=4, lane_imm=1 (bit 80),
+    // clamp_imm=1 (bit 79), mode=2 (DOWN, bits 76..77), pred_out=7 (PT, bits 81..83).
+    const Instruction shfl389{
+        {0x04077389U, 0x2U | (0x1fU << 8), (2U << 12) | (1U << 15) | (1U << 16) | (7U << 17),
+         0x000fe200U}};
+    const auto lowered_shfl = LowerToMaxwell(std::array{shfl389, Exit});
+    INFO(lowered_shfl.error);
+    REQUIRE(lowered_shfl);
+    const u64 shfl = find_maxwell(lowered_shfl, 0xef1, 52);
+    REQUIRE(shfl != 0);
+    CHECK((shfl & 0xffULL) == 7ULL);
+    CHECK(((shfl >> 8) & 0xffULL) == 4ULL);
+    CHECK(((shfl >> 20) & 0x1fULL) == 2ULL);
+    CHECK(((shfl >> 28) & 1ULL) == 1ULL);
+    CHECK(((shfl >> 29) & 1ULL) == 1ULL);
+    CHECK(((shfl >> 30) & 3ULL) == 2ULL);
+    CHECK(((shfl >> 34) & 0x1fffULL) == 0x1fULL);
+}
 } // namespace

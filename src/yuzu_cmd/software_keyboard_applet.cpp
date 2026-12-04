@@ -44,6 +44,7 @@ void SoftwareKeyboardController::InitializeNormal(
             pending_events.push_back(CloseEvent{.request_id = req_id});
         }
         parameters = std::move(params);
+        submit_inline_callback = {};
         submit_normal_callback = std::move(callback);
         normal_active = false;
         normal_completed = false;
@@ -57,6 +58,51 @@ void SoftwareKeyboardController::InitializeNormal(
 
 void SoftwareKeyboardController::ShowNormal() {
     std::scoped_lock lk{mutex};
+    ShowLocked();
+}
+
+void SoftwareKeyboardController::InitializeInline(
+    Core::Frontend::KeyboardInitializeParameters params,
+    Core::Frontend::SoftwareKeyboardApplet::SubmitInlineCallback callback) {
+    InitializeNormal(std::move(params), {});
+    std::scoped_lock lk{mutex};
+    submit_inline_callback = std::move(callback);
+}
+
+void SoftwareKeyboardController::ShowInline(const Core::Frontend::InlineAppearParameters& appear) {
+    std::scoped_lock lk{mutex};
+    if (!submit_inline_callback || normal_active) {
+        return;
+    }
+    parameters.max_text_length = appear.max_text_length;
+    parameters.min_text_length = appear.min_text_length;
+    parameters.enable_return_button = appear.enable_return_button;
+    parameters.disable_cancel_button = appear.disable_cancel_button;
+    ShowLocked();
+}
+
+void SoftwareKeyboardController::SetInlineText(Core::Frontend::InlineTextParameters text) {
+    std::scoped_lock lk{mutex};
+    if (!submit_inline_callback || parameters.initial_text == text.input_text) {
+        return;
+    }
+    parameters.initial_text = std::move(text.input_text);
+    if (normal_active) {
+        // A new generation rejects host edits queued before the guest replaced its draft.
+        ShowLocked();
+    }
+}
+
+void SoftwareKeyboardController::HideInline() {
+    std::scoped_lock lk{mutex};
+    if (normal_active && submit_inline_callback) {
+        pending_events.push_back(CloseEvent{.request_id = active_request_id});
+        normal_active = false;
+        normal_completed = true;
+    }
+}
+
+void SoftwareKeyboardController::ShowLocked() {
     const std::uint32_t max_len =
         parameters.max_text_length > 0 && parameters.max_text_length <= kDefaultMaxTextLength
             ? parameters.max_text_length
@@ -81,6 +127,7 @@ void SoftwareKeyboardController::ShowNormal() {
         .password = parameters.password_mode == Service::AM::Frontend::SwkbdPasswordMode::Enabled,
         .multiline = parameters.enable_return_button,
         .disable_cancel = parameters.disable_cancel_button,
+        .inline_mode = static_cast<bool>(submit_inline_callback),
     };
     pending_events.push_back(ShowEvent{.params = std::move(show)});
 }
@@ -106,6 +153,7 @@ void SoftwareKeyboardController::ShowTextCheck(
 
 void SoftwareKeyboardController::ExitNormal() {
     std::scoped_lock lk{mutex};
+    submit_inline_callback = {};
     if (!normal_active && normal_completed) {
         return;
     }
@@ -142,9 +190,10 @@ void SoftwareKeyboardController::CloseNormal() {
 }
 
 bool SoftwareKeyboardController::Submit(std::uint64_t request_id, std::string_view utf8_text,
-                                        bool confirmed, std::string& error) {
+                                        bool confirmed, std::string& error, bool edit) {
     std::u16string utf16_text = Common::UTF8ToUTF16(utf8_text);
     Core::Frontend::SoftwareKeyboardApplet::SubmitNormalCallback callback;
+    Core::Frontend::SoftwareKeyboardApplet::SubmitInlineCallback inline_callback;
     bool effective_confirmed = false;
     {
         std::scoped_lock lk{mutex};
@@ -161,7 +210,11 @@ bool SoftwareKeyboardController::Submit(std::uint64_t request_id, std::string_vi
                 ? parameters.max_text_length
                 : kDefaultMaxTextLength;
         const std::uint32_t min_len = std::min(parameters.min_text_length, max_len);
-        if (utf16_text.size() < min_len) {
+        if (edit && !submit_inline_callback) {
+            error = "An edit requires an inline software keyboard request";
+            return false;
+        }
+        if (!edit && utf16_text.size() < min_len) {
             error = fmt::format("Input must be at least {} characters", min_len);
             return false;
         }
@@ -175,7 +228,18 @@ bool SoftwareKeyboardController::Submit(std::uint64_t request_id, std::string_vi
         }
 
         effective_confirmed = confirmed && awaiting_confirm;
-        if (effective_confirmed) {
+        if (submit_inline_callback) {
+            if (edit && utf16_text == parameters.initial_text) {
+                return true;
+            }
+            inline_callback = submit_inline_callback;
+            parameters.initial_text = utf16_text;
+            if (!edit) {
+                normal_active = false;
+                normal_completed = true;
+                pending_events.push_back(CloseEvent{.request_id = request_id});
+            }
+        } else if (effective_confirmed) {
             normal_active = false;
             normal_completed = true;
             awaiting_text_check = false;
@@ -188,7 +252,12 @@ bool SoftwareKeyboardController::Submit(std::uint64_t request_id, std::string_vi
             callback = submit_normal_callback;
         }
     }
-    if (callback) {
+    if (inline_callback) {
+        const auto cursor = static_cast<s32>(utf16_text.size());
+        inline_callback(edit ? Service::AM::Frontend::SwkbdReplyType::ChangedString
+                             : Service::AM::Frontend::SwkbdReplyType::DecidedEnter,
+                        std::move(utf16_text), cursor);
+    } else if (callback) {
         callback(Service::AM::Frontend::SwkbdResult::Ok, std::move(utf16_text),
                  effective_confirmed);
     }
@@ -197,6 +266,8 @@ bool SoftwareKeyboardController::Submit(std::uint64_t request_id, std::string_vi
 
 bool SoftwareKeyboardController::Cancel(std::uint64_t request_id, std::string& error) {
     Core::Frontend::SoftwareKeyboardApplet::SubmitNormalCallback callback;
+    Core::Frontend::SoftwareKeyboardApplet::SubmitInlineCallback inline_callback;
+    std::u16string draft;
     {
         std::scoped_lock lk{mutex};
         if (!normal_active || normal_completed || request_id != active_request_id) {
@@ -212,9 +283,14 @@ bool SoftwareKeyboardController::Cancel(std::uint64_t request_id, std::string& e
         awaiting_text_check = false;
         awaiting_confirm = false;
         callback = std::move(submit_normal_callback);
+        inline_callback = submit_inline_callback;
+        draft = parameters.initial_text;
         pending_events.push_back(CloseEvent{.request_id = request_id});
     }
-    if (callback) {
+    if (inline_callback) {
+        const auto cursor = static_cast<s32>(draft.size());
+        inline_callback(Service::AM::Frontend::SwkbdReplyType::DecidedCancel, std::move(draft), cursor);
+    } else if (callback) {
         callback(Service::AM::Frontend::SwkbdResult::Cancel, u"", true);
     }
     return true;
@@ -256,6 +332,7 @@ void SoftwareKeyboardController::DrainSdlEvents(SDL_Window* window) {
     for (const auto& event : events) {
         if (const auto* show = std::get_if<ShowEvent>(&event)) {
             sdl_open = true;
+            sdl_inline = show->params.inline_mode;
             sdl_request_id = show->params.request_id;
             sdl_header = show->params.header_text.empty() ? "Software Keyboard"
                                                           : show->params.header_text;
@@ -356,6 +433,7 @@ void SoftwareKeyboardController::AppendSdlUtf8(std::string_view text) {
         }
         sdl_draft = std::move(candidate);
     }
+    PublishSdlEdit();
     sdl_status_note.clear();
     if (sdl_text_check && sdl_text_check->first == Gpui::SwkbdTextCheckKind::Confirm) {
         sdl_text_check.reset();
@@ -370,9 +448,19 @@ void SoftwareKeyboardController::PopSdlLastCodepoint() {
             break;
         }
     }
+    PublishSdlEdit();
     sdl_status_note.clear();
     if (sdl_text_check && sdl_text_check->first == Gpui::SwkbdTextCheckKind::Confirm) {
         sdl_text_check.reset();
+    }
+}
+
+void SoftwareKeyboardController::PublishSdlEdit() {
+    if (sdl_inline) {
+        std::string error;
+        if (!Submit(sdl_request_id, sdl_draft, false, error, true)) {
+            LOG_DEBUG(Frontend, "Inline keyboard edit rejected: {}", error);
+        }
     }
 }
 
@@ -450,16 +538,13 @@ void HostSoftwareKeyboardApplet::Close() const {
     if (controller) {
         controller->CloseNormal();
     }
-    inline_fallback.Close();
 }
 
 void HostSoftwareKeyboardApplet::InitializeKeyboard(
     bool is_inline, Core::Frontend::KeyboardInitializeParameters initialize_parameters,
     SubmitNormalCallback submit_normal_callback_, SubmitInlineCallback submit_inline_callback_) {
-    is_inline_mode = is_inline;
-    if (is_inline) {
-        inline_fallback.InitializeKeyboard(true, std::move(initialize_parameters), {},
-                                           std::move(submit_inline_callback_));
+    if (controller && is_inline) {
+        controller->InitializeInline(std::move(initialize_parameters), std::move(submit_inline_callback_));
         return;
     }
     if (controller) {
@@ -484,23 +569,25 @@ void HostSoftwareKeyboardApplet::ShowTextCheckDialog(
 
 void HostSoftwareKeyboardApplet::ShowInlineKeyboard(
     Core::Frontend::InlineAppearParameters appear_parameters) const {
-    inline_fallback.ShowInlineKeyboard(std::move(appear_parameters));
+    if (controller) {
+        controller->ShowInline(appear_parameters);
+    }
 }
 
 void HostSoftwareKeyboardApplet::HideInlineKeyboard() const {
-    inline_fallback.HideInlineKeyboard();
+    if (controller) {
+        controller->HideInline();
+    }
 }
 
 void HostSoftwareKeyboardApplet::InlineTextChanged(
     Core::Frontend::InlineTextParameters text_parameters) const {
-    inline_fallback.InlineTextChanged(std::move(text_parameters));
+    if (controller) {
+        controller->SetInlineText(std::move(text_parameters));
+    }
 }
 
 void HostSoftwareKeyboardApplet::ExitKeyboard() const {
-    if (is_inline_mode) {
-        inline_fallback.ExitKeyboard();
-        return;
-    }
     if (controller) {
         controller->ExitNormal();
     }

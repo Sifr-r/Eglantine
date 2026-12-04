@@ -467,7 +467,7 @@ TEST_CASE("Direct SM86 FFI error paths, atomics/shfl/vote/f2i, and register boun
         make_c(Sm86UldcU64(4U, 0U, 0x160U)),
         make_c(Sm86MovImm(1U, 0x3fc00000U)), // 1.5f
         // F2I.ROUND.S32 R2, R1
-        EglAmpereInstruction{{0x305U | (7U << 12) | (2U << 16), 1U, 0x00000100U | (2U << 11), 0U}},
+        EglAmpereInstruction{{0x305U | (7U << 12) | (2U << 16), 1U, 0x00200100U | (2U << 11), 0U}},
         // ATOMG.E.EXCH.U32 R3, [UR4], R2
         EglAmpereInstruction{{0x9a8U | (7U << 12) | (3U << 16) | (255U << 24), 2U,
                               0x081ee140U | 4U | (8U << 23), 0U}},
@@ -529,5 +529,62 @@ TEST_CASE("Direct SM86 FFI error paths, atomics/shfl/vote/f2i, and register boun
     CHECK(rich_out.fallback_to_maxwell == 1U);
     CHECK(rich_out.error == nullptr);
     egl_ampere_spirv_free(&rich_out);
+}
+
+TEST_CASE("Direct SM86 FFI Phase 2 textures, surfaces, LDSM, and MOVM",
+          "[ampere][ampere-direct-spirv]") {
+    const auto make_c = [](Shader::Ampere::Instruction i) {
+        return EglAmpereInstruction{{i.words[0], i.words[1], i.words[2], i.words[3]}};
+    };
+    const std::array<EglAmpereInstruction, 12> phase2_code{{
+        make_c(Sm86UldcU64(4U, 0U, 0x160U)),
+        make_c(Sm86MovImm(2U, 0U)),
+        // MOVM R3, R2
+        EglAmpereInstruction{{0x23aU | (7U << 12) | (3U << 16) | (2U << 24), 0U, 0U, 0U}},
+        // LDSM.16.M88.2 R4, [R2 + 0x20]
+        EglAmpereInstruction{{0x83bU | (7U << 12) | (4U << 16) | (2U << 24), 0x20U << 8, 1U << 8, 0U}},
+        // TEX.2D R6, R2, R3, c[0][0x20*4], mask=0xf, lod_mode=1
+        EglAmpereInstruction{{0xb60U | (7U << 12) | (6U << 16) | (2U << 24),
+                              3U | (0x20U << 8) | (1U << 29), 255U | (0xfU << 8) | (7U << 17) | (1U << 23), 0U}},
+        // SULD.P.2D R10, [R2], c[0][0x30*4], channels=0xf
+        EglAmpereInstruction{{0xb97U | (7U << 12) | (10U << 16) | (2U << 24),
+                              (0x30U << 8) | (3U << 29), 0x001e0000U | (0xfU << 8), 0U}},
+        // SUST.P.2D [R2], R10, c[0][0x34*4], channels=0xf
+        EglAmpereInstruction{{0xb9bU | (7U << 12) | (2U << 24),
+                              10U | (0x34U << 8) | (3U << 29), 0x00100000U | (0xfU << 8), 0U}},
+        make_c(Sm86StgUr(3U, 255U, 4U, 0U)),
+        make_c(Sm86StgUr(4U, 255U, 4U, 4U)),
+        make_c(Sm86StgUr(6U, 255U, 4U, 8U)),
+        make_c(Sm86StgUr(10U, 255U, 4U, 12U)),
+        make_c(Sm86Exit()),
+    }};
+
+    EglSpirvCompileInput in{};
+    in.stage = EGL_SPIRV_STAGE_COMPUTE;
+    in.texture_bound = ~0U;
+    in.program_key = 0xface0003ULL;
+    in.code = phase2_code.data();
+    in.code_count = phase2_code.size();
+    in.workgroup_size[0] = 32U;
+    in.workgroup_size[1] = 1U;
+    in.workgroup_size[2] = 1U;
+    in.shared_memory_size = 256U;
+    in.profile = MakeSpirv16Profile(true);
+    in.profile.support_typeless_image_loads = 1U;
+
+    EglSpirvCompileOutput out{};
+    REQUIRE(egl_ampere_spirv_compile(&in, &out) == 0);
+    CHECK(out.fallback_to_maxwell == 0U);
+    CHECK(out.info.texture_descriptor_count == 1U);
+    CHECK(out.info.image_descriptor_count == 2U);
+    CHECK(out.info.uses_typeless_image_reads == 1U);
+    CHECK(out.info.uses_typeless_image_writes == 1U);
+    CHECK(out.updated_bindings.texture_scaling_index == 1U);
+    CHECK(out.updated_bindings.image_scaling_index == 2U);
+    const auto ops = ParseAndVerifySpirv16(out.spirv_words, out.word_count, 32U);
+    CHECK(std::any_of(ops.begin(), ops.end(), [](const ParsedSpirvOp& op) { return op.opcode == 88U; }));
+    CHECK(std::any_of(ops.begin(), ops.end(), [](const ParsedSpirvOp& op) { return op.opcode == 98U; }));
+    CHECK(std::any_of(ops.begin(), ops.end(), [](const ParsedSpirvOp& op) { return op.opcode == 99U; }));
+    egl_ampere_spirv_free(&out);
 }
 #endif

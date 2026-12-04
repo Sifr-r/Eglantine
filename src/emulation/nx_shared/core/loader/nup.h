@@ -56,6 +56,9 @@ public:
     ResultStatus ReadProgramMetadata(Core::System& system,
                                      FileSys::ProgramMetadata& out_metadata) override;
 
+    std::vector<u64> GetAddonTitleIds() const;
+    FileSys::VirtualFile ReadAddonRomFS(u64 addon_title_id) const;
+
 private:
     std::unique_ptr<FileSys::NupContainer> nup;
     std::unique_ptr<AppLoader> secondary_loader;

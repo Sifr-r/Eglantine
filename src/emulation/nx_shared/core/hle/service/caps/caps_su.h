@@ -44,6 +44,12 @@ private:
         const InLargeData<ApplicationData, BufferAttr_HipcMapAlias> app_data_buffer,
         const InBuffer<BufferAttr_HipcMapTransferAllowsNonSecure | BufferAttr_HipcMapAlias>
             image_data_buffer);
+    Result SaveScreenShotEx2(
+        Out<ApplicationAlbumEntry> out_entry, const ScreenShotAttribute& attribute,
+        AlbumReportOption report_option, AppletResourceUserId aruid,
+        const InLargeData<UserIdList, BufferAttr_HipcMapAlias> user_id_list_buffer,
+        const InBuffer<BufferAttr_HipcMapTransferAllowsNonSecure | BufferAttr_HipcMapAlias>
+            image_data_buffer);
 
     std::shared_ptr<AlbumManager> manager;
 };

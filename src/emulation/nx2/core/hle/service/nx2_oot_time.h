@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 
 #include "common/common_types.h"
@@ -35,6 +36,33 @@ inline constexpr u64 SixtyOffset = 0x3C461F8;
 inline constexpr u32 SixtyFloatBits = 0x42700000; // 60.0f
 inline constexpr u64 HookOffset = 0x6E6CC4;
 inline constexpr u32 HookInstruction = 0x14D57D48; // b 0x3c461e4
+
+// Base v1.0.0 (build ID 33FA6C2C23848282A77E8B88A0A93F4887C55920)
+inline constexpr u64 DeltaOffsetV1 = 0x3BE6860;
+inline constexpr u64 LoadDeltaOffsetV1 = 0x3BE6864;
+inline constexpr u32 LoadDeltaInstructionV1 = 0x1CFFFFE8; // ldr s8, 0x3be6860
+inline constexpr u64 LoadSixtyOffsetV1 = 0x3BE6868;
+inline constexpr u32 LoadSixtyInstructionV1 = 0x1C000080; // ldr s0, 0x3be6878
+inline constexpr u64 ScaleBaseOffsetV1 = 0x3BE686C;
+inline constexpr u32 ScaleBaseInstructionV1 = 0x1E201821; // fdiv s1, s1, s0
+inline constexpr u64 ApplyScaleOffsetV1 = 0x3BE6870;
+inline constexpr u32 ApplyScaleInstructionV1 = 0x1E210908; // fmul s8, s8, s1
+inline constexpr u64 ReturnOffsetV1 = 0x3BE6874;
+inline constexpr u32 ReturnInstructionV1 = 0x172B3C66; // b 0x6b5a0c
+inline constexpr u64 SixtyOffsetV1 = 0x3BE6878;
+inline constexpr u64 HookOffsetV1 = 0x6B5A08;
+inline constexpr u32 HookInstructionV1 = 0x14D4C397; // b 0x3be6864
+
+struct PatchVariant {
+    u64 delta_offset;
+    u64 hook_offset;
+    u32 hook_instruction;
+};
+
+inline constexpr std::array<PatchVariant, 2> Variants{{
+    {DeltaOffset, HookOffset, HookInstruction},
+    {DeltaOffsetV1, HookOffsetV1, HookInstructionV1},
+}};
 
 /// Scales a 60 Hz frame delta by the game's active base rate (`s1`: 60.0f or 30.0f).
 [[nodiscard]] constexpr float ScaleStepForBaseRate(float delta, float base_rate) noexcept {

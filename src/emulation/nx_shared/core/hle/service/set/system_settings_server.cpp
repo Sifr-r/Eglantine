@@ -331,17 +331,31 @@ ISystemSettingsServer::ISystemSettingsServer(Core::System& system_)
         {210, nullptr, "SetHearingProtectionSafeguardRemainingTime"},
         {221, nullptr, "GetForceMonauralOutputFlag"}, //17.0.0+
         {222, nullptr, "SetForceMonauralOutputFlag"}, //17.0.0+
+        {243, &ISystemSettingsServer::StubReplyZeroed, "Unknown243"}, //20.0.0+
+        {244, &ISystemSettingsServer::StubReplyZeroed, "Unknown244"}, //20.0.0+
+        {245, &ISystemSettingsServer::StubReplyZeroed, "Unknown245"}, //20.0.0+
+        {246, &ISystemSettingsServer::StubReplyZeroed, "Unknown246"}, //20.0.0+
         {251, nullptr, "GetAccountIdentificationSettings"}, //18.0.0+
         {252, nullptr, "SetAccountIdentificationSettings"}, //18.0.0+
         {263, nullptr, "AcquireVphymDirtyFlagEventHandle"}, //20.0.0+
         {264, nullptr, "GetVphymDirtyFlags"}, //20.0.0+
-        {282, nullptr, "ConvertToProductModel"}, //20.0.0+
-        {283, nullptr, "ConvertToProductModelName"}, //20.0.0+
+        {282, &ISystemSettingsServer::StubReplyZeroed, "ConvertToProductModel"}, //20.0.0+
+        {283, &ISystemSettingsServer::StubReplyZeroed, "ConvertToProductModelName"}, //20.0.0+
         {289, nullptr, "GetDefaultAccountIdentificationFlagSet"}, //20.0.0+
+        {290, &ISystemSettingsServer::StubReplyZeroed, "Unknown290"}, //20.0.0+
+        {291, &ISystemSettingsServer::StubReplyZeroed, "Unknown291"}, //20.0.0+
+        {298, C<&ISystemSettingsServer::GetUnknown298>, "Unknown298"}, //20.0.0+
+        {299, C<&ISystemSettingsServer::SetUnknown298>, "Unknown299"}, //20.0.0+
         {300, nullptr, "AcquirePushNotificationDirtyFlagEventHandle"}, //20.0.0+
         {301, nullptr, "GetPushNotificationDirtyFlags"}, //20.0.0+
+        {302, &ISystemSettingsServer::StubReplyZeroed, "Unknown302"}, //20.0.0+
+        {303, &ISystemSettingsServer::StubReplyZeroed, "Unknown303"}, //20.0.0+
+        {304, &ISystemSettingsServer::StubReplyZeroed, "Unknown304"}, //20.0.0+
+        {305, &ISystemSettingsServer::StubReplyZeroed, "Unknown305"}, //20.0.0+
         {306, nullptr, "GetPinCodeReregistrationGuideAccounts"}, //20.0.0+
         {307, nullptr, "SetPinCodeReregistrationGuideAccounts"}, //20.0.0+
+        {308, &ISystemSettingsServer::StubReplyZeroed, "Unknown308"}, //20.0.0+
+        {309, &ISystemSettingsServer::StubReplyZeroed, "Unknown309"}, //20.0.0+
         {315, C<&ISystemSettingsServer::GetHttpAuthConfigs>, "GetHttpAuthConfigs"}, //21.0.0+
         {319, C<&ISystemSettingsServer::GetAccountUserSettings>, "GetAccountUserSettings"}, //21.0.0+
         {320, nullptr, "SetAccountUserSettings"}, //21.0.0+
@@ -1505,6 +1519,20 @@ Result ISystemSettingsServer::GetDefaultAccountUserSettings(Out<AccountUserSetti
     LOG_WARNING(Service_SET, "(STUBBED) called");
 
     *out_settings = {};
+    R_SUCCEED();
+}
+
+Result ISystemSettingsServer::GetUnknown298(Out<f32> out_value) {
+    LOG_DEBUG(Service_SET, "called, value={}", m_unknown_298);
+
+    *out_value = m_unknown_298;
+    R_SUCCEED();
+}
+
+Result ISystemSettingsServer::SetUnknown298(f32 value) {
+    LOG_DEBUG(Service_SET, "called, value={}", value);
+
+    m_unknown_298 = value;
     R_SUCCEED();
 }
 

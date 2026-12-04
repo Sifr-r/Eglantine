@@ -44,7 +44,8 @@ void CheckPreset(const Settings::Values& settings, u64 program_id) {
     CHECK(settings.astc_recompression.GetValue() == Settings::AstcRecompression::Bc3);
     CHECK(settings.vram_usage_mode.GetValue() == Settings::VramUsageMode::Conservative);
     CHECK(settings.use_reactive_flushing.GetValue() ==
-          (program_id == Settings::OcarinaOfTimeProgramId));
+          (program_id == Settings::OcarinaOfTimeProgramId ||
+           program_id == Settings::StarFoxProgramId));
     CHECK(settings.vsync_mode.GetValue() == Settings::VSyncMode::FifoRelaxed);
     CHECK(settings.use_docked_mode.GetValue() == Settings::ConsoleMode::Docked);
     CHECK(settings.scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
@@ -110,8 +111,8 @@ TEST_CASE("A preset can override a subset of settings", "[game_presets]") {
 }
 
 TEST_CASE("Accepted recommended settings replace visible global preferences", "[game_presets]") {
-    const u64 program_id =
-        GENERATE(Settings::MarioKartWorldProgramId, Settings::OcarinaOfTimeProgramId);
+    const u64 program_id = GENERATE(Settings::MarioKartWorldProgramId,
+                                    Settings::OcarinaOfTimeProgramId, Settings::StarFoxProgramId);
     auto settings = std::make_unique<Settings::Values>();
     SetConflictingPreferences(*settings, false);
     const auto* preset = Settings::FindGamePreset(program_id);
@@ -125,8 +126,8 @@ TEST_CASE("Accepted recommended settings replace visible global preferences", "[
 }
 
 TEST_CASE("Game preset overrides saved settings for the session", "[game_presets]") {
-    const u64 program_id =
-        GENERATE(Settings::MarioKartWorldProgramId, Settings::OcarinaOfTimeProgramId);
+    const u64 program_id = GENERATE(Settings::MarioKartWorldProgramId,
+                                    Settings::OcarinaOfTimeProgramId, Settings::StarFoxProgramId);
     auto settings = std::make_unique<Settings::Values>();
     SetConflictingPreferences(*settings, false);
     SetConflictingPreferences(*settings, true);
@@ -155,8 +156,8 @@ TEST_CASE("Game preset does not change unrelated games", "[game_presets]") {
 }
 
 TEST_CASE("Declining a game preset preserves global and per-game preferences", "[game_presets]") {
-    const u64 program_id =
-        GENERATE(Settings::MarioKartWorldProgramId, Settings::OcarinaOfTimeProgramId);
+    const u64 program_id = GENERATE(Settings::MarioKartWorldProgramId,
+                                    Settings::OcarinaOfTimeProgramId, Settings::StarFoxProgramId);
     auto settings = std::make_unique<Settings::Values>();
     for (bool per_game : {false, true}) {
         SetConflictingPreferences(*settings, per_game);
@@ -252,4 +253,15 @@ TEST_CASE("Game tweaks refer to valid per-game settings", "[game_presets]") {
     }
     CHECK_FALSE(Settings::IsGameTweak("resolution_setup"));
     CHECK(Settings::FindGameTweaks(0) == nullptr);
+}
+
+TEST_CASE("Multithreaded performance settings default to enabled", "[game_presets]") {
+    auto settings = std::make_unique<Settings::Values>();
+    CHECK(settings->use_multi_core.GetDefault());
+    CHECK(settings->prefer_3d_vcache.GetDefault());
+    CHECK(settings->use_asynchronous_gpu_emulation.GetDefault());
+    CHECK(settings->use_asynchronous_shaders.GetDefault());
+    CHECK(settings->gpu_accuracy.GetDefault() == Settings::GpuAccuracy::Low);
+    CHECK(settings->current_gpu_accuracy == Settings::GpuAccuracy::Low);
+    CHECK(settings->async_presentation.GetDefault());
 }

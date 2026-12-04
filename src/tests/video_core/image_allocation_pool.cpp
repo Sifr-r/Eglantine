@@ -176,3 +176,105 @@ TEST_CASE("Image allocation pool bounds whole pinned memory blocks without doubl
     CHECK_FALSE(pool.Recycle(key, too_large, 1, 0, done, 303, 101));
     REQUIRE(too_large);
 }
+
+TEST_CASE("Image allocation pool maintains O(1) FIFO ordering, interleaved eviction, and block counts",
+          "[video_core][image_allocation_pool]") {
+    const auto key_a = ReusableImageAllocationKey(PlainImage()).value();
+    auto key_b = key_a;
+    ++key_b.size.width;
+    auto key_c = key_a;
+    ++key_c.size.height;
+    const auto done = [](u64) { return true; };
+
+    SECTION("Multi-key FIFO acquire ordering") {
+        ImageAllocationPool<std::unique_ptr<int>> pool{1000, 4, 10};
+        auto a1 = std::make_unique<int>(1);
+        auto b1 = std::make_unique<int>(2);
+        auto a2 = std::make_unique<int>(3);
+        REQUIRE(pool.Recycle(key_a, a1, 10, 0, done));
+        REQUIRE(pool.Recycle(key_b, b1, 10, 0, done));
+        REQUIRE(pool.Recycle(key_a, a2, 10, 0, done));
+
+        auto first_a = pool.Acquire(key_a);
+        REQUIRE(first_a);
+        CHECK(*first_a == 1);
+
+        auto second_a = pool.Acquire(key_a);
+        REQUIRE(second_a);
+        CHECK(*second_a == 3);
+        CHECK_FALSE(pool.Acquire(key_a));
+
+        auto first_b = pool.Acquire(key_b);
+        REQUIRE(first_b);
+        CHECK(*first_b == 2);
+        CHECK(pool.Size() == 0);
+        CHECK(pool.Bytes() == 0);
+    }
+
+    SECTION("Interleaved FIFO eviction keeps by_key consistent") {
+        ImageAllocationPool<std::unique_ptr<int>> pool{1000, 3, 10};
+        auto a1 = std::make_unique<int>(10);
+        auto b1 = std::make_unique<int>(20);
+        auto a2 = std::make_unique<int>(30);
+        auto c1 = std::make_unique<int>(40);
+        REQUIRE(pool.Recycle(key_a, a1, 10, 0, done));
+        REQUIRE(pool.Recycle(key_b, b1, 10, 0, done));
+        REQUIRE(pool.Recycle(key_a, a2, 10, 0, done));
+        REQUIRE(pool.Recycle(key_c, c1, 10, 0, done));
+        CHECK(pool.Evicted() == 1);
+        CHECK(pool.Size() == 3);
+
+        auto acquired_a = pool.Acquire(key_a);
+        REQUIRE(acquired_a);
+        CHECK(*acquired_a == 30);
+        CHECK_FALSE(pool.Acquire(key_a));
+
+        auto acquired_b = pool.Acquire(key_b);
+        REQUIRE(acquired_b);
+        CHECK(*acquired_b == 20);
+
+        auto acquired_c = pool.Acquire(key_c);
+        REQUIRE(acquired_c);
+        CHECK(*acquired_c == 40);
+        CHECK(pool.Size() == 0);
+    }
+
+    SECTION("Block reference counts across shared and distinct blocks") {
+        ImageAllocationPool<std::unique_ptr<int>> pool{200, 8, 10};
+        for (int i = 0; i < 4; ++i) {
+            auto res = std::make_unique<int>(i);
+            REQUIRE(pool.Recycle(key_a, res, 5, 0, done, 101, 60));
+        }
+        for (int i = 0; i < 2; ++i) {
+            auto res = std::make_unique<int>(10 + i);
+            REQUIRE(pool.Recycle(key_b, res, 7, 0, done, 202, 40));
+        }
+        CHECK(pool.Size() == 6);
+        CHECK(pool.Bytes() == 100);
+        CHECK(pool.AllocationBytes() == 34);
+
+        for (int i = 0; i < 3; ++i) {
+            auto res = pool.Acquire(key_a);
+            REQUIRE(res);
+            CHECK(*res == i);
+            CHECK(pool.Bytes() == 100);
+        }
+        auto last_a = pool.Acquire(key_a);
+        REQUIRE(last_a);
+        CHECK(*last_a == 3);
+        CHECK(pool.Bytes() == 40);
+        CHECK(pool.AllocationBytes() == 14);
+
+        auto first_b = pool.Acquire(key_b);
+        REQUIRE(first_b);
+        CHECK(*first_b == 10);
+        CHECK(pool.Bytes() == 40);
+
+        auto last_b = pool.Acquire(key_b);
+        REQUIRE(last_b);
+        CHECK(*last_b == 11);
+        CHECK(pool.Bytes() == 0);
+        CHECK(pool.AllocationBytes() == 0);
+        CHECK(pool.Size() == 0);
+    }
+}

@@ -39,11 +39,11 @@ ISelfController::ISelfController(Core::System& system_, std::shared_ptr<Applet> 
         {14, D<&ISelfController::SetRestartMessageEnabled>, "SetRestartMessageEnabled"},
         {15, D<&ISelfController::SetScreenShotAppletIdentityInfo>, "SetScreenShotAppletIdentityInfo"},
         {16, D<&ISelfController::SetOutOfFocusSuspendingEnabled>, "SetOutOfFocusSuspendingEnabled"},
-        {17, &ISelfController::StubReplyZeroed, "SetControllerFirmwareUpdateSection"},
-        {18, &ISelfController::StubReplyZeroed, "SetRequiresCaptureButtonShortPressedMessage"},
+        {17, D<&ISelfController::SetControllerFirmwareUpdateSection>, "SetControllerFirmwareUpdateSection"},
+        {18, D<&ISelfController::SetRequiresCaptureButtonShortPressedMessage>, "SetRequiresCaptureButtonShortPressedMessage"},
         {19, D<&ISelfController::SetAlbumImageOrientation>, "SetAlbumImageOrientation"},
-        {20, &ISelfController::StubReplyZeroed, "SetDesirableKeyboardLayout"},
-        {21, &ISelfController::StubReplyZeroed, "GetScreenShotProgramId"},
+        {20, D<&ISelfController::SetDesirableKeyboardLayout>, "SetDesirableKeyboardLayout"},
+        {21, D<&ISelfController::GetScreenShotProgramId>, "GetScreenShotProgramId"},
         {22, &ISelfController::StubReplyZeroed, "GetScreenShotAcdIndex"},
         {23, &ISelfController::StubReplyZeroed, "GetScreenShotApparentPlatform"},
         {24, &ISelfController::StubReplyZeroed, "GetScreenShotApplicationProperty"},
@@ -62,12 +62,12 @@ ISelfController::ISelfController(Core::System& system_, std::shared_ptr<Applet> 
         {63, D<&ISelfController::GetIdleTimeDetectionExtension>, "GetIdleTimeDetectionExtension"},
         {64, &ISelfController::StubReplyZeroed, "SetInputDetectionSourceSet"},
         {65, D<&ISelfController::ReportUserIsActive>, "ReportUserIsActive"},
-        {66, &ISelfController::StubReplyZeroed, "GetCurrentIlluminance"},
+        {66, D<&ISelfController::GetCurrentIlluminance>, "GetCurrentIlluminance"},
         {67, D<&ISelfController::IsIlluminanceAvailable>, "IsIlluminanceAvailable"},
         {68, D<&ISelfController::SetAutoSleepDisabled>, "SetAutoSleepDisabled"},
         {69, D<&ISelfController::IsAutoSleepDisabled>, "IsAutoSleepDisabled"},
         {70, &ISelfController::StubReplyZeroed, "ReportMultimediaError"},
-        {71, &ISelfController::StubReplyZeroed, "GetCurrentIlluminanceEx"},
+        {71, D<&ISelfController::GetCurrentIlluminanceEx>, "GetCurrentIlluminanceEx"},
         {72, D<&ISelfController::SetInputDetectionPolicy>, "SetInputDetectionPolicy"},
         {73, &ISelfController::StubReplyZeroed, "Unknown73"},
         {80, &ISelfController::StubReplyZeroed, "SetWirelessPriorityMode"},
@@ -244,12 +244,48 @@ Result ISelfController::SetOutOfFocusSuspendingEnabled(bool enabled) {
     R_SUCCEED();
 }
 
+Result ISelfController::SetControllerFirmwareUpdateSection(bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->in_controller_firmware_update_section = enabled;
+
+    R_SUCCEED();
+}
+
+Result ISelfController::SetRequiresCaptureButtonShortPressedMessage(bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->handling_capture_button_short_pressed_message_enabled_for_applet = enabled;
+
+    R_SUCCEED();
+}
+
 Result ISelfController::SetAlbumImageOrientation(
     Capture::AlbumImageOrientation album_image_orientation) {
     LOG_WARNING(Service_AM, "(STUBBED) called, orientation={}", album_image_orientation);
 
     std::scoped_lock lk{m_applet->lock};
     m_applet->album_image_orientation = album_image_orientation;
+
+    R_SUCCEED();
+}
+
+Result ISelfController::SetDesirableKeyboardLayout(u32 layout) {
+    LOG_DEBUG(Service_AM, "called, layout={}", layout);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->desirable_keyboard_layout = layout;
+
+    R_SUCCEED();
+}
+
+Result ISelfController::GetScreenShotProgramId(Out<u64> out_program_id) {
+    LOG_DEBUG(Service_AM, "called");
+
+    std::scoped_lock lk{m_applet->lock};
+    *out_program_id = m_applet->program_id;
 
     R_SUCCEED();
 }
@@ -316,7 +352,14 @@ Result ISelfController::OverrideAutoSleepTimeAndDimmingTime(s32 a, s32 b, s32 c,
 
 Result ISelfController::SetIdleTimeDetectionExtension(
     IdleTimeDetectionExtension idle_time_detection_extension) {
-    LOG_DEBUG(Service_AM, "(STUBBED) called extension={}", idle_time_detection_extension);
+    LOG_DEBUG(Service_AM, "called extension={}", idle_time_detection_extension);
+
+    if (static_cast<u32>(idle_time_detection_extension) >
+        static_cast<u32>(IdleTimeDetectionExtension::ExtendedUnsafe)) {
+        LOG_WARNING(Service_AM, "Ignoring invalid IdleTimeDetectionExtension={}",
+                    static_cast<u32>(idle_time_detection_extension));
+        R_SUCCEED();
+    }
 
     std::scoped_lock lk{m_applet->lock};
     m_applet->idle_time_detection_extension = idle_time_detection_extension;
@@ -367,9 +410,23 @@ Result ISelfController::IsAutoSleepDisabled(Out<bool> out_is_auto_sleep_disabled
     R_SUCCEED();
 }
 
+Result ISelfController::GetCurrentIlluminance(Out<f32> out_illuminance) {
+    LOG_DEBUG(Service_AM, "called");
+    *out_illuminance = 0.0f;
+    R_SUCCEED();
+}
+
 Result ISelfController::IsIlluminanceAvailable(Out<bool> out_is_illuminance_available) {
     LOG_WARNING(Service_AM, "(stubbed)");
     *out_is_illuminance_available = false;
+    R_SUCCEED();
+}
+
+Result ISelfController::GetCurrentIlluminanceEx(Out<bool> out_is_over_limit,
+                                                Out<f32> out_illuminance) {
+    LOG_DEBUG(Service_AM, "called");
+    *out_is_over_limit = false;
+    *out_illuminance = 0.0f;
     R_SUCCEED();
 }
 

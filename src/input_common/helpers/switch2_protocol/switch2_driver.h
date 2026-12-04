@@ -46,7 +46,6 @@ public:
     [[nodiscard]] bool IsCalibrating() const;
 
     void SetHorizontalHold(bool horizontal);
-    [[nodiscard]] bool IsHorizontalHold() const;
 
     [[nodiscard]] GyroMouseOutput ProcessGyroMouse(const Switch2InputReport& report,
                                                    bool trigger_pressed);

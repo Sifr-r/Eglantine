@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::library::replace;
+use crate::settings_presets::{GamePresetState, PresetError, SettingsPreset};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -504,6 +505,10 @@ impl EmulatorSetting {
         self.info().choices.iter().map(|(_, label)| *label)
     }
 
+    pub fn is_valid_code(self, code: &str) -> bool {
+        self.info().choices.iter().any(|(c, _)| *c == code)
+    }
+
     fn info(self) -> SettingInfo {
         match self {
             // Emulation
@@ -987,7 +992,7 @@ impl EmulatorSetting {
                 section: "Renderer",
                 key: "gpu_accuracy",
                 label: "GPU accuracy",
-                default: 1,
+                default: 0,
                 choices: &[("0", "Low"), ("1", "High")],
             },
             Self::DmaAccuracy => SettingInfo {
@@ -1098,7 +1103,7 @@ impl EmulatorSetting {
             Self::UseVideoFramerate => bool_info("Renderer", "use_video_framerate", "Use video framerate", false),
             Self::EnableBufferHistory => bool_info("Renderer", "enable_buffer_history", "Enable buffer history", false),
             Self::UseAsyncShaders => bool_info("Renderer", "use_asynchronous_shaders", "Asynchronous shader building", true),
-            Self::AsyncPresentation => bool_info("Renderer", "async_presentation", "Asynchronous presentation", false),
+            Self::AsyncPresentation => bool_info("Renderer", "async_presentation", "Asynchronous presentation", true),
             Self::SkipCpuInnerInvalidation => bool_info("Renderer", "skip_cpu_inner_invalidation", "Skip CPU inner invalidation", false),
             Self::FixBloomEffects => bool_info("Renderer", "fix_bloom_effects", "Fix bloom effects", false),
             Self::EmulateBgr565 => bool_info("Renderer", "emulate_bgr565", "Emulate BGR565", false),
@@ -1623,6 +1628,109 @@ impl EmulatorConfig {
     fn value_index(&self, setting: EmulatorSetting) -> Option<usize> {
         value_index(&self.ini, &setting.info())
     }
+
+    fn effective_code(&self, setting: EmulatorSetting) -> Option<&'static str> {
+        self.value_index(setting)
+            .map(|index| setting.info().choices[index].0)
+    }
+
+    pub fn active_preset(&self) -> Option<SettingsPreset> {
+        SettingsPreset::ALL.into_iter().find(|preset| {
+            preset
+                .entries()
+                .iter()
+                .all(|&(setting, code)| self.effective_code(setting) == Some(code))
+        })
+    }
+
+    pub fn apply_preset(&mut self, preset: SettingsPreset) -> Result<(), String> {
+        validate_preset(preset)?;
+        let mut ini = read_optional(&self.path)?.unwrap_or_default();
+        let mut changed = false;
+        for &(setting, code) in preset.entries() {
+            let info = setting.info();
+            if ini.setting(&info) != Some(code) {
+                ini.set_setting(&info, code);
+                changed = true;
+            }
+        }
+        if changed {
+            replace(&self.path, ini.as_string().as_bytes())?;
+        }
+        self.ini = ini;
+        Ok(())
+    }
+
+    pub fn active_game_preset(&self, game: &Path) -> Result<GamePresetState, String> {
+        let overrides = self.read_overrides()?;
+        let Some(game_map) = overrides.get(game).filter(|map| {
+            SettingsPreset::MANAGED_SETTINGS
+                .iter()
+                .any(|setting| map.contains_key(setting))
+        }) else {
+            return Ok(GamePresetState::Global(self.active_preset()));
+        };
+        let matched = SettingsPreset::ALL.into_iter().find(|preset| {
+            preset.entries().iter().all(|&(setting, code)| {
+                game_map
+                    .get(&setting)
+                    .map(String::as_str)
+                    .or_else(|| self.effective_code(setting))
+                    == Some(code)
+            })
+        });
+        Ok(matched.map_or(GamePresetState::Custom, GamePresetState::Preset))
+    }
+
+    pub fn apply_game_preset(&self, game: &Path, preset: SettingsPreset) -> Result<(), String> {
+        validate_preset(preset)?;
+        let mut overrides = self.read_overrides()?;
+        let mut changed = false;
+        let settings = overrides.entry(game.to_owned()).or_default();
+        for &(setting, code) in preset.entries() {
+            if settings.get(&setting).map(String::as_str) != Some(code) {
+                settings.insert(setting, code.to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_overrides(&overrides)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_game_preset(&self, game: &Path) -> Result<(), String> {
+        let mut overrides = self.read_overrides()?;
+        let mut changed = false;
+        if let Some(settings) = overrides.get_mut(game) {
+            for setting in SettingsPreset::MANAGED_SETTINGS {
+                if settings.remove(setting).is_some() {
+                    changed = true;
+                }
+            }
+            if settings.is_empty() {
+                overrides.remove(game);
+            }
+        }
+        if changed {
+            self.save_overrides(&overrides)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_preset(preset: SettingsPreset) -> Result<(), String> {
+    for &(setting, code) in preset.entries() {
+        if !setting.is_valid_code(code) {
+            return Err(PresetError::InvalidSettingValue {
+                preset,
+                setting,
+                value: code,
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn value_index(ini: &Ini, info: &SettingInfo) -> Option<usize> {
@@ -1960,5 +2068,222 @@ mod tests {
             config.game_value(Path::new("legacy.nsp"), EmulatorSetting::Vsync).unwrap(),
             Some("Mailbox")
         );
+    }
+
+    #[test]
+    fn all_preset_entries_have_valid_setting_codes() {
+        for preset in SettingsPreset::ALL {
+            for &(setting, code) in preset.entries() {
+                assert!(
+                    setting.is_valid_code(code),
+                    "Preset {preset:?} has invalid code '{code}' for {setting:?}"
+                );
+            }
+        }
+        assert!(!EmulatorSetting::ConsoleMode.is_valid_code("99"));
+    }
+
+    #[test]
+    fn applying_each_preset_persists_reloads_and_matches_active_preset() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+
+        for preset in SettingsPreset::ALL {
+            config.apply_preset(preset).unwrap();
+            assert_eq!(config.active_preset(), Some(preset));
+
+            let reloaded = EmulatorConfig::load(scratch.path()).unwrap();
+            assert_eq!(reloaded.active_preset(), Some(preset));
+            for &(setting, code) in preset.entries() {
+                assert_eq!(
+                    reloaded.effective_code(setting),
+                    Some(code),
+                    "Reloaded mismatch for {setting:?} in {preset:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transitioning_from_debugging_to_other_presets_resets_debug_flags() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+
+        for target in [SettingsPreset::Low, SettingsPreset::Medium, SettingsPreset::High] {
+            config.apply_preset(SettingsPreset::Debugging).unwrap();
+            assert_eq!(config.value(EmulatorSetting::RendererDebug), "On");
+            assert_eq!(config.value(EmulatorSetting::RecordFrameTimes), "On");
+            assert_eq!(config.value(EmulatorSetting::LogFlushLine), "On");
+
+            config.apply_preset(target).unwrap();
+            assert_eq!(config.active_preset(), Some(target));
+            for debug_flag in [
+                EmulatorSetting::LogFlushLine,
+                EmulatorSetting::UseDebugAsserts,
+                EmulatorSetting::DisableMacroJit,
+                EmulatorSetting::DisableMacroHle,
+                EmulatorSetting::RendererDebug,
+                EmulatorSetting::RendererShaderFeedback,
+                EmulatorSetting::EnableRenderdocHotkey,
+                EmulatorSetting::DisableBufferReorder,
+                EmulatorSetting::SyncMemoryOperations,
+                EmulatorSetting::RecordFrameTimes,
+            ] {
+                assert_eq!(
+                    config.value(debug_flag),
+                    "Off",
+                    "{debug_flag:?} should reset to Off when switching from Debugging to {target:?}"
+                );
+            }
+            assert_eq!(config.value(EmulatorSetting::GpuLogLevel), "Off");
+        }
+    }
+
+    #[test]
+    fn tweaking_a_managed_setting_switches_active_preset_to_none() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+        config.apply_preset(SettingsPreset::Medium).unwrap();
+        assert_eq!(config.active_preset(), Some(SettingsPreset::Medium));
+
+        config.cycle(EmulatorSetting::Resolution, 1).unwrap();
+        assert_eq!(config.active_preset(), None);
+        assert_eq!(EmulatorConfig::load(scratch.path()).unwrap().active_preset(), None);
+    }
+
+    #[test]
+    fn applying_same_preset_is_idempotent_and_preserves_unmanaged_data() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+
+        config.cycle(EmulatorSetting::HomeKey, 1).unwrap();
+        config.cycle(EmulatorSetting::Volume, 1).unwrap();
+        config.cycle(EmulatorSetting::CoreBackend, 1).unwrap();
+        let expected_home_key = config.home_key();
+        let expected_volume = config.value(EmulatorSetting::Volume);
+        let expected_backend = config.core_backend();
+
+        let mut ini_text = fs::read_to_string(config.path()).unwrap();
+        ini_text.push_str("\n[Unknown]\nkeep=yes\n");
+        fs::write(config.path(), &ini_text).unwrap();
+
+        config.apply_preset(SettingsPreset::High).unwrap();
+        let after_first = fs::read_to_string(config.path()).unwrap();
+        assert!(after_first.contains("[Unknown]\nkeep=yes"));
+
+        config.apply_preset(SettingsPreset::High).unwrap();
+        let after_second = fs::read_to_string(config.path()).unwrap();
+        assert_eq!(after_first, after_second);
+
+        let reloaded = EmulatorConfig::load(scratch.path()).unwrap();
+        assert_eq!(reloaded.home_key(), expected_home_key);
+        assert_eq!(reloaded.value(EmulatorSetting::Volume), expected_volume);
+        assert_eq!(reloaded.core_backend(), expected_backend);
+        assert_eq!(reloaded.active_preset(), Some(SettingsPreset::High));
+    }
+
+    #[test]
+    fn per_game_presets_isolate_overrides_keep_unrelated_settings_and_clear_cleanly() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = EmulatorConfig::load(scratch.path()).unwrap();
+        config.apply_preset(SettingsPreset::Medium).unwrap();
+
+        let game_a = Path::new("game-a.nsp");
+        let game_b = Path::new("game-b.nsp");
+
+        assert_eq!(
+            config.active_game_preset(game_a).unwrap(),
+            GamePresetState::Global(Some(SettingsPreset::Medium))
+        );
+
+        config
+            .set_game_core_backend(game_a, CoreBackend::Nx2)
+            .unwrap();
+        config.cycle_game(game_a, EmulatorSetting::Volume, 1).unwrap();
+        let volume_a = config.game_value(game_a, EmulatorSetting::Volume).unwrap();
+
+        // Unrelated per-game overrides still report Global preset state.
+        assert_eq!(
+            config.active_game_preset(game_a).unwrap(),
+            GamePresetState::Global(Some(SettingsPreset::Medium))
+        );
+
+        config.apply_game_preset(game_a, SettingsPreset::Low).unwrap();
+        assert_eq!(
+            config.active_game_preset(game_a).unwrap(),
+            GamePresetState::Preset(SettingsPreset::Low)
+        );
+        assert_eq!(
+            config.active_game_preset(game_b).unwrap(),
+            GamePresetState::Global(Some(SettingsPreset::Medium))
+        );
+        assert_eq!(config.active_preset(), Some(SettingsPreset::Medium));
+
+        // Unrelated overrides on game_a remain intact.
+        assert_eq!(config.game_core_backend(game_a).unwrap(), CoreBackend::Nx2);
+        assert_eq!(
+            config.game_value(game_a, EmulatorSetting::Volume).unwrap(),
+            volume_a
+        );
+
+        // Session file for game_a reflects Low preset entries while game_b has no managed overrides.
+        let (_, session_a_path) = config.session_file(game_a).unwrap();
+        let session_a = read_optional(&session_a_path.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            session_a.setting(&EmulatorSetting::CpuAccuracy.info()),
+            Some("2")
+        );
+        assert_eq!(
+            session_a.setting(&EmulatorSetting::ConsoleMode.info()),
+            Some("0")
+        );
+        assert!(config.session_file(game_b).unwrap().1.is_none());
+
+        // Tweaking a single managed setting on game_a makes it Custom.
+        config
+            .cycle_game(game_a, EmulatorSetting::Resolution, 1)
+            .unwrap();
+        assert_eq!(
+            config.active_game_preset(game_a).unwrap(),
+            GamePresetState::Custom
+        );
+
+        // Clearing game_a preset reverts to Global and preserves CoreBackend and Volume.
+        config.clear_game_preset(game_a).unwrap();
+        assert_eq!(
+            config.active_game_preset(game_a).unwrap(),
+            GamePresetState::Global(Some(SettingsPreset::Medium))
+        );
+        assert_eq!(config.game_core_backend(game_a).unwrap(), CoreBackend::Nx2);
+        assert_eq!(
+            config.game_value(game_a, EmulatorSetting::Volume).unwrap(),
+            volume_a
+        );
+
+        // Applying and clearing a preset on game_b with no other overrides removes game_b entirely.
+        config.apply_game_preset(game_b, SettingsPreset::High).unwrap();
+        assert_eq!(
+            config.active_game_preset(game_b).unwrap(),
+            GamePresetState::Preset(SettingsPreset::High)
+        );
+        config.clear_game_preset(game_b).unwrap();
+        assert_eq!(
+            config.active_game_preset(game_b).unwrap(),
+            GamePresetState::Global(Some(SettingsPreset::Medium))
+        );
+        assert!(config.session_file(game_b).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn multithreaded_performance_defaults_are_enabled() {
+        let scratch = tempfile::tempdir().unwrap();
+        let config = EmulatorConfig::load(scratch.path()).unwrap();
+
+        assert_eq!(config.value(EmulatorSetting::UseMultiCore), "On");
+        assert_eq!(config.value(EmulatorSetting::Prefer3dVcache), "On");
+        assert_eq!(config.value(EmulatorSetting::AsyncGpuEmulation), "On");
+        assert_eq!(config.value(EmulatorSetting::GpuAccuracy), "Low");
+        assert_eq!(config.value(EmulatorSetting::UseAsyncShaders), "On");
+        assert_eq!(config.value(EmulatorSetting::AsyncPresentation), "On");
     }
 }

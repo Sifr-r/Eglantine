@@ -392,3 +392,11 @@ TEST_CASE("DeviceMemoryManager ignores Map and UnregisterProcess for invalid or 
     const auto reused_asid = dmm.RegisterProcess(nullptr);
     CHECK(reused_asid.id == asid.id);
 }
+
+TEST_CASE("NX2 GPU VA range uses inclusive max bound", "[nx2_gsv]") {
+    static_assert(Service::Nx2GpuVaStart < Service::Nx2GpuVaEnd);
+    CHECK(Service::Nx2GpuMemoryRangeValid(Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd - 1,
+                                          Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd));
+    CHECK_FALSE(Service::Nx2GpuMemoryRangeValid(Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd,
+                                                Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd));
+}

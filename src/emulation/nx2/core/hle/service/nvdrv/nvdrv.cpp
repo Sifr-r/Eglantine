@@ -203,9 +203,12 @@ NvResult Module::VerifyFD(DeviceFD fd) const {
 
 DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_id) {
     auto it = builders.find(device_name);
-    if (it == builders.end() && device_name.starts_with("/dev/nvhost-")) {
-        // Newer nvgpu nodes used by Switch 2 drivers (e.g. /dev/nvhost-tsg-gpu): serve them with
-        // a logged stub instead of failing the open.
+    const bool is_nx2_stub_device = device_name.starts_with("/dev/nvhost-") ||
+                                    device_name == "/dev/nverpt-ctrl" ||
+                                    device_name == "/dev/tegra-soc-hwpm";
+    if (it == builders.end() && is_nx2_stub_device) {
+        // Newer nvgpu nodes used by Switch 2 drivers (e.g. /dev/nvhost-tsg-gpu, /dev/nverpt-ctrl,
+        // /dev/tegra-soc-hwpm): serve them with a logged stub instead of failing the open.
         LOG_WARNING(Service_NVDRV, "Opening unknown device {} as a Switch 2 stub", device_name);
         const DeviceFD fd = next_fd++;
         auto device = nx2_stub_builder(fd, device_name);

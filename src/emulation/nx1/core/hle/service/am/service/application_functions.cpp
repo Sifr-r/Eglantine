@@ -110,19 +110,19 @@ IApplicationFunctions::IApplicationFunctions(Core::System& system_, std::shared_
         {121, D<&IApplicationFunctions::ClearUserChannel>, "ClearUserChannel"},
         {122, D<&IApplicationFunctions::UnpopToUserChannel>, "UnpopToUserChannel"},
         {123, D<&IApplicationFunctions::GetPreviousProgramIndex>, "GetPreviousProgramIndex"},
-        {124, &IApplicationFunctions::StubReplyZeroed, "EnableApplicationAllThreadDumpOnCrash"},
+        {124, D<&IApplicationFunctions::EnableApplicationAllThreadDumpOnCrash>, "EnableApplicationAllThreadDumpOnCrash"},
         {130, D<&IApplicationFunctions::GetGpuErrorDetectedSystemEvent>, "GetGpuErrorDetectedSystemEvent"},
-        {131, &IApplicationFunctions::StubReplyZeroed, "SetDelayTimeToAbortOnGpuError"},
+        {131, D<&IApplicationFunctions::SetDelayTimeToAbortOnGpuError>, "SetDelayTimeToAbortOnGpuError"},
         {140, D<&IApplicationFunctions::GetFriendInvitationStorageChannelEvent>, "GetFriendInvitationStorageChannelEvent"},
         {141, D<&IApplicationFunctions::TryPopFromFriendInvitationStorageChannel>, "TryPopFromFriendInvitationStorageChannel"},
         {150, D<&IApplicationFunctions::GetNotificationStorageChannelEvent>, "GetNotificationStorageChannelEvent"},
         {151, &IApplicationFunctions::StubReplyInterface, "TryPopFromNotificationStorageChannel"},
         {160, D<&IApplicationFunctions::GetHealthWarningDisappearedSystemEvent>, "GetHealthWarningDisappearedSystemEvent"},
-        {170, &IApplicationFunctions::StubReplyZeroed, "SetHdcpAuthenticationActivated"},
+        {170, D<&IApplicationFunctions::SetHdcpAuthenticationActivated>, "SetHdcpAuthenticationActivated"},
         {180, &IApplicationFunctions::StubReplyZeroed, "GetLaunchRequiredVersion"},
         {181, &IApplicationFunctions::StubReplyZeroed, "UpgradeLaunchRequiredVersion"},
         {190, &IApplicationFunctions::StubReplyZeroed, "SendServerMaintenanceOverlayNotification"},
-        {200, &IApplicationFunctions::StubReplyZeroed, "GetLastApplicationExitReason"},
+        {200, D<&IApplicationFunctions::GetLastApplicationExitReason>, "GetLastApplicationExitReason"},
         {210, D<&IApplicationFunctions::GetOperationModeRefreshEvent>, "GetOperationModeRefreshEvent (guessed)"},
         {220, &IApplicationFunctions::StubReplyZeroed, "Unknown220"}, // [20.0.0+]
         {230, D<&IApplicationFunctions::IsTensorRtSupported>, "IsTensorRtSupported"},
@@ -605,6 +605,39 @@ Result IApplicationFunctions::PrepareForJit() {
     std::scoped_lock lk{m_applet->lock};
     m_applet->jit_service_launched = true;
 
+    R_SUCCEED();
+}
+
+Result IApplicationFunctions::EnableApplicationAllThreadDumpOnCrash(bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->application_all_thread_dump_on_crash_enabled = enabled;
+
+    R_SUCCEED();
+}
+
+Result IApplicationFunctions::SetDelayTimeToAbortOnGpuError(s64 delay_ns) {
+    LOG_DEBUG(Service_AM, "called, delay_ns={}", delay_ns);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->gpu_error_abort_delay_ns = delay_ns;
+
+    R_SUCCEED();
+}
+
+Result IApplicationFunctions::SetHdcpAuthenticationActivated(bool activated) {
+    LOG_DEBUG(Service_AM, "called, activated={}", activated);
+
+    std::scoped_lock lk{m_applet->lock};
+    m_applet->hdcp_authentication_activated = activated;
+
+    R_SUCCEED();
+}
+
+Result IApplicationFunctions::GetLastApplicationExitReason(Out<s32> out_reason) {
+    LOG_DEBUG(Service_AM, "called");
+    *out_reason = 0;
     R_SUCCEED();
 }
 

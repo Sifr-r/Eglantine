@@ -103,11 +103,6 @@ std::int32_t FloorMod(std::int32_t a, std::int32_t m) {
 
 } // namespace
 
-std::uint32_t Rgb555ToAbgr8888(std::uint16_t rgb555, bool color_correction) {
-    const auto& lut = color_correction ? GetCorrectedLut() : GetRawLut();
-    return lut[rgb555 & 0x7FFFu];
-}
-
 Ppu::Ppu() {
     Reset();
 }
