@@ -15,4 +15,9 @@
 - **`core` HLE (`DrainGpuCallbacks`):**
   - `CoreTiming::UnscheduleEvent` defaults to `Wait` (`advance_lock`). `DrainGpuCallbacks` checks stop-token/shutdown state early and wakes via CV + `GetEmulationStopToken()` on stop, while a wedged GPU thread mid-session remains bounded at up to 5 seconds.
 - **`video_core` (`IsFullyMappedRange`):** Counts a reserved small page as covered by long-standing contract (native-macro paths depend on it; documented by unit test).
+- **`nx2` `TODO`/`FIXME`/`HACK` triage (L34):** All 48 remaining markers under `src/emulation/nx2/` are upstream yuzu/Eden-inherited (`video_core`: 27, `core`: 19, `shader_recompiler`: 2); zero exist in first-party `nx2`-only modules. Notable inherited items still relevant to `nx2`:
+  - `shader_recompiler/ir_opt/ssa_rewrite_pass.cpp`: recursive trivial-phi cleanup & Windows stack-depth note.
+  - `video_core/engines/` (`puller.cpp` `acquire_timeout`/unimplemented method, `maxwell_dma.cpp` multisized remap components) and `video_core/renderer_vulkan/vk_rasterizer.cpp` (tiled barriers).
+  - `video_core/host1x/host1x.cpp`: two 500 ms `std::call_once` init sleeps (`HACK: For Astroneer`) on NVDEC/VIC first init.
+  - `core/hle/` (`kernel/svc/svc_thread.cpp` debug events, `k_thread.cpp` SVC access permissions, `service/sm/sm.cpp` non-TIPC check, `friend.cpp` / `ns/platform_service_manager.cpp` / `am/service/application_functions.cpp` HLE stubs).
 - **Pending cross-platform measurements:** ARM64 ISPC vs C++ texture benchmarks (after x86-64 C++ beat ISPC by 1.4x–5.7x) and an on-device Snapdragon Android APK smoke run remain open.

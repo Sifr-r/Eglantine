@@ -295,3 +295,77 @@ TEST_CASE("UpdateChecker: failure classification", "[updater]") {
     CHECK(ClassifyFailure(500) == Failure::Http);
     CHECK(ClassifyFailure(503) == Failure::Http);
 }
+
+TEST_CASE("UpdateChecker: HTTPS download URL and SHA-256 enforcement (L36)", "[updater][security]") {
+    SECTION("IsHttpsUrl accepts strict HTTPS URLs and rejects insecure or spoofed URLs") {
+        CHECK(IsHttpsUrl("https://github.com"));
+        CHECK(IsHttpsUrl("HTTPS://objects.githubusercontent.com:443/release.zip"));
+        CHECK_FALSE(IsHttpsUrl(""));
+        CHECK_FALSE(IsHttpsUrl("http://github.com"));
+        CHECK_FALSE(IsHttpsUrl("http://github.com/org/repo/releases/download/v1.0.0/app.zip"));
+        CHECK_FALSE(IsHttpsUrl("ftp://github.com/app.zip"));
+        CHECK_FALSE(IsHttpsUrl("file:///etc/passwd"));
+        CHECK_FALSE(IsHttpsUrl("https://"));
+        CHECK_FALSE(IsHttpsUrl("https:///path"));
+        CHECK_FALSE(IsHttpsUrl("https://github.com@evil.example/app.zip"));
+        CHECK_FALSE(IsHttpsUrl("https://github.com/app.zip bad"));
+        CHECK_FALSE(IsHttpsUrl("https://github.com/\napp.zip"));
+    }
+
+    const std::string repo = Common::g_build_auto_update_repo;
+    const auto make_custom_release = [&](const std::string& tag, const std::string& scheme,
+                                         const std::string& digest) {
+        nlohmann::json asset = {
+            {"browser_download_url", fmt::format("{}://github.com/{}/releases/download/{}/"
+                                                 "eglantine-windows-x86_64.zip",
+                                                 scheme, repo, tag)},
+            {"size", 4096},
+        };
+        if (!digest.empty()) {
+            asset["digest"] = digest;
+        }
+        const nlohmann::json json = {
+            {"tag_name", tag},
+            {"name", tag},
+            {"prerelease", false},
+            {"target_commitish", "nx2"},
+            {"assets", nlohmann::json::array({asset})},
+        };
+        auto release = Common::Net::Release::FromJson(json, "https://github.com", repo);
+        REQUIRE(release.has_value());
+        return *release;
+    };
+
+    SECTION("Non-HTTPS download URLs are rejected by SelectUpdate and SelectVerifiedAsset") {
+        const std::string valid_digest = "sha256:" + std::string(64, 'b');
+        const auto insecure_release = make_custom_release("v0.2.0", "http", valid_digest);
+        const auto secure_release = make_custom_release("v0.1.5", "https", valid_digest);
+
+        CHECK_FALSE(SelectVerifiedAsset(insecure_release, kPlatform).has_value());
+        CHECK_FALSE(
+            SelectVerifiedAsset(insecure_release, kPlatform, Common::Net::LinuxPackage::Any, false)
+                .has_value());
+
+        // SelectUpdate skips the newer HTTP-only release and picks the HTTPS release instead.
+        CHECK(Select({insecure_release, secure_release}, "v0.1.0", Channel::Stable) == "v0.1.5");
+        CHECK(Select({insecure_release}, "v0.1.0", Channel::Stable).empty());
+    }
+
+    SECTION("SelectVerifiedAsset requires valid 64-hex SHA-256 by default and propagates it") {
+        const std::string expected_hex(64, 'c');
+        const auto valid_release = make_custom_release("v0.2.0", "https", "sha256:" + expected_hex);
+        const auto no_digest_release = make_custom_release("v0.2.0", "https", "");
+        const auto bad_digest_release = make_custom_release("v0.2.0", "https", "sha256:nothex");
+
+        const auto verified = SelectVerifiedAsset(valid_release, kPlatform);
+        REQUIRE(verified.has_value());
+        CHECK(verified->url == "https://github.com");
+        CHECK(verified->sha256 == expected_hex);
+
+        CHECK_FALSE(SelectVerifiedAsset(no_digest_release, kPlatform).has_value());
+        CHECK_FALSE(SelectVerifiedAsset(bad_digest_release, kPlatform).has_value());
+        CHECK(SelectVerifiedAsset(no_digest_release, kPlatform, Common::Net::LinuxPackage::Any,
+                                  false)
+                  .has_value());
+    }
+}

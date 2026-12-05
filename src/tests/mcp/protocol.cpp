@@ -6,8 +6,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/httplib.h"
 #include "mcp/control.h"
 #include "mcp/protocol.h"
+#include "mcp/server.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
 
@@ -403,4 +405,60 @@ TEST_CASE("MCP env_switches only lists the emulator's own variables", "[mcp]") {
     REQUIRE(env->handler(ctx, json{{"prefix", ""}}).is_error);
     REQUIRE(env->handler(ctx, json{{"prefix", "PATH"}}).is_error);
     REQUIRE_FALSE(env->handler(ctx, json{{"prefix", "EDEN_NX2_"}}).is_error);
+}
+
+TEST_CASE("MCP server uses constant-time bearer auth and rejects query-string tokens", "[mcp]") {
+    CHECK(Server::ConstantTimeEquals("", ""));
+    CHECK(Server::ConstantTimeEquals("secret-token", "secret-token"));
+    CHECK_FALSE(Server::ConstantTimeEquals("", "secret-token"));
+    CHECK_FALSE(Server::ConstantTimeEquals("secret-token", ""));
+    CHECK_FALSE(Server::ConstantTimeEquals("secret-toke", "secret-token"));
+    CHECK_FALSE(Server::ConstantTimeEquals("secret-token2", "secret-token"));
+    CHECK_FALSE(Server::ConstantTimeEquals("xecret-token", "secret-token"));
+    CHECK_FALSE(Server::ConstantTimeEquals("secret-tokex", "secret-token"));
+
+    // Query parameter ?token= must be rejected (401) even when it matches bearer_token.
+    httplib::Request query_only;
+    query_only.headers.emplace("Host", "127.0.0.1:6544");
+    query_only.params.emplace("token", "secret-token");
+    int status = 0;
+    CHECK_FALSE(Server::CheckRequestAuthorization(query_only, "secret-token", status));
+    CHECK(status == 401);
+
+    // Non-Bearer Authorization header is rejected even with matching ?token=.
+    httplib::Request wrong_scheme = query_only;
+    wrong_scheme.headers.emplace("Authorization", "secret-token");
+    CHECK_FALSE(Server::CheckRequestAuthorization(wrong_scheme, "secret-token", status));
+    CHECK(status == 401);
+
+    // Wrong Bearer token is rejected even with matching ?token=.
+    httplib::Request wrong_bearer = query_only;
+    wrong_bearer.headers.emplace("Authorization", "Bearer wrong-token");
+    CHECK_FALSE(Server::CheckRequestAuthorization(wrong_bearer, "secret-token", status));
+    CHECK(status == 401);
+
+    // Valid Authorization: Bearer header succeeds.
+    httplib::Request valid_header;
+    valid_header.headers.emplace("Host", "127.0.0.1:6544");
+    valid_header.headers.emplace("Authorization", "Bearer secret-token");
+    CHECK(Server::CheckRequestAuthorization(valid_header, "secret-token", status));
+    CHECK(status == 200);
+
+    // Disallowed Host or Origin is rejected (403) even with a valid Bearer token.
+    httplib::Request bad_host = valid_header;
+    bad_host.headers.erase("Host");
+    bad_host.headers.emplace("Host", "evil.example:6544");
+    CHECK_FALSE(Server::CheckRequestAuthorization(bad_host, "secret-token", status));
+    CHECK(status == 403);
+
+    httplib::Request bad_origin = valid_header;
+    bad_origin.headers.emplace("Origin", "http://evil.example");
+    CHECK_FALSE(Server::CheckRequestAuthorization(bad_origin, "secret-token", status));
+    CHECK(status == 403);
+
+    // Empty bearer_token permits loopback requests without Authorization header.
+    httplib::Request no_auth;
+    no_auth.headers.emplace("Host", "localhost:6544");
+    CHECK(Server::CheckRequestAuthorization(no_auth, "", status));
+    CHECK(status == 200);
 }

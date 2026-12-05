@@ -30,6 +30,7 @@ class Maxwell3D;
 
 namespace Macro {
 constexpr std::size_t NUM_MACRO_REGISTERS = 8;
+constexpr std::size_t MAX_CODE_SIZE = 0x10000;
 enum class Operation : u32 {
     ALU = 0,
     AddImmediate = 1,
@@ -227,7 +228,10 @@ struct MacroEngine {
     MacroEngine(bool is_interpreted_) noexcept : is_interpreted{is_interpreted_} {}
     /// Stores the uploaded macro code to compile it when the macro is called.
     inline void AddCode(u32 method, u32 data) noexcept {
-        uploaded_macro_code[method].push_back(data);
+        auto& code = uploaded_macro_code[method];
+        if (code.size() < Macro::MAX_CODE_SIZE) {
+            code.push_back(data);
+        }
     }
     /// Clears the code associated with a method.
     inline void ClearCode(u32 method) noexcept {

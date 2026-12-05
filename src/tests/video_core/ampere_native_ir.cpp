@@ -473,4 +473,189 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
         REQUIRE(spirv.size() > 5U);
     }
+
+    SECTION("Nested if inside loop targeting its own merge does not break enclosing loop") {
+        // Loop [5..14): outer if @P1 BRA 11 contains inner @P2 BRA 11 (same merge PC, NOT loop_end 14).
+        const auto add1 = [](u32 reg) {
+            return MakeSm86(0x810U | (7U << 12) | ((reg & 0xffU) << 16) | ((reg & 0xffU) << 24),
+                            1U, 255U | (7U << 17) | (7U << 20));
+        };
+        const std::vector<Instruction> code{
+            Sm86MovImm(2U, 0U),               // 0: R2 = 0
+            Sm86MovImm(3U, 4U),               // 1: R3 = 4
+            Sm86MovImm(4U, 0U),               // 2: R4 = 0
+            Sm86MovImm(5U, 2U),               // 3: R5 = 2
+            Sm86MovImm(6U, 3U),               // 4: R6 = 3
+            add1(2U),                         // 5: loop header: R2 += 1
+            Sm86IsetpReg(1U, 2U, 5U, 1U),     // 6: P1 = (R2 < 2)
+            Sm86Bra(1U, 3),                   // 7: @P1 BRA 11 (outer if merge)
+            Sm86IsetpReg(2U, 2U, 6U, 1U),     // 8: P2 = (R2 < 3)
+            Sm86Bra(2U, 1),                   // 9: @P2 BRA 11 (inner if targeting outer if's merge)
+            add1(4U),                         // 10: R4 += 1
+            add1(4U),                         // 11: after outer if (still inside loop)
+            Sm86IsetpReg(0U, 2U, 3U, 1U),     // 12: P0 = (R2 < 4)
+            Sm86Bra(0U, -9),                  // 13: @P0 BRA 5 (loop tail, loop_end = 14)
+            Sm86StsB32(4U, 255U, 0U),         // 14: store R4
+            Sm86Exit(),                       // 15: EXIT
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+
+        size_t num_loops = 0;
+        size_t num_breaks = 0;
+        size_t num_ifs = 0;
+        for (const auto& node : res.program->syntax_list) {
+            if (node.type == Shader::IR::AbstractSyntaxNode::Type::Loop) {
+                ++num_loops;
+            } else if (node.type == Shader::IR::AbstractSyntaxNode::Type::Break) {
+                ++num_breaks;
+            } else if (node.type == Shader::IR::AbstractSyntaxNode::Type::If) {
+                ++num_ifs;
+            }
+        }
+        CHECK(num_loops == 1U);
+        // Only the loop tail at idx 13 emits a Break; idx 9 must emit a nested If instead.
+        CHECK(num_breaks == 1U);
+        CHECK(num_ifs == 2U);
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpLoopMerge));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpSelectionMerge));
+    }
+
+    SECTION("Mid-body conditional continue lowers to structured skip-if rather than inverted break") {
+        // Loop [4..10): @P1 BRA 4 at idx 6 is a mid-body conditional continue; @P0 BRA 4 at idx 9 is tail.
+        const auto add1 = [](u32 reg) {
+            return MakeSm86(0x810U | (7U << 12) | ((reg & 0xffU) << 16) | ((reg & 0xffU) << 24),
+                            1U, 255U | (7U << 17) | (7U << 20));
+        };
+        const std::vector<Instruction> code{
+            Sm86MovImm(2U, 0U),           // 0: R2 = 0
+            Sm86MovImm(3U, 4U),           // 1: R3 = 4
+            Sm86MovImm(4U, 0U),           // 2: R4 = 0
+            Sm86MovImm(5U, 2U),           // 3: R5 = 2
+            add1(2U),                     // 4: loop header: R2 += 1
+            Sm86IsetpReg(1U, 2U, 5U, 1U), // 5: P1 = (R2 < 2)
+            Sm86Bra(1U, -3),              // 6: @P1 BRA 4 (mid-body conditional continue)
+            add1(4U),                     // 7: R4 += 1 (skipped on continue)
+            Sm86IsetpReg(0U, 2U, 3U, 1U), // 8: P0 = (R2 < 4)
+            Sm86Bra(0U, -6),              // 9: @P0 BRA 4 (loop tail, loop_end = 10)
+            Sm86StsB32(4U, 255U, 0U),     // 10: store R4
+            Sm86Exit(),                   // 11: EXIT
+        };
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+
+        size_t num_loops = 0;
+        size_t num_breaks = 0;
+        size_t num_ifs = 0;
+        for (const auto& node : res.program->syntax_list) {
+            if (node.type == Shader::IR::AbstractSyntaxNode::Type::Loop) {
+                ++num_loops;
+            } else if (node.type == Shader::IR::AbstractSyntaxNode::Type::Break) {
+                ++num_breaks;
+            } else if (node.type == Shader::IR::AbstractSyntaxNode::Type::If) {
+                ++num_ifs;
+            }
+        }
+        CHECK(num_loops == 1U);
+        CHECK(num_ifs == 1U);
+        CHECK(num_breaks == 1U);
+
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, rt, *res.program, bindings);
+        REQUIRE(spirv.size() > 5U);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpLoopMerge));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpSelectionMerge));
+    }
+
+    SECTION("Mid-body unconditional continue and nested continue fall back cleanly") {
+        const auto add1 = [](u32 reg) {
+            return MakeSm86(0x810U | (7U << 12) | ((reg & 0xffU) << 16) | ((reg & 0xffU) << 24),
+                            1U, 255U | (7U << 17) | (7U << 20));
+        };
+        // 1. Mid-body unconditional continue before trailing instructions.
+        const std::vector<Instruction> uncond_code{
+            Sm86MovImm(2U, 0U),           // 0
+            Sm86MovImm(3U, 4U),           // 1
+            add1(2U),                     // 2: loop header
+            Sm86Bra(7U, -2),              // 3: unconditional mid-body BRA 2
+            Sm86IsetpReg(0U, 2U, 3U, 1U), // 4: trailing instruction must not be silently dropped
+            Sm86Bra(0U, -4),              // 5: loop tail BRA 2
+            Sm86Exit(),                   // 6
+        };
+        {
+            NativeTestEnv env{Shader::Stage::Compute, uncond_code};
+            Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+            Shader::ObjectPool<Shader::IR::Block> block_pool;
+            auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, uncond_code,
+                                                           host_info);
+            CHECK_FALSE(res.program.has_value());
+            CHECK(res.fallback_offset == 3U * 16U);
+            CHECK(res.fallback_opcode == 0x947U);
+            CHECK_FALSE(res.fallback_reason.empty());
+        }
+
+        // 2. Conditional continue nested inside an inner if before remaining loop body.
+        const std::vector<Instruction> nested_cont_code{
+            Sm86MovImm(2U, 0U),           // 0
+            Sm86MovImm(3U, 4U),           // 1
+            Sm86MovImm(5U, 2U),           // 2
+            add1(2U),                     // 3: loop header
+            Sm86IsetpReg(1U, 2U, 5U, 1U), // 4
+            Sm86Bra(1U, 2),               // 5: inner if [6, 8)
+            Sm86IsetpReg(2U, 2U, 3U, 1U), // 6
+            Sm86Bra(2U, -5),              // 7: @P2 BRA 3 (nested continue)
+            Sm86IsetpReg(0U, 2U, 3U, 1U), // 8: post-if loop body
+            Sm86Bra(0U, -7),              // 9: loop tail BRA 3
+            Sm86Exit(),                   // 10
+        };
+        {
+            NativeTestEnv env{Shader::Stage::Compute, nested_cont_code};
+            Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+            Shader::ObjectPool<Shader::IR::Block> block_pool;
+            auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env,
+                                                           nested_cont_code, host_info);
+            CHECK_FALSE(res.program.has_value());
+            CHECK(res.fallback_offset == 7U * 16U);
+            CHECK(res.fallback_opcode == 0x947U);
+            CHECK_FALSE(res.fallback_reason.empty());
+        }
+    }
+
+    SECTION("Deeply nested forward branches trigger recursion depth cap fallback") {
+        constexpr u32 kNestCount = 140U;
+        std::vector<Instruction> code;
+        code.reserve(3U + kNestCount + 2U);
+        code.push_back(Sm86MovImm(2U, 0U));           // 0
+        code.push_back(Sm86MovImm(3U, 1U));           // 1
+        code.push_back(Sm86IsetpReg(0U, 2U, 3U, 1U)); // 2
+        const u32 exit_idx = 3U + kNestCount + 1U;
+        for (u32 i = 0; i < kNestCount; ++i) {
+            const u32 cur_idx = 3U + i;
+            const s32 rel = static_cast<s32>(exit_idx - cur_idx - 1U);
+            code.push_back(Sm86Bra(0U, rel));
+        }
+        code.push_back(Sm86MovImm(4U, 42U)); // 3 + kNestCount
+        code.push_back(Sm86Exit());          // exit_idx
+
+        NativeTestEnv env{Shader::Stage::Compute, code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
+        CHECK_FALSE(res.program.has_value());
+        CHECK_FALSE(res.fallback_reason.empty());
+    }
 }

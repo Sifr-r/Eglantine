@@ -11,6 +11,7 @@ def edenDir = project(':Eden').projectDir
 def isNightly = providers.gradleProperty('nightly').orNull?.toBoolean() ?: false
 def autoVersion = (((System.currentTimeMillis() / 1000L) - 1451606400L) / 10L) as int
 def keystoreFile = System.getenv('ANDROID_KEYSTORE_FILE')
+def hasReleaseKeystore = keystoreFile != null && !keystoreFile.trim().isEmpty()
 
 android {
     namespace = 'dev.eden.eden_emulator'
@@ -54,7 +55,7 @@ android {
     }
 
     signingConfigs {
-        if (keystoreFile != null) {
+        if (hasReleaseKeystore) {
             release {
                 storeFile file(keystoreFile)
                 storePassword System.getenv('ANDROID_KEYSTORE_PASS')
@@ -72,7 +73,9 @@ android {
 
     buildTypes {
         release {
-            signingConfig keystoreFile != null ? signingConfigs.getByName('release') : signingConfigs.getByName('default')
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.getByName('release')
+            }
             if (isNightly) {
                 applicationIdSuffix '.nightly'
             }
@@ -144,6 +147,28 @@ androidComponents {
                 // CMake supplies the pinned upstream SDL activity sources.
                 dependsOn("externalNativeBuild${variantName}")
             }
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def buildingRelease = taskGraph.allTasks.any { task ->
+        task.project == project &&
+            task.name.matches(/(?i).*(assemble|bundle|package).*Release.*/)
+    }
+    if (buildingRelease) {
+        if (!hasReleaseKeystore) {
+            throw new GradleException(
+                'ANDROID_KEYSTORE_FILE must be set for Android release builds (refusing to sign with debug.keystore).'
+            )
+        }
+        if (!file(keystoreFile).isFile()) {
+            throw new GradleException("ANDROID_KEYSTORE_FILE does not exist: ${keystoreFile}")
+        }
+        if (!System.getenv('ANDROID_KEYSTORE_PASS') || !System.getenv('ANDROID_KEY_ALIAS')) {
+            throw new GradleException(
+                'ANDROID_KEYSTORE_PASS and ANDROID_KEY_ALIAS must be set for Android release builds.'
+            )
         }
     }
 }

@@ -7,9 +7,12 @@
 // SPDX-FileCopyrightText: 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include <fmt/ranges.h>
 #include "common/httplib.h"
@@ -21,6 +24,71 @@
 #include "web_service/web_result.h"
 
 namespace WebService {
+
+namespace {
+
+bool IsAllDigits(std::string_view s) {
+    return !s.empty() &&
+           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+}
+
+bool IsLoopbackAuthority(std::string_view authority) {
+    if (authority.starts_with("[::1]")) {
+        const std::string_view rest = authority.substr(5);
+        return rest.empty() || (rest.front() == ':' && IsAllDigits(rest.substr(1)));
+    }
+    const std::size_t colon = authority.find(':');
+    if (colon != std::string_view::npos) {
+        const std::string_view host_part = authority.substr(0, colon);
+        const std::string_view port_part = authority.substr(colon + 1);
+        return (host_part == "127.0.0.1" || host_part == "localhost") && IsAllDigits(port_part);
+    }
+    return authority == "127.0.0.1" || authority == "localhost";
+}
+
+/// Normalizes `host` to an https:// origin. Scheme-less hosts are upgraded to https://.
+/// Non-HTTPS schemes are rejected (except plaintext http:// to loopback for local testing).
+bool NormalizeWebHost(std::string& host) {
+    while (!host.empty() && host.back() == '/') {
+        host.pop_back();
+    }
+    if (host.empty()) {
+        return false;
+    }
+    const std::size_t scheme_sep = host.find("://");
+    if (scheme_sep == std::string::npos) {
+        if (const std::size_t colon = host.find(':'); colon != std::string::npos) {
+            const std::string_view after = std::string_view{host}.substr(colon + 1);
+            const bool looks_like_port =
+                !after.empty() &&
+                std::all_of(after.begin(), after.end(),
+                            [](unsigned char c) { return std::isdigit(c) != 0; });
+            if (!looks_like_port && host.front() != '[') {
+                return false;
+            }
+        }
+        host.insert(0, "https://");
+        return true;
+    }
+    std::string scheme = host.substr(0, scheme_sep);
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string_view authority = std::string_view{host}.substr(scheme_sep + 3);
+    if (authority.empty()) {
+        return false;
+    }
+    if (scheme == "https") {
+        host.replace(0, scheme_sep, "https");
+        return true;
+    }
+    if (scheme == "http" && IsLoopbackAuthority(authority)) {
+        host.replace(0, scheme_sep, "http");
+        return true;
+    }
+    return false;
+}
+
+} // Anonymous namespace
 
 constexpr std::array<const char, 1> API_VERSION{'1'};
 
@@ -34,9 +102,9 @@ struct Client::Impl {
             jwt = jwt_cache.jwt;
         }
 
-        // Normalize host expression
-        if (!this->host.empty() && this->host.back() == '/') {
-            static_cast<void>(this->host.pop_back());
+        host_valid = NormalizeWebHost(this->host);
+        if (!host_valid) {
+            LOG_ERROR(WebService, "Rejecting invalid or non-HTTPS web API URL: {}", this->host);
         }
     }
 
@@ -73,6 +141,10 @@ struct Client::Impl {
                              const std::string& data, const std::string& accept,
                              const std::string& jwt_ = "", const std::string& username_ = "",
                              const std::string& token_ = "") {
+        if (!host_valid) {
+            LOG_ERROR(WebService, "Invalid or non-HTTPS URL {}", host + path);
+            return WebResult{WebResult::Code::InvalidURL, "Invalid URL", ""};
+        }
         if (cli == nullptr) {
             cli = std::make_unique<httplib::Client>(host.c_str());
             cli->set_connection_timeout(TIMEOUT_SECONDS);
@@ -157,6 +229,7 @@ struct Client::Impl {
     }
 
     std::string host;
+    bool host_valid{false};
     std::string username;
     std::string token;
     std::string jwt;

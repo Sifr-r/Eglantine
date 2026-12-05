@@ -204,8 +204,8 @@ void ComputePipeline::Initialize(Scheduler& scheduler, DescriptorPool& descripto
             ReportPipelineBuild("Compute", shader_hash, queued_at, started_at);
         }
         std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
+        is_built.store(true, std::memory_order::release);
+        build_condvar.notify_all();
         if (shader_notify) {
             shader_notify->MarkShaderComplete();
         }
@@ -414,18 +414,19 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         }
     }
 
-    if (!is_built.load(std::memory_order::relaxed)) {
-        // Wait for the pipeline to be built
-        scheduler.Record([this](vk::CommandBuffer) {
-            const auto begin = std::chrono::steady_clock::now();
-            RunBuild();
-            {
-                std::unique_lock lock{build_mutex};
-                build_condvar.wait(lock,
-                                   [this] { return is_built.load(std::memory_order::relaxed); });
-            }
-            ReportPipelineBuildWait("Compute", shader_hash, begin);
-        });
+    if (!is_built.load(std::memory_order::acquire)) {
+        // Wait for the pipeline to be built so a failed pipeline aborts DispatchCompute cleanly.
+        const auto begin = std::chrono::steady_clock::now();
+        RunBuild();
+        {
+            std::unique_lock lock{build_mutex};
+            build_condvar.wait(lock,
+                               [this] { return is_built.load(std::memory_order::acquire); });
+        }
+        ReportPipelineBuildWait("Compute", shader_hash, begin);
+    }
+    if (!pipeline) {
+        return false;
     }
 
     // Log compute pipeline binding

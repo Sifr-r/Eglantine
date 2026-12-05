@@ -1219,6 +1219,29 @@ TEST_CASE("Switch2Controllers handles FireDisconnect, early disconnect, and post
         REQUIRE(disconnect_count == 0);
     }
 
+    SECTION("Switch2Driver::Initialize rejects instances not owned by std::shared_ptr") {
+        auto transport = std::make_shared<MockSwitch2Transport>(
+            ProductId::ProController2, "AA:BB:CC:DD:EE:25", TransportType::Ble);
+        Switch2Driver stack_driver{transport};
+
+        int input_count = 0;
+        int disconnect_count = 0;
+        stack_driver.SetCallbacks(Switch2Callbacks{
+            .on_input_report = [&input_count](const Switch2InputReport&) { ++input_count; },
+            .on_controller_info = {},
+            .on_disconnect = [&disconnect_count]() { ++disconnect_count; },
+        });
+        REQUIRE(stack_driver.Initialize(1, false) == Common::Input::DriverResult::InvalidHandle);
+        REQUIRE(transport->recorded_commands.empty());
+
+        const auto report = MakeNativeInputReport(static_cast<u32>(PadButton::A), 2048U, 2048U,
+                                                  2048U, 2048U);
+        transport->FireInputReport(report);
+        transport->FireDisconnect();
+        REQUIRE(input_count == 0);
+        REQUIRE(disconnect_count == 0);
+    }
+
     SECTION("Side button press during Initialize prevents Joy-Con auto-combine") {
         InputCommon::Switch2Controllers engine{"switch2", nullptr};
 

@@ -14,6 +14,7 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include <mutex>
 #include <system_error>
 #include "common/logging.h"
 #include "web_service/verify_user_jwt.h"
@@ -22,16 +23,28 @@
 
 namespace WebService {
 
+static std::mutex public_key_mutex;
 static std::string public_key;
+static std::string public_key_host;
+
 std::string GetPublicKey(const std::string& host) {
-    if (public_key.empty()) {
-        Client client(host, "", ""); // no need for credentials here
-        public_key = client.GetPlain("/jwt/external/key.pem", true).returned_data;
-        if (public_key.empty()) {
-            LOG_ERROR(WebService, "Could not fetch external JWT public key, verification may fail");
-        } else {
-            LOG_INFO(WebService, "Fetched external JWT public key (size={})", public_key.size());
+    {
+        std::scoped_lock lock{public_key_mutex};
+        if (!public_key.empty() && public_key_host == host) {
+            return public_key;
         }
+    }
+    Client client(host, "", ""); // no need for credentials here
+    std::string fetched = client.GetPlain("/jwt/external/key.pem", true).returned_data;
+    if (fetched.empty()) {
+        LOG_ERROR(WebService, "Could not fetch external JWT public key, verification may fail");
+        return {};
+    }
+    LOG_INFO(WebService, "Fetched external JWT public key (size={})", fetched.size());
+    std::scoped_lock lock{public_key_mutex};
+    if (public_key.empty() || public_key_host != host) {
+        public_key = std::move(fetched);
+        public_key_host = host;
     }
     return public_key;
 }

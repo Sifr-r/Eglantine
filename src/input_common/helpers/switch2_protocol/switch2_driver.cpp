@@ -29,6 +29,11 @@ Common::Input::DriverResult Switch2Driver::Initialize(u8 player_number, bool rev
     if (transport == nullptr || !transport->IsConnected()) {
         return Common::Input::DriverResult::InvalidHandle;
     }
+    const auto self_weak = weak_from_this();
+    if (self_weak.expired()) {
+        LOG_ERROR(Input, "Switch2Driver::Initialize requires std::shared_ptr ownership");
+        return Common::Input::DriverResult::InvalidHandle;
+    }
     if (initialized.load()) {
         return Common::Input::DriverResult::Success;
     }
@@ -36,7 +41,7 @@ Common::Input::DriverResult Switch2Driver::Initialize(u8 player_number, bool rev
     side_buttons_pressed.store(false, std::memory_order_relaxed);
     battery_voltage.store(0.0f, std::memory_order_relaxed);
     disconnect_notified.store(false, std::memory_order_relaxed);
-    alive_flag->store(true, std::memory_order_release);
+    active.store(true, std::memory_order_release);
     {
         std::scoped_lock lock{mutex};
         gyro_mouse.Reset();
@@ -71,30 +76,16 @@ Common::Input::DriverResult Switch2Driver::Initialize(u8 player_number, bool rev
 
     ReadStickCalibrations();
 
-    if (auto self_weak = weak_from_this(); !self_weak.expired()) {
-        transport->SetInputCallback([self_weak](std::span<const u8> data) {
-            if (const auto self = self_weak.lock()) {
-                self->OnRawInputReport(data);
-            }
-        });
-        transport->SetDisconnectCallback([self_weak]() {
-            if (const auto self = self_weak.lock()) {
-                self->OnTransportDisconnected();
-            }
-        });
-    } else {
-        auto alive = alive_flag;
-        transport->SetInputCallback([this, alive](std::span<const u8> data) {
-            if (alive->load(std::memory_order_acquire)) {
-                OnRawInputReport(data);
-            }
-        });
-        transport->SetDisconnectCallback([this, alive]() {
-            if (alive->load(std::memory_order_acquire)) {
-                OnTransportDisconnected();
-            }
-        });
-    }
+    transport->SetInputCallback([self_weak](std::span<const u8> data) {
+        if (const auto self = self_weak.lock()) {
+            self->OnRawInputReport(data);
+        }
+    });
+    transport->SetDisconnectCallback([self_weak]() {
+        if (const auto self = self_weak.lock()) {
+            self->OnTransportDisconnected();
+        }
+    });
 
     // PROTOCOL.md section 7: BLE announces the temporary startup feature mask before enabling the
     // normal controller feature set (buttons + analog sticks + IMU + rumble, plus optical sensor
@@ -179,9 +170,7 @@ Common::Input::DriverResult Switch2Driver::Initialize(u8 player_number, bool rev
 
 void Switch2Driver::Stop() {
     initialized.store(false, std::memory_order_release);
-    if (alive_flag) {
-        alive_flag->store(false, std::memory_order_release);
-    }
+    active.store(false, std::memory_order_release);
     {
         std::scoped_lock lock{mutex};
         callbacks = {};
@@ -439,7 +428,7 @@ void Switch2Driver::OnTransportDisconnected() {
 }
 
 void Switch2Driver::OnRawInputReport(std::span<const u8> data) {
-    if (!alive_flag || !alive_flag->load(std::memory_order_acquire)) {
+    if (!active.load(std::memory_order_acquire)) {
         return;
     }
 

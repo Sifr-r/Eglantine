@@ -19,3 +19,8 @@ license = "GPL-3.0-or-later"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+# Keep `panic = "unwind"` explicitly so `catch_unwind` at every `extern "C"` boundary
+# in `ampere_spirv::ffi` remains effective in release builds (returning `-1` for clean
+# Maxwell fallback instead of terminating the emulator). Rust's `extern "C"` ABI still
+# aborts on any uncaught unwind.
+panic = "unwind"

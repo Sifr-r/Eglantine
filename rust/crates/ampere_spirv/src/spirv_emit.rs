@@ -14,6 +14,9 @@ use crate::reflect::{SPIRV_1_6_VERSION};
 use crate::ssa_ir::{GlslOp, MergeHint, SsaBlock, SsaInsn, SsaOp, SsaProgram, Terminator, ValType, ValueId};
 
 pub const SPIRV_MAGIC: u32 = 0x0723_0203;
+/// Maximum per-invocation local (Function-class) memory allowed in emitted SPIR-V (4 MiB).
+/// Prevents crafted guest shader headers from emitting an unbounded `OpTypeArray`.
+pub const MAX_LOCAL_MEMORY_BYTES: u32 = 4 * 1024 * 1024;
 const GENERATOR_ID: u32 = 0x4547_4C00; // "EGL\0"
 
 const OP_NAME: u16 = 5;
@@ -747,8 +750,13 @@ struct EmitCtx {
     tex_results: BTreeMap<ValueId, u32>,
 }
 
-/// Emits a complete, valid SPIR-V 1.6 module (`Vec<u32>`) from an optimized `SsaProgram`.
-pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
+/// Emits a complete, valid SPIR-V 1.6 module (`Vec<u32>`) from an optimized `SsaProgram`,
+/// returning `Err(...)` if shader resource limits (such as `local_memory_bytes`) are exceeded.
+pub fn try_emit_spirv_1_6(program: &SsaProgram) -> Result<Vec<u32>, &'static str> {
+    if program.local_memory_bytes > MAX_LOCAL_MEMORY_BYTES {
+        return Err("local_memory_bytes exceeds maximum supported limit (4 MiB)");
+    }
+
     let mut m = SpirvModule::new();
     let ty_void = m.ty_void();
     let ty_u32 = m.ty_u32();
@@ -803,7 +811,7 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
 
         if !did_emit_fn_local {
             did_emit_fn_local = true;
-            emit_local_memory_decl(&mut m, program, ty_u32);
+            emit_local_memory_decl(&mut m, program, ty_u32)?;
         }
 
         emit_block_phis(&mut m, block, &ctx);
@@ -814,7 +822,13 @@ pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
     }
 
     push_inst(&mut m.fn_body, OP_FUNCTION_END, &[]);
-    assemble_spirv_words(&m, program.workgroup_size)
+    Ok(assemble_spirv_words(&m, program.workgroup_size))
+}
+
+/// Emits a complete, valid SPIR-V 1.6 module (`Vec<u32>`) from an optimized `SsaProgram`,
+/// returning an empty `Vec` if emission validation fails (see [`try_emit_spirv_1_6`]).
+pub fn emit_spirv_1_6(program: &SsaProgram) -> Vec<u32> {
+    try_emit_spirv_1_6(program).unwrap_or_default()
 }
 
 fn emit_cbuf_descriptors(m: &mut SpirvModule, program: &SsaProgram, _ty_u32: u32) -> u32 {
@@ -947,9 +961,16 @@ fn emit_shared_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u3
     m.shared_var = Some((var, ptr_elem));
 }
 
-fn emit_local_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32) {
+fn emit_local_memory_decl(
+    m: &mut SpirvModule,
+    program: &SsaProgram,
+    ty_u32: u32,
+) -> Result<(), &'static str> {
     if program.local_memory_bytes == 0 {
-        return;
+        return Ok(());
+    }
+    if program.local_memory_bytes > MAX_LOCAL_MEMORY_BYTES {
+        return Err("local_memory_bytes exceeds maximum supported limit (4 MiB)");
     }
     let words = (program.local_memory_bytes / 4).max(1);
     let len_id = m.c_u32(words);
@@ -960,6 +981,7 @@ fn emit_local_memory_decl(m: &mut SpirvModule, program: &SsaProgram, ty_u32: u32
     let lvar = m.alloc();
     push_inst(&mut m.fn_body, OP_VARIABLE, &[ptr_arr, lvar, SC_FUNCTION]);
     m.local_var = Some((lvar, ptr_elem));
+    Ok(())
 }
 
 fn alloc_ssa_ids(m: &mut SpirvModule, program: &SsaProgram) -> (Vec<u32>, BTreeMap<ValueId, u32>) {

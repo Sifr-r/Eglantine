@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <thread>
@@ -429,4 +430,132 @@ TEST_CASE("Injected input merges buttons and replaces sticks while installed",
     controller.SetInputInjector({});
     REQUIRE(controller.GetNpadButtons().raw == None);
     REQUIRE(controller.GetSticks().left.x == 0);
+}
+
+TEST_CASE("Debug server drops TCP connection immediately on HTTP POST or invalid JSON",
+          "[core][nx2_debug_server]") {
+    std::atomic<int> invoked{0};
+    Handlers handlers{
+        {"echo",
+         [&invoked](const json& params, const ClientGone&) {
+             ++invoked;
+             return params;
+         }},
+    };
+    Core::Nx2Debug::Server server{{"127.0.0.1", 0}, std::move(handlers), std::string{}};
+    REQUIRE(server.Port() != 0);
+
+    // Cross-protocol HTTP POST smuggling: headers followed by a valid JSON-RPC body.
+    {
+        boost::asio::io_context io;
+        boost::asio::ip::tcp::socket socket{io};
+        socket.connect({boost::asio::ip::make_address("127.0.0.1"), server.Port()});
+        const std::string smuggled =
+            "POST / HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Content-Type: text/plain\r\n"
+            "Content-Length: 42\r\n"
+            "\r\n"
+            "{\"id\":1,\"method\":\"echo\",\"params\":{\"ok\":1}}\n";
+        boost::asio::write(socket, boost::asio::buffer(smuggled));
+        std::string reply;
+        boost::system::error_code ec;
+        boost::asio::read(socket, boost::asio::dynamic_buffer(reply), ec);
+        REQUIRE(ec);
+        REQUIRE(reply.empty());
+    }
+    REQUIRE(invoked.load() == 0);
+
+    // Non-HTTP invalid JSON line followed by a valid JSON request must also disconnect immediately.
+    {
+        boost::asio::io_context io;
+        boost::asio::ip::tcp::socket socket{io};
+        socket.connect({boost::asio::ip::make_address("127.0.0.1"), server.Port()});
+        const std::string payload = "{not valid json\n{\"id\":2,\"method\":\"echo\"}\n";
+        boost::asio::write(socket, boost::asio::buffer(payload));
+        std::string reply;
+        boost::system::error_code ec;
+        boost::asio::read(socket, boost::asio::dynamic_buffer(reply), ec);
+        REQUIRE(ec);
+        REQUIRE(reply.empty());
+    }
+    REQUIRE(invoked.load() == 0);
+}
+
+TEST_CASE("Debug server enforces auth token when configured or via EDEN_NX2_DEBUG_TOKEN",
+          "[core][nx2_debug_server]") {
+    std::atomic<int> invoked{0};
+    auto make_handlers = [&invoked]() -> Handlers {
+        return {
+            {"echo",
+             [&invoked](const json& params, const ClientGone&) {
+                 ++invoked;
+                 return params;
+             }},
+        };
+    };
+
+    // Direct HandleRequest token enforcement.
+    const auto direct_handlers = make_handlers();
+    const auto missing = json::parse(Core::Nx2Debug::HandleRequest(
+        direct_handlers, R"({"id":1,"method":"echo","params":{"a":1}})", [] { return false; },
+        "s3cr3t"));
+    REQUIRE(missing == json{{"id", 1}, {"error", "unauthorized"}});
+    const auto wrong = json::parse(Core::Nx2Debug::HandleRequest(
+        direct_handlers, R"({"id":2,"token":"wrong","method":"echo"})", [] { return false; },
+        "s3cr3t"));
+    REQUIRE(wrong == json{{"id", 2}, {"error", "unauthorized"}});
+    const auto wrong_type = json::parse(Core::Nx2Debug::HandleRequest(
+        direct_handlers, R"({"id":3,"token":123,"method":"echo"})", [] { return false; },
+        "s3cr3t"));
+    REQUIRE(wrong_type == json{{"id", 3}, {"error", "unauthorized"}});
+    REQUIRE(invoked.load() == 0);
+    const auto ok = json::parse(Core::Nx2Debug::HandleRequest(
+        direct_handlers, R"({"id":4,"token":"s3cr3t","method":"echo","params":{"a":1}})",
+        [] { return false; }, "s3cr3t"));
+    REQUIRE(ok == json{{"id", 4}, {"result", {{"a", 1}}}});
+    REQUIRE(invoked.load() == 1);
+
+    // TCP enforcement using EDEN_NX2_DEBUG_TOKEN environment variable.
+    const char* const prev_env = std::getenv("EDEN_NX2_DEBUG_TOKEN");
+    const std::optional<std::string> saved_env =
+        prev_env != nullptr ? std::optional<std::string>{prev_env} : std::nullopt;
+    const auto set_token_env = [](const char* val) {
+#ifdef _WIN32
+        _putenv_s("EDEN_NX2_DEBUG_TOKEN", val != nullptr ? val : "");
+#else
+        if (val != nullptr) {
+            setenv("EDEN_NX2_DEBUG_TOKEN", val, 1);
+        } else {
+            unsetenv("EDEN_NX2_DEBUG_TOKEN");
+        }
+#endif
+    };
+    SCOPE_EXIT {
+        set_token_env(saved_env ? saved_env->c_str() : nullptr);
+    };
+    set_token_env("env-secret-token");
+
+    Core::Nx2Debug::Server server{{"127.0.0.1", 0}, make_handlers()};
+    boost::asio::io_context io;
+    boost::asio::ip::tcp::socket socket{io};
+    socket.connect({boost::asio::ip::make_address("127.0.0.1"), server.Port()});
+
+    const std::string requests =
+        "{\"id\":10,\"method\":\"echo\",\"params\":{\"n\":1}}\n"
+        "{\"id\":11,\"token\":\"env-secret-token\",\"method\":\"echo\",\"params\":{\"n\":2}}\n";
+    boost::asio::write(socket, boost::asio::buffer(requests));
+    std::string input;
+    for (int line = 0; line < 2; ++line) {
+        const size_t length =
+            boost::asio::read_until(socket, boost::asio::dynamic_buffer(input), '\n');
+        const json response = json::parse(input.substr(0, length - 1));
+        input.erase(0, length);
+        if (line == 0) {
+            REQUIRE(response == json{{"id", 10}, {"error", "unauthorized"}});
+        } else {
+            REQUIRE(response == json{{"id", 11}, {"result", {{"n", 2}}}});
+        }
+    }
+    REQUIRE(invoked.load() == 2);
 }

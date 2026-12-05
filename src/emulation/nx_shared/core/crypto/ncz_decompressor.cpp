@@ -34,11 +34,14 @@ constexpr std::size_t Chunk = 0x100000;
 // has a handful of sections, but nsz stores an update's patch (BKTR) data one entry per
 // subsection, which is thousands of them.
 constexpr u64 MaxSectionCount = 0x10000;
+constexpr u32 MinBlockExponent = 14;
+constexpr u32 MaxBlockExponent = 32;
+constexpr u64 MaxSignedOffset = static_cast<u64>((std::numeric_limits<s64>::max)());
 constexpr std::array<u8, 8> SectionsMagic{'N', 'C', 'Z', 'S', 'E', 'C', 'T', 'N'};
 constexpr std::array<u8, 8> BlockMagic{'N', 'C', 'Z', 'B', 'L', 'O', 'C', 'K'};
 
 struct Section {
-    s64 offset, size;
+    u64 offset, size;
     u64 crypto_type;
     Key128 key, counter;
     bool Ctr() const { return crypto_type == 3 || crypto_type == 4; }
@@ -84,13 +87,14 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
     for (u64 i = 0; i < count; ++i) {
         const u8* e = table.data() + i * SectionWire;
         Section s{};
-        s.offset = static_cast<s64>(Le(e, 8));
-        s.size = static_cast<s64>(Le(e + 8, 8));
-        if (s.offset < 0 || s.size < 0 ||
-            static_cast<u64>(s.offset) >
-                (std::numeric_limits<u64>::max)() - static_cast<u64>(s.size)) {
+        const u64 offset = Le(e, 8);
+        const u64 size = Le(e + 8, 8);
+        if (offset > MaxSignedOffset || size > MaxSignedOffset ||
+            offset > MaxSignedOffset - size) {
             return std::nullopt;
         }
+        s.offset = offset;
+        s.size = size;
         s.crypto_type = Le(e + 16, 8);
         std::memcpy(s.key.data(), e + 32, 16);
         std::memcpy(s.counter.data(), e + 48, 16);
@@ -104,23 +108,34 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
         std::equal(fixed.begin(), fixed.begin() + 8, BlockMagic.begin())) {
         BlockHeader b{};
         b.exponent = fixed[11];
+        if (b.exponent < MinBlockExponent || b.exponent > MaxBlockExponent) {
+            return std::nullopt;
+        }
         const s32 n = static_cast<s32>(Le(fixed.data() + 12, 4));
         if (n <= 0) return std::nullopt;
+        const u64 sizes_bytes = static_cast<u64>(n) * 4ULL;
+        if (block_start + BlockFixed > fsize || sizes_bytes > fsize - (block_start + BlockFixed)) {
+            return std::nullopt;
+        }
         b.decompressed_size = Le(fixed.data() + 16, 8);
-        const auto sizes = f->ReadBytes(static_cast<u64>(n) * 4, block_start + BlockFixed);
-        if (sizes.size() != static_cast<u64>(n) * 4) return std::nullopt;
-        b.sizes.resize(n);
-        for (s32 i = 0; i < n; ++i) b.sizes[i] = static_cast<u32>(Le(sizes.data() + i * 4, 4));
-        payload_start = block_start + BlockFixed + static_cast<u64>(n) * 4;
+        const auto sizes =
+            f->ReadBytes(static_cast<std::size_t>(sizes_bytes), block_start + BlockFixed);
+        if (sizes.size() != sizes_bytes) return std::nullopt;
+        b.sizes.resize(static_cast<std::size_t>(n));
+        for (s32 i = 0; i < n; ++i) {
+            b.sizes[static_cast<std::size_t>(i)] =
+                static_cast<u32>(Le(sizes.data() + static_cast<std::size_t>(i) * 4, 4));
+        }
+        payload_start = block_start + BlockFixed + sizes_bytes;
         bh = std::move(b);
     } else {
         payload_start = block_start;
     }
 
-    if (!sections.empty() && sections[0].offset > static_cast<s64>(HeaderSize)) {
+    if (!sections.empty() && sections[0].offset > HeaderSize) {
         Section fake{};
-        fake.offset = static_cast<s64>(HeaderSize);
-        fake.size = sections[0].offset - static_cast<s64>(HeaderSize);
+        fake.offset = HeaderSize;
+        fake.size = sections[0].offset - HeaderSize;
         sections.insert(sections.begin(), fake);
     }
     return std::make_pair(std::move(sections), std::move(bh));
@@ -130,13 +145,22 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
 class BlockReader {
 public:
     BlockReader(FileSys::VirtualFile f, const BlockHeader& bh, u64 payload_start)
-        : source{std::move(f)}, block_size{1ULL << bh.exponent}, sizes{bh.sizes},
-          decompressed_size{bh.decompressed_size} {
-        if (bh.exponent < 14 || bh.exponent > 32 || sizes.empty())
+        : source{std::move(f)},
+          block_size{(bh.exponent >= MinBlockExponent && bh.exponent <= MaxBlockExponent)
+                         ? (1ULL << bh.exponent)
+                         : 0ULL},
+          sizes{bh.sizes}, decompressed_size{bh.decompressed_size} {
+        if (block_size == 0 || sizes.empty())
             throw std::runtime_error("bad NCZBLOCK header");
         u64 off = payload_start;
         offsets.reserve(sizes.size());
-        for (u32 s : sizes) { offsets.push_back(off); off += s; }
+        for (u32 s : sizes) {
+            offsets.push_back(off);
+            if (off > (std::numeric_limits<u64>::max)() - s) {
+                throw std::runtime_error("NCZBLOCK offset overflow");
+            }
+            off += s;
+        }
     }
 
     // Fills `out` from `position`; returns bytes written.
@@ -207,7 +231,7 @@ public:
           body{std::move(body_)} {
         nca_size = HeaderSize;
         for (const auto& s : sections)
-            nca_size = std::max<u64>(nca_size, static_cast<u64>(s.offset + s.size));
+            nca_size = std::max<u64>(nca_size, s.offset + s.size);
         ciphers.reserve(sections.size());
         for (const auto& s : sections)
             ciphers.push_back(s.Ctr() ? std::make_unique<AESCipher<Key128>>(s.key, Mode::CTR)
@@ -234,8 +258,8 @@ public:
         std::scoped_lock lock{mutex};
         for (std::size_t i = 0; i < sections.size() && pos < end; ++i) {
             const auto& s = sections[i];
-            const u64 begin = std::max<u64>(static_cast<u64>(s.offset), HeaderSize);
-            const u64 stop = std::max<u64>(static_cast<u64>(s.offset + s.size), begin);
+            const u64 begin = std::max<u64>(s.offset, HeaderSize);
+            const u64 stop = std::max<u64>(s.offset + s.size, begin);
             if (stop <= pos) continue;
             if (pos < begin) {
                 const u64 g = std::min(end, begin);
@@ -293,7 +317,7 @@ public:
     std::size_t GetSize() const override {
         u64 size = HeaderSize;
         for (const auto& s : sections)
-            size = std::max<u64>(size, static_cast<u64>(s.offset + s.size));
+            size = std::max<u64>(size, s.offset + s.size);
         return static_cast<std::size_t>(size);
     }
     bool Resize(std::size_t) override { return false; }
@@ -331,17 +355,15 @@ private:
         std::size_t index = 0;
         for (; index < sections.size(); ++index) {
             const auto& s = sections[index];
-            const u64 begin = std::max<u64>(static_cast<u64>(s.offset), HeaderSize);
-            const u64 end = std::max<u64>(static_cast<u64>(s.offset) + static_cast<u64>(s.size),
-                                          begin);
+            const u64 begin = std::max<u64>(s.offset, HeaderSize);
+            const u64 end = std::max<u64>(s.offset + s.size, begin);
             if (end > frontier) break;
         }
 
         for (; index < sections.size() && frontier < needed; ++index) {
             const auto& s = sections[index];
-            const u64 begin = std::max<u64>(static_cast<u64>(s.offset), HeaderSize);
-            const u64 end = std::max<u64>(static_cast<u64>(s.offset) + static_cast<u64>(s.size),
-                                          begin);
+            const u64 begin = std::max<u64>(s.offset, HeaderSize);
+            const u64 end = std::max<u64>(s.offset + s.size, begin);
             if (end <= frontier) continue;
             if (begin > frontier) {
                 const u64 pad_end = std::min<u64>(needed, begin);

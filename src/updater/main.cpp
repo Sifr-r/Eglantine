@@ -8,13 +8,18 @@
 // it before closing, because the running eglantine.exe and its DLLs cannot be replaced.
 //
 // eglantine-updater.exe <process id> <staging folder> <install folder> <program to start>
+//                       [--expected-sha256 <64-hex-sha256>] [--archive <path>]
 
+#include <cstdint>
 #include <cstdlib>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <vector>
 
 #include <windows.h>
 
@@ -30,18 +35,111 @@ void Log(const fs::path& install_dir, const std::string& message) {
     std::ofstream{install_dir / ".update-helper.log", std::ios::app} << message << '\n';
 }
 
+std::optional<std::string> WideToAscii(std::wstring_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const wchar_t ch : text) {
+        if (static_cast<unsigned int>(ch) > 0x7Fu) {
+            return std::nullopt;
+        }
+        out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
+bool ParsePid(std::wstring_view text, DWORD& out_pid) {
+    if (text.empty()) {
+        return false;
+    }
+    std::uint64_t value = 0;
+    for (const wchar_t ch : text) {
+        if (ch < L'0' || ch > L'9') {
+            return false;
+        }
+        value = value * 10 + static_cast<std::uint64_t>(ch - L'0');
+        if (value > 0xFFFFFFFFULL) {
+            return false;
+        }
+    }
+    out_pid = static_cast<DWORD>(value);
+    return true;
+}
+
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!argv || argc != 5) {
+    if (!argv || argc < 5) {
+        if (argv) {
+            LocalFree(argv);
+        }
         return 2;
     }
-    const DWORD pid = static_cast<DWORD>(std::wcstoul(argv[1], nullptr, 10));
-    const fs::path staging{argv[2]};
-    const fs::path install_dir{argv[3]};
-    const fs::path program{argv[4]};
+
+    std::vector<std::wstring_view> positional;
+    std::optional<std::string> expected_sha256;
+    std::optional<fs::path> archive;
+    bool parse_ok = true;
+
+    for (int i = 1; i < argc && parse_ok; ++i) {
+        const std::wstring_view arg{argv[i]};
+        if (arg == L"--expected-sha256") {
+            if (expected_sha256.has_value() || i + 1 >= argc) {
+                parse_ok = false;
+                break;
+            }
+            expected_sha256 = WideToAscii(argv[++i]);
+            if (!expected_sha256.has_value()) {
+                parse_ok = false;
+            }
+        } else if (arg.starts_with(L"--expected-sha256=")) {
+            if (expected_sha256.has_value()) {
+                parse_ok = false;
+                break;
+            }
+            expected_sha256 =
+                WideToAscii(arg.substr(std::wstring_view{L"--expected-sha256="}.size()));
+            if (!expected_sha256.has_value()) {
+                parse_ok = false;
+            }
+        } else if (arg == L"--archive") {
+            if (archive.has_value() || i + 1 >= argc) {
+                parse_ok = false;
+                break;
+            }
+            archive = fs::path{argv[++i]};
+        } else if (arg.starts_with(L"--archive=")) {
+            if (archive.has_value()) {
+                parse_ok = false;
+                break;
+            }
+            archive = fs::path{arg.substr(std::wstring_view{L"--archive="}.size())};
+        } else if (arg.starts_with(L"--")) {
+            parse_ok = false;
+        } else {
+            positional.push_back(arg);
+        }
+    }
+
+    DWORD pid = 0;
+    if (!parse_ok || positional.size() != 4 || !ParsePid(positional[0], pid) ||
+        positional[1].empty() || positional[2].empty() || positional[3].empty()) {
+        LocalFree(argv);
+        return 2;
+    }
+    if (archive.has_value() && (archive->empty() || !expected_sha256.has_value())) {
+        LocalFree(argv);
+        return 2;
+    }
+    if (expected_sha256.has_value() && !UpdateInstaller::IsValidSha256Hex(*expected_sha256)) {
+        LocalFree(argv);
+        return 2;
+    }
+
+    const fs::path staging{positional[1]};
+    const fs::path install_dir{positional[2]};
+    const fs::path program{positional[3]};
     LocalFree(argv);
 
     if (HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
@@ -90,7 +188,26 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
 
     std::error_code ec;
-    const bool installed = UpdateInstaller::Install(staging, install_dir, ec);
+    bool installed = false;
+    if (expected_sha256.has_value()) {
+        const fs::path verify_target =
+            archive.has_value() ? *archive : (staging / program.filename());
+        if (!UpdateInstaller::VerifyFileSha256(verify_target, *expected_sha256, ec,
+                                               /*remove_on_mismatch=*/true)) {
+            Log(install_dir,
+                "SHA-256 verification failed before installing update: " + ec.message());
+            if (staging.filename() == ".update-staging") {
+                std::error_code ignored;
+                fs::remove_all(staging, ignored);
+            }
+            MessageBoxW(nullptr,
+                        L"The downloaded update failed SHA-256 integrity verification and was not "
+                        L"installed. Your installation was not changed.",
+                        L"Eglantine update", MB_OK | MB_ICONERROR);
+            return 1;
+        }
+    }
+    installed = UpdateInstaller::Install(staging, install_dir, ec);
     if (installed) {
         Log(install_dir, "Installed the staged update");
     } else if (std::error_code ignored;

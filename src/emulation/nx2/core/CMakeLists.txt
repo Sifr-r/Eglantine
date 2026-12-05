@@ -28,6 +28,19 @@ nx_resolve_sources(_nx2_core_sources "${CMAKE_CURRENT_SOURCE_DIR}" "${NX_SHARED_
     hle/service/nx2_streamplay.h
     hle/service/nx2_stub_interface.h
     hle/service/nx2_gsv.h
+    hle/service/nx2_gsv/chat_camera_session.cpp
+    hle/service/nx2_gsv/chat_camera_session.h
+    hle/service/nx2_gsv/common.h
+    hle/service/nx2_gsv/gpu_session.cpp
+    hle/service/nx2_gsv/gpu_session.h
+    hle/service/nx2_gsv/graphics_system_session.cpp
+    hle/service/nx2_gsv/graphics_system_session.h
+    hle/service/nx2_gsv/syncpt_session.cpp
+    hle/service/nx2_gsv/syncpt_session.h
+    hle/service/nx2_gsv/vi2_session.cpp
+    hle/service/nx2_gsv/vi2_session.h
+    hle/service/nx2_gsv/video_session.cpp
+    hle/service/nx2_gsv/video_session.h
     hle/service/nx2_frame_interval.h
     hle/service/nx2_oot_time.h
     hle/service/nx2_vi2_display.h

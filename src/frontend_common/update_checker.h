@@ -136,8 +136,20 @@ std::vector<std::string> RankUpdates(std::span<const Common::Net::Tag> tags,
                                      std::string_view current_tag, std::string_view current_commit,
                                      Channel channel);
 
-// The best release of RankUpdates. When platform is not empty, releases without an asset for it
-// are skipped. Does no I/O.
+// True when `url` uses the HTTPS scheme with a non-empty authority host and no control characters,
+// whitespace, or userinfo (`@`) spoofing.
+bool IsHttpsUrl(std::string_view url);
+
+// Returns the first platform asset of `release` with a validated HTTPS download URL (and, when
+// `require_sha256` is true, a valid 64-character hex SHA-256 digest). Returns nullopt if none
+// matches. Does no I/O.
+std::optional<Common::Net::Asset> SelectVerifiedAsset(
+    const Common::Net::Release& release, std::string_view platform,
+    Common::Net::LinuxPackage package = Common::Net::LinuxPackage::Any,
+    bool require_sha256 = true);
+
+// The best release of RankUpdates. When platform is not empty, releases without a valid HTTPS
+// asset for it are skipped. Does no I/O.
 std::optional<Common::Net::Release> SelectUpdate(
     std::span<const Common::Net::Release> releases, std::string_view current_tag,
     std::string_view current_commit, Channel channel, std::string_view platform,

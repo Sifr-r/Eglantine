@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -104,7 +104,7 @@ jobs:
         pgo: ${{ fromJSON(inputs.pgo == 'both' && '[false, true]' || inputs.pgo == 'only' && '[true]' || '[false]') }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -189,7 +189,7 @@ jobs:
 
       - name: Cache compiler objects (restore and save)
         if: env.CACHE_SAVE == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /nix/var/cache/ccache
           key: ccache-${{ matrix.system }}-${{ matrix.pgo && 'pgo' || 'plain' }}-${{ inputs.sha }}
@@ -198,7 +198,7 @@ jobs:
 
       - name: Cache compiler objects (restore only)
         if: env.CACHE_SAVE != 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /nix/var/cache/ccache
           key: ccache-${{ matrix.system }}-${{ matrix.pgo && 'pgo' || 'plain' }}-${{ inputs.sha }}

@@ -587,4 +587,45 @@ TEST_CASE("Direct SM86 FFI Phase 2 textures, surfaces, LDSM, and MOVM",
     CHECK(std::any_of(ops.begin(), ops.end(), [](const ParsedSpirvOp& op) { return op.opcode == 99U; }));
     egl_ampere_spirv_free(&out);
 }
+
+TEST_CASE("Direct SM86 FFI rejects oversized local_memory_size above 4 MiB cap",
+          "[video_core][ampere][ampere-direct-spirv]") {
+    constexpr u32 kMaxLocalMemoryBytes = 4U * 1024U * 1024U;
+    const std::array<EglAmpereInstruction, 3> local_mem_code{{
+        {{0x802U | (7U << 12) | (2U << 16), 123U, 0U, 0U}},
+        {{0x387U | (7U << 12) | (255U << 24), 2U, 4U << 9, 0U}},
+        {{0x0000794dU, 0U, 0x03800000U, 0U}},
+    }};
+
+    EglSpirvCompileInput in{};
+    in.stage = EGL_SPIRV_STAGE_COMPUTE;
+    in.texture_bound = ~0U;
+    in.program_key = 0xface0004ULL;
+    in.code = local_mem_code.data();
+    in.code_count = local_mem_code.size();
+    in.workgroup_size[0] = 32U;
+    in.workgroup_size[1] = 1U;
+    in.workgroup_size[2] = 1U;
+    in.profile = MakeSpirv16Profile(false);
+
+    // At the 4 MiB cap compiles cleanly.
+    in.local_memory_size = kMaxLocalMemoryBytes;
+    EglSpirvCompileOutput ok_out{};
+    REQUIRE(egl_ampere_spirv_compile(&in, &ok_out) == 0);
+    CHECK(ok_out.fallback_to_maxwell == 0U);
+    CHECK(ok_out.word_count > 5U);
+    egl_ampere_spirv_free(&ok_out);
+
+    // Above 4 MiB cap is cleanly rejected with -1 and a descriptive error message.
+    for (const u32 oversized : {kMaxLocalMemoryBytes + 4U, UINT32_MAX}) {
+        in.local_memory_size = oversized;
+        EglSpirvCompileOutput err_out{};
+        CHECK(egl_ampere_spirv_compile(&in, &err_out) == -1);
+        CHECK(err_out.spirv_words == nullptr);
+        CHECK(err_out.word_count == 0U);
+        CHECK(err_out.error != nullptr);
+        CHECK(err_out.error_len > 0U);
+        egl_ampere_spirv_free(&err_out);
+    }
+}
 #endif

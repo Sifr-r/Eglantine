@@ -76,7 +76,11 @@ option(ENABLE_UPDATE_CHECKER "Enable update checker (for desktop and Android)" O
 
 option(ENABLE_DEBUG_TOOLS "Enable debugging tools (maxwell disassembler, SPIRV translator, etc)" OFF)
 option(ENABLE_DEAD_CODE_REPORT "Enable linker dead-code elimination reporting (MSVC /VERBOSE:REF or ELF --print-gc-sections)" OFF)
-option(ENABLE_WERROR "Enable -Werror diagnostics" ON)
+set(ENABLE_WERROR_DEFAULT ON)
+if(MSVC)
+    set(ENABLE_WERROR_DEFAULT OFF)
+endif()
+option(ENABLE_WERROR "Enable -Werror diagnostics" ${ENABLE_WERROR_DEFAULT})
 option(ENABLE_RUST_AMP_SPIRV "Enable Rust direct SM86-to-SPIR-V shader compiler" ON)
 cmake_dependent_option(ENABLE_ISPC_KERNELS "Enable ISPC multi-ISA SIMD kernels when ispc is available" ON "NOT ANDROID" OFF)
 cmake_dependent_option(ENABLE_INTEL_XESS "Enable Intel XeSS dynamic runtime upscaler" ON "NOT ANDROID AND ARCHITECTURE_x86_64" OFF)
@@ -199,7 +203,7 @@ if (CXX_CLANG_CL)
     endif()
 endif()
 
-# Disable Warnings as Errors for MSVC
+# Disable Warnings as Errors for third-party/external MSVC targets; first-party src/ honors ENABLE_WERROR
 if (MSVC AND NOT CXX_CLANG)
     # This was dripping into spirv, being overriden, and causing cl flag override warning
     # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /WX-")

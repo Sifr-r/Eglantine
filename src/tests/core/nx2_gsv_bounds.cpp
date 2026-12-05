@@ -15,6 +15,7 @@
 #include "core/file_sys/program_metadata.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/service/audio/nx2_hwacod.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/heap_mapper.h"
 #include "core/hle/service/nvdrv/core/nvmap.h"
@@ -399,4 +400,77 @@ TEST_CASE("NX2 GPU VA range uses inclusive max bound", "[nx2_gsv]") {
                                           Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd));
     CHECK_FALSE(Service::Nx2GpuMemoryRangeValid(Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd,
                                                 Service::Nx2GpuVaStart, Service::Nx2GpuVaEnd));
+}
+
+TEST_CASE("NX2 hwacod bounds channels and avoids overflow or kind 0 PCM allocation",
+          "[nx2_gsv][nx2_hwacod]") {
+    using Service::Audio::HwacodCalculateMaxFrames;
+    using Service::Audio::HwacodCalculatePcmSamples;
+    using Service::Audio::HwacodChannelsValid;
+    using Service::Audio::HwacodMaxChannels;
+    using Service::Audio::HwacodMaxFrames;
+
+    CHECK(HwacodChannelsValid(1));
+    CHECK(HwacodChannelsValid(2));
+    CHECK(HwacodChannelsValid(HwacodMaxChannels));
+    CHECK_FALSE(HwacodChannelsValid(0));
+    CHECK_FALSE(HwacodChannelsValid(HwacodMaxChannels + 1));
+    // Previously bypassed kind==0 validation and wrapped 2 * channels to 0 (divide by zero).
+    CHECK_FALSE(HwacodChannelsValid(0x80000000U));
+    // Previously forced ~2 GiB PCM allocation for kind==0.
+    CHECK_FALSE(HwacodChannelsValid(0x40000001U));
+    CHECK_FALSE(HwacodChannelsValid((std::numeric_limits<u32>::max)()));
+
+    CHECK(HwacodCalculateMaxFrames(0x10000, 0) == 0);
+    CHECK(HwacodCalculateMaxFrames(0x10000, 0x80000000U) == 0);
+    CHECK(HwacodCalculateMaxFrames(0xFFFFFFFFU, 0x40000001U) == 0);
+    CHECK(HwacodCalculateMaxFrames(0x100000, 2) == HwacodMaxFrames);
+    CHECK(HwacodCalculateMaxFrames(400, 2) == 100);
+    CHECK(HwacodCalculateMaxFrames(3, 2) == 0);
+
+    // kind == 0 is a no-op and must not request any PCM buffer allocation.
+    CHECK(HwacodCalculatePcmSamples(0, HwacodMaxFrames, 2) == 0);
+    CHECK(HwacodCalculatePcmSamples(1, HwacodMaxFrames, 2) == u64{HwacodMaxFrames} * 2ULL);
+    CHECK(HwacodCalculatePcmSamples(2, HwacodMaxFrames, HwacodMaxChannels) ==
+          u64{HwacodMaxFrames} * u64{HwacodMaxChannels});
+    CHECK(HwacodCalculatePcmSamples(1, HwacodMaxFrames, 0x40000001U) == 0);
+}
+
+TEST_CASE("NX2 decoder image layout clamps dimensions and checks backing memory",
+          "[nx2_gsv][nx2_vdec]") {
+    std::array<u32, 16> pref{};
+    // Maximum packed guest dimensions: 65536x65536 RGBA8 (previously 16 GiB per buffer).
+    pref[1] = 3; // RGBA8
+    pref[2] = 0xFFFFFFFFU;
+    const auto clamped_rgba = Service::Nx2CalculateDecoderImageLayout(pref.data());
+    CHECK(clamped_rgba.width == Service::Nx2MaxDecoderImageDimension);
+    CHECK(clamped_rgba.height == Service::Nx2MaxDecoderImageDimension);
+    CHECK(clamped_rgba.size == Service::Nx2MaxDecoderImageBytes);
+
+    // Maximum packed guest dimensions for NV12.
+    pref[1] = 1; // NV12
+    const auto clamped_nv12 = Service::Nx2CalculateDecoderImageLayout(pref.data());
+    CHECK(clamped_nv12.width == Service::Nx2MaxDecoderImageDimension);
+    CHECK(clamped_nv12.height == Service::Nx2MaxDecoderImageDimension);
+    CHECK(clamped_nv12.size <= Service::Nx2MaxDecoderImageBytes);
+
+    // Standard 1080p NV12 frame passes layout & backing-memory validation.
+    pref[1] = 1;
+    pref[2] = (1920U - 1U) | ((1080U - 1U) << 16);
+    const auto hd_nv12 = Service::Nx2CalculateDecoderImageLayout(pref.data());
+    CHECK(hd_nv12.width == 1920U);
+    CHECK(hd_nv12.height == 1080U);
+    CHECK(Service::Nx2DecoderImageWriteFits(hd_nv12, 0, hd_nv12.size));
+    CHECK(Service::Nx2DecoderImageWriteFits(hd_nv12, hd_nv12.size, hd_nv12.size * 2));
+    // Backing too small, offset past backing, or overflow rejected.
+    CHECK_FALSE(Service::Nx2DecoderImageWriteFits(hd_nv12, 0, hd_nv12.size - 1));
+    CHECK_FALSE(Service::Nx2DecoderImageWriteFits(hd_nv12, 0, 0));
+    CHECK_FALSE(Service::Nx2DecoderImageWriteFits(hd_nv12, hd_nv12.size + 1, hd_nv12.size));
+    CHECK_FALSE(Service::Nx2DecoderImageWriteFits(
+        hd_nv12, (std::numeric_limits<u64>::max)() - 16, (std::numeric_limits<u64>::max)()));
+
+    // Manually oversized layout exceeding the host cap is also rejected.
+    auto oversized = hd_nv12;
+    oversized.size = Service::Nx2MaxDecoderImageBytes + 1;
+    CHECK_FALSE(Service::Nx2DecoderImageWriteFits(oversized, 0, oversized.size));
 }

@@ -211,6 +211,53 @@ class WorkflowConfigurationTests(unittest.TestCase):
             expected = "eglantine" if step_name == "Build" else "eglantine_nx2"
             self.assertIn(expected, step["run"], step_name)
 
+    def test_all_workflow_actions_are_sha_pinned(self):
+        sha_pin = re.compile(r"@([0-9a-f]{40})$")
+        for name, data in self.workflows.items():
+            for job_id, job in data["jobs"].items():
+                if not isinstance(job, dict):
+                    continue
+                job_uses = job.get("uses")
+                if job_uses and not job_uses.startswith("./"):
+                    self.assertRegex(
+                        job_uses,
+                        sha_pin,
+                        f"{name}:{job_id} must pin remote workflow ref to a 40-char commit SHA",
+                    )
+                for idx, step in enumerate(job.get("steps", [])):
+                    step_uses = step.get("uses") if isinstance(step, dict) else None
+                    if not step_uses or step_uses.startswith("./"):
+                        continue
+                    self.assertRegex(
+                        step_uses,
+                        sha_pin,
+                        f"{name}:{job_id}:step[{idx}] ({step_uses}) must pin to a 40-char commit SHA",
+                    )
+
+    def test_release_workflow_attests_build_provenance(self):
+        rel = self.workflows["release.yml"]
+        rel_perms = rel["permissions"]
+        self.assertEqual(rel_perms.get("contents"), "write")
+        self.assertEqual(rel_perms.get("id-token"), "write")
+        self.assertEqual(rel_perms.get("attestations"), "write")
+
+        job_perms = rel["jobs"]["release"]["permissions"]
+        self.assertEqual(job_perms.get("id-token"), "write")
+        self.assertEqual(job_perms.get("attestations"), "write")
+
+        steps = rel["jobs"]["release"]["steps"]
+        attest_step = next(
+            s
+            for s in steps
+            if isinstance(s.get("uses"), str)
+            and s["uses"].startswith("actions/attest-build-provenance@")
+        )
+        self.assertEqual(attest_step["with"]["subject-path"], "release-assets/*")
+
+        ci_rel_perms = self.workflows["ci.yml"]["jobs"]["release"]["permissions"]
+        self.assertEqual(ci_rel_perms.get("id-token"), "write")
+        self.assertEqual(ci_rel_perms.get("attestations"), "write")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,11 +27,22 @@ Entry points: `CMakeLists.txt`, `tools/README.md`, `.github/workflows/source-che
 | `tools/ci/check_docs_layout.py` | Rejects a documentation tree that is a submodule pointer, a nested submodule, or missing its entry point and knowledge cards, so the docs stay in this repository (`test_check_docs_layout.py`). |
 | `tools/ci/license-header.sh` | Checks/repairs SPDX headers on diffs against `nx2` (excludes third-party trees like `externals/FidelityFX-SDK`; `test_license_header.py`). |
 | `tools/ci/test_workflows.py` | Validates `.github/workflows` & `.github/actions` triggers, timeouts, cache wiring, and hygiene. |
-| `.github/workflows/test-linux.yml` | Reusable headless Linux Catch2 (`tests` + `tests-nx2`) + Python/script (`test_lab_ctl.py`, CI tests) workflow (`ccache` + `.cache/cpm`). |
+| `.github/workflows/test-linux.yml` | Reusable headless Linux Catch2 (`tests`, `tests-nx2`, `dynarmic_tests`), Rust workspace/`eglantine_theme`/GPUI/Android tests, and Python/script (`test_lab_ctl.py`, CI tests) workflow (`ccache` + `.cache/cpm`). |
 | `.github/workflows/source-checks.yml` | Runs tree scan, documentation-layout check, `license-header.sh` on PRs, and `test-linux.yml` on `push` (`nx2`, `nx2-experimental`) / `pull_request`. |
 | `.github/workflows/build-android.yml` | Android Gradle build for `arm64-v8a`. The native host links `adrenotools`, NX1 through CMake aliases, and the Rust `eglantine_android` frontend. |
-| `.github/workflows/release.yml` | Trusted-checkout scan of build commit + ZIP/TAR.GZ/AppImage/macOS bundle (`build-{linux,windows,macos}.yml` ship `eglantine` + `cores/eglantine_{nx1,nx2,dolphin}`, plus `dist/eglantine.icns` + licenses/asset record). |
+| `.github/workflows/release.yml` | Trusted-checkout scan of build commit + ZIP/TAR.GZ/AppImage/macOS bundle (`build-{linux,windows,macos}.yml` ship `eglantine` + `cores/eglantine_{nx1,nx2,dolphin}`, plus `dist/eglantine.icns` + licenses/asset record), `SHA256SUMS`, and `actions/attest-build-provenance`. |
 | `.github/workflows/obsolete-on-release.yml` | Marks unpinned/unassigned/unmilestoned open issues obsolete post-release. |
+
+## PGO Profile Asset (`eglantine.profdata`)
+
+`eglantine.profdata` (~15 MB merged LLVM PGO profile) is currently tracked directly at the repository root (with REUSE copyright/license coverage in `.reuse/dep5`) because `nix/package.nix:36` reads `srcPath + "/eglantine.profdata"` via `builtins.path`. Nix `builtins.path` hashes the file in the source tree directly and cannot dereference a Git LFS pointer file without migrating the fetch path.
+
+When migrating `eglantine.profdata` out of Git history (without breaking CI or Nix PGO builds):
+
+1. Publish the merged `eglantine.profdata` as a versioned GitHub release asset (e.g., under a dedicated `pgo-profile-<date>` tag) and record its SHA-256 digest.
+2. Update `nix/package.nix` to replace `builtins.path { path = srcPath + "/eglantine.profdata"; ... }` with a pinned `pkgs.fetchurl { url = ...; hash = "sha256-..."; }` (keeping the stable store path property for `ccache`).
+3. Update `.github/workflows/build-linux.yml` and `.github/workflows/build-windows.yml` (`mingw-pgo`) to download the release asset and verify its SHA-256 digest before CMake configure instead of checking `test -s eglantine.profdata` in the checkout.
+4. Remove `eglantine.profdata` from Git tracking and remove its `.reuse/dep5` stanza once all active CI and Nix consumers use the pinned release asset.
 
 ## Verification
 

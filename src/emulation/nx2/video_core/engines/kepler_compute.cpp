@@ -1427,9 +1427,10 @@ bool KeplerCompute::RememberDlssMotionVectors() {
 // The cbuf0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD) and
 // the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT.
 const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(GPUVAddr program) {
-    static std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>> cache;
-    if (const auto it = cache.find(program); it != cache.end()) {
-        return it->second;
+    const u64 map_serial = memory_manager.GetMapSerial();
+    if (const auto it = native_image_handles_cache.find(program);
+        it != native_image_handles_cache.end() && it->second.map_serial == map_serial) {
+        return it->second.handles;
     }
     std::pair<std::vector<u32>, std::vector<u32>> handles;
     const auto add = [](std::vector<u32>& list, u32 offset) {
@@ -1459,7 +1460,10 @@ const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageH
             }
         }
     }
-    return cache.emplace(program, std::move(handles)).first->second;
+    auto& entry = native_image_handles_cache[program];
+    entry.map_serial = map_serial;
+    entry.handles = std::move(handles);
+    return entry.handles;
 }
 
 bool KeplerCompute::NativeProgramDecodesSrgb(GPUVAddr program, bool* newly_cached) {
@@ -2031,22 +2035,21 @@ bool KeplerCompute::CopySceneForStarFoxCutsceneNetwork() {
         return false;
     }
     // The scene image's own texture entry gives its format and block layout.
-    static GPUVAddr cached_address{};
-    static u32 cached_index{};
     std::optional<Texture::TICEntry> scene;
     const auto matches = [&](const Texture::TICEntry& tic) {
         return tic.Address() == scene_address && tic.IsBlockLinear() &&
                tic.Width() == scene_width && tic.Height() == scene_height &&
                ColorRenderFormat(tic.format).has_value();
     };
-    if (cached_address == scene_address && cached_index != 0 && cached_index <= regs.tic.limit) {
-        if (const auto tic = GetTICEntry(cached_index); matches(tic)) scene = tic;
+    if (starfox_scene_cached_address == scene_address && starfox_scene_cached_index != 0 &&
+        starfox_scene_cached_index <= regs.tic.limit) {
+        if (const auto tic = GetTICEntry(starfox_scene_cached_index); matches(tic)) scene = tic;
     }
     for (u32 index = 1; !scene && index <= regs.tic.limit && index < 0x10000; ++index) {
         if (const auto tic = GetTICEntry(index); matches(tic)) {
             scene = tic;
-            cached_address = scene_address;
-            cached_index = index;
+            starfox_scene_cached_address = scene_address;
+            starfox_scene_cached_index = index;
         }
     }
     if (!scene) {

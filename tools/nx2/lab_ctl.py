@@ -23,7 +23,9 @@ and the same over the central half (cr, cg, cb). `bisect` finds one program whos
 """
 
 import argparse
+import ast
 import json
+import operator
 import os
 import re
 import signal
@@ -369,14 +371,147 @@ def command_drawlist(args):
     flush()
 
 
+_BAD_EXPR_MAX_DEPTH = 64
+_BAD_UNARY_OPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Not: operator.not_,
+}
+_BAD_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+_BAD_COMPARE_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
+def _validate_bad_ast(node, depth=0):
+    if depth > _BAD_EXPR_MAX_DEPTH:
+        raise ValueError("expression nesting exceeds safety limit")
+    if isinstance(node, ast.Expression):
+        _validate_bad_ast(node.body, depth + 1)
+    elif isinstance(node, ast.BoolOp):
+        if not isinstance(node.op, (ast.And, ast.Or)):
+            raise ValueError(f"unsupported boolean operator: {type(node.op).__name__}")
+        for value in node.values:
+            _validate_bad_ast(value, depth + 1)
+    elif isinstance(node, ast.UnaryOp):
+        if type(node.op) not in _BAD_UNARY_OPS:
+            raise ValueError(f"unsupported unary operator: {type(node.op).__name__}")
+        _validate_bad_ast(node.operand, depth + 1)
+    elif isinstance(node, ast.BinOp):
+        if type(node.op) not in _BAD_BIN_OPS:
+            raise ValueError(f"unsupported binary operator: {type(node.op).__name__}")
+        _validate_bad_ast(node.left, depth + 1)
+        _validate_bad_ast(node.right, depth + 1)
+    elif isinstance(node, ast.Compare):
+        _validate_bad_ast(node.left, depth + 1)
+        for op, comparator in zip(node.ops, node.comparators):
+            if type(op) not in _BAD_COMPARE_OPS:
+                raise ValueError(f"unsupported comparison operator: {type(op).__name__}")
+            _validate_bad_ast(comparator, depth + 1)
+    elif isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load):
+            raise ValueError("only variable reads are allowed")
+        if node.id.startswith("_"):
+            raise ValueError(f"disallowed identifier: {node.id!r}")
+    elif isinstance(node, ast.Constant):
+        if not isinstance(node.value, (int, float, bool, str)):
+            raise ValueError(f"unsupported constant type: {type(node.value).__name__}")
+    else:
+        raise ValueError(f"disallowed expression syntax: {type(node).__name__}")
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _eval_bad_node(node, variables):
+    if isinstance(node, ast.Expression):
+        return _eval_bad_node(node.body, variables)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id not in variables:
+            raise ValueError(f"unknown stat variable: {node.id!r}")
+        return variables[node.id]
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            result = True
+            for value in node.values:
+                result = _eval_bad_node(value, variables)
+                if not result:
+                    return result
+            return result
+        if isinstance(node.op, ast.Or):
+            result = False
+            for value in node.values:
+                result = _eval_bad_node(value, variables)
+                if result:
+                    return result
+            return result
+        raise ValueError(f"unsupported boolean operator: {type(node.op).__name__}")
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_bad_node(node.operand, variables)
+        if isinstance(node.op, ast.Not):
+            return not operand
+        if not _is_number(operand):
+            raise ValueError(f"unary {type(node.op).__name__} requires a numeric operand")
+        return _BAD_UNARY_OPS[type(node.op)](operand)
+    if isinstance(node, ast.BinOp):
+        left = _eval_bad_node(node.left, variables)
+        right = _eval_bad_node(node.right, variables)
+        if not (_is_number(left) and _is_number(right)):
+            raise ValueError(f"arithmetic {type(node.op).__name__} requires numeric operands")
+        return _BAD_BIN_OPS[type(node.op)](left, right)
+    if isinstance(node, ast.Compare):
+        left = _eval_bad_node(node.left, variables)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _eval_bad_node(comparator, variables)
+            if not _BAD_COMPARE_OPS[type(op)](left, right):
+                return False
+            left = right
+        return True
+    raise ValueError(f"disallowed expression syntax: {type(node).__name__}")
+
+
+def parse_bad_expression(source):
+    try:
+        tree = ast.parse(source, filename="--bad", mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"invalid syntax: {error.msg}") from None
+    _validate_bad_ast(tree)
+    return tree
+
+
+def eval_bad_expression(tree, variables):
+    return bool(_eval_bad_node(tree, variables))
+
+
 def command_bisect(args):
     diag = args.diag_dir
     base = ablated(diag)
-    expression = compile(args.bad, "--bad", "eval")
+    try:
+        expression = parse_bad_expression(args.bad)
+    except ValueError as error:
+        sys.exit(f"invalid --bad expression: {error}")
     def bad(extra):
         set_ablated(diag, base + extra)
         _, _, _, result = capture(diag, args.settle, None, args.timeout)
-        verdict = bool(eval(expression, {"__builtins__": {}}, dict(result)))
+        try:
+            verdict = eval_bad_expression(expression, result)
+        except (ValueError, ZeroDivisionError) as error:
+            sys.exit(f"failed evaluating --bad expression: {error}")
         print(f"  ablating {len(extra):>4}: {json.dumps(result)} -> {'bad' if verdict else 'good'}",
               flush=True)
         return verdict

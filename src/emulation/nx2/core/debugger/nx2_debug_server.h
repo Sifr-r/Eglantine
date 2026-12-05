@@ -41,17 +41,20 @@ using Handler =
 using Handlers = std::map<std::string, Handler, std::less<>>;
 
 /// Answers one request line, {"id":..,"method":..,"params":{..}}, with one response line (no
-/// newline): {"id":..,"result":..} or {"id":..,"error":"..."}.
+/// newline): {"id":..,"result":..} or {"id":..,"error":"..."}. When `auth_token` is non-empty,
+/// the request object must include a matching string "token".
 [[nodiscard]] std::string HandleRequest(
     const Handlers& handlers, std::string_view line,
-    const ClientGone& client_gone = [] { return false; });
+    const ClientGone& client_gone = [] { return false; }, std::string_view auth_token = {});
 
 [[nodiscard]] std::string Base64(std::span<const u8> data);
 
 class Server {
 public:
     /// Listens on the endpoint (port 0 picks a free one); throws std::exception when it cannot.
-    explicit Server(const Endpoint& endpoint, Handlers handlers);
+    /// When `auth_token` is nullopt, reads EDEN_NX2_DEBUG_TOKEN from the environment.
+    explicit Server(const Endpoint& endpoint, Handlers handlers,
+                    std::optional<std::string> auth_token = std::nullopt);
     ~Server();
 
     Server(const Server&) = delete;

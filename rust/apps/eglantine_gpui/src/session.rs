@@ -932,6 +932,202 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_all_canonical_schema_commands_and_events() {
+        let schema_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../docs/content/developer/gpui-core-worker-protocol.schema.json");
+        let schema_text = std::fs::read_to_string(&schema_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", schema_path.display()));
+        let schema: serde_json::Value = serde_json::from_str(&schema_text).unwrap();
+        let defs = schema["$defs"].as_object().unwrap();
+
+        let resolve = |ref_str: &str| -> &serde_json::Value {
+            let key = ref_str.strip_prefix("#/$defs/").unwrap();
+            defs.get(key).unwrap_or_else(|| panic!("missing $defs/{key}"))
+        };
+
+        // 1. Validate every command defined in the canonical schema via build_command_line.
+        let command_samples: std::collections::BTreeMap<&str, serde_json::Value> = [
+            ("pause", serde_json::json!({})),
+            ("resume", serde_json::json!({})),
+            ("stop", serde_json::json!({})),
+            ("reset", serde_json::json!({})),
+            ("save_state", serde_json::json!({ "slot": 2 })),
+            ("load_state", serde_json::json!({ "slot": 2 })),
+            ("set_fast_forward", serde_json::json!({ "enabled": true })),
+            ("set_viewport", serde_json::json!({ "x": 16, "y": 32, "width": 1280, "height": 720 })),
+            ("rewind_step", serde_json::json!({})),
+            (
+                "set_video_options",
+                serde_json::json!({ "color_correction": true, "interframe_blending": false }),
+            ),
+            ("set_cheats", serde_json::json!({ "codes": ["02000010:BEEF"] })),
+            (
+                "swkbd_submit",
+                serde_json::json!({ "request_id": 7, "text": "Link", "confirmed": true }),
+            ),
+            ("swkbd_edit", serde_json::json!({ "request_id": 7, "text": "Lin" })),
+            ("swkbd_cancel", serde_json::json!({ "request_id": 7 })),
+            ("tas_record_toggle", serde_json::json!({})),
+            ("tas_play_toggle", serde_json::json!({})),
+            ("tas_reset", serde_json::json!({})),
+        ]
+        .into_iter()
+        .collect();
+
+        let schema_commands = defs["session_command"]["oneOf"].as_array().unwrap();
+        assert_eq!(command_samples.len(), schema_commands.len());
+        for (idx, entry) in schema_commands.iter().enumerate() {
+            let spec = resolve(entry["$ref"].as_str().unwrap());
+            let name = spec["properties"]["command"]["const"].as_str().unwrap();
+            let extra = command_samples
+                .get(name)
+                .unwrap_or_else(|| panic!("missing test sample for schema command '{name}'"))
+                .clone();
+            let encoded = build_command_line((idx + 1) as u64, name, extra).unwrap();
+            let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+            let obj = decoded.as_object().unwrap();
+
+            assert_eq!(obj["version"], PROTOCOL);
+            assert_eq!(obj["id"], (idx + 1) as u64);
+            assert_eq!(obj["command"], name);
+
+            let props = spec["properties"].as_object().unwrap();
+            for req in spec["required"].as_array().unwrap() {
+                let req_key = req.as_str().unwrap();
+                assert!(obj.contains_key(req_key), "command '{name}' missing required key '{req_key}'");
+            }
+            for key in obj.keys() {
+                assert!(props.contains_key(key), "command '{name}' emitted undeclared key '{key}'");
+            }
+        }
+        assert!(build_command_line(1, "pause", serde_json::json!(["not-an-object"])).is_err());
+
+        // 2. Validate every session event defined in the canonical schema via read_event.
+        let event_samples: std::collections::BTreeMap<&str, Vec<serde_json::Value>> = [
+            ("ready", vec![serde_json::json!({ "version": 1, "event": "ready" })]),
+            (
+                "state",
+                vec![
+                    serde_json::json!({ "version": 1, "event": "state", "state": "starting" }),
+                    serde_json::json!({ "version": 1, "event": "state", "state": "running" }),
+                    serde_json::json!({ "version": 1, "event": "state", "state": "paused" }),
+                    serde_json::json!({ "version": 1, "event": "state", "state": "stopping" }),
+                    serde_json::json!({ "version": 1, "event": "state", "state": "stopped" }),
+                ],
+            ),
+            (
+                "reply",
+                vec![
+                    // yuzu_cmd & Dolphin success reply
+                    serde_json::json!({ "version": 1, "event": "reply", "id": 1, "ok": true, "state": "running" }),
+                    // yuzu_cmd error reply (includes state)
+                    serde_json::json!({ "version": 1, "event": "reply", "id": 2, "ok": false, "state": "running", "message": "denied" }),
+                    // Dolphin error reply (omits state)
+                    serde_json::json!({ "version": 1, "event": "reply", "id": 3, "ok": false, "message": "unsupported" }),
+                ],
+            ),
+            (
+                "error",
+                vec![serde_json::json!({ "version": 1, "event": "error", "message": "boom" })],
+            ),
+            ("home_requested", vec![serde_json::json!({ "version": 1, "event": "home_requested" })]),
+            ("home_released", vec![serde_json::json!({ "version": 1, "event": "home_released" })]),
+            (
+                "controller_claimed",
+                vec![serde_json::json!({ "version": 1, "event": "controller_claimed" })],
+            ),
+            (
+                "tas_status",
+                vec![
+                    serde_json::json!({ "version": 1, "event": "tas_status", "state": "stopped", "frame": 0, "total_frames": 0 }),
+                    serde_json::json!({ "version": 1, "event": "tas_status", "state": "recording", "frame": 12, "total_frames": 12, "last_saved": null }),
+                    serde_json::json!({ "version": 1, "event": "tas_status", "state": "running", "frame": 5, "total_frames": 12, "last_saved": "run.txt" }),
+                ],
+            ),
+            (
+                "swkbd_show",
+                vec![
+                    serde_json::json!({ "version": 1, "event": "swkbd_show", "request_id": 1 }),
+                    serde_json::json!({
+                        "version": 1,
+                        "event": "swkbd_show",
+                        "request_id": 2,
+                        "inline_mode": true,
+                        "header_text": "Title",
+                        "sub_text": "Sub",
+                        "guide_text": "Guide",
+                        "ok_text": "OK",
+                        "initial_text": "Hi",
+                        "min_length": 1,
+                        "max_length": 32,
+                        "password": true,
+                        "multiline": false,
+                        "disable_cancel": true
+                    }),
+                ],
+            ),
+            (
+                "swkbd_text_check",
+                vec![
+                    serde_json::json!({ "version": 1, "event": "swkbd_text_check", "request_id": 2, "result": "failure", "message": "Too short" }),
+                    serde_json::json!({ "version": 1, "event": "swkbd_text_check", "request_id": 2, "result": "confirm" }),
+                ],
+            ),
+            (
+                "swkbd_close",
+                vec![serde_json::json!({ "version": 1, "event": "swkbd_close", "request_id": 2 })],
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        let schema_events = defs["session_event"]["oneOf"].as_array().unwrap();
+        assert_eq!(event_samples.len(), schema_events.len());
+        for entry in schema_events {
+            let spec = resolve(entry["$ref"].as_str().unwrap());
+            let name = spec["properties"]["event"]["const"].as_str().unwrap();
+            let props = spec["properties"].as_object().unwrap();
+            let samples = event_samples
+                .get(name)
+                .unwrap_or_else(|| panic!("missing test sample for schema event '{name}'"));
+            for sample in samples {
+                let obj = sample.as_object().unwrap();
+                for req in spec["required"].as_array().unwrap() {
+                    let req_key = req.as_str().unwrap();
+                    assert!(obj.contains_key(req_key), "event sample '{name}' missing '{req_key}'");
+                }
+                for key in obj.keys() {
+                    assert!(props.contains_key(key), "event sample '{name}' has undeclared key '{key}'");
+                }
+                let mut wire = serde_json::to_string(sample).unwrap();
+                wire.push('\n');
+                let parsed = read_event(&mut wire.as_bytes())
+                    .unwrap_or_else(|err| panic!("failed parsing event '{name}': {err}"))
+                    .unwrap();
+                match (name, parsed) {
+                    ("ready", WireEvent::Ready)
+                    | ("state", WireEvent::State { .. })
+                    | ("reply", WireEvent::Reply { .. })
+                    | ("error", WireEvent::Error { .. })
+                    | ("home_requested", WireEvent::HomeRequested)
+                    | ("home_released", WireEvent::HomeReleased)
+                    | ("controller_claimed", WireEvent::ControllerClaimed)
+                    | ("tas_status", WireEvent::TasStatus { .. })
+                    | ("swkbd_show", WireEvent::SwkbdShow { .. })
+                    | ("swkbd_text_check", WireEvent::SwkbdTextCheck { .. })
+                    | ("swkbd_close", WireEvent::SwkbdClose { .. }) => {}
+                    (_, other) => panic!("event '{name}' decoded to unexpected variant {other:?}"),
+                }
+            }
+        }
+
+        // Reject malformed or unknown events/states.
+        assert!(read_event(&mut &b"{\"version\":1,\"event\":\"unknown_event\"}\n"[..]).is_err());
+        assert!(read_event(&mut &b"{\"version\":1,\"event\":\"state\",\"state\":\"crashed\"}\n"[..]).is_err());
+        assert!(read_event(&mut &b"{\"version\":1,\"event\":\"reply\",\"id\":1}\n"[..]).is_err());
+    }
+
+    #[test]
     fn routes_confirmed_switch2_and_respects_core_overrides() {
         assert_eq!(
             resolve_core(Some(ConsoleId::Switch2), None, CoreBackend::Auto),

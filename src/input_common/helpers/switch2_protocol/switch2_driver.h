@@ -72,7 +72,7 @@ private:
     GyroMouseProcessor gyro_mouse{};
     OpticalMouseProcessor optical_mouse{};
 
-    std::shared_ptr<std::atomic<bool>> alive_flag{std::make_shared<std::atomic<bool>>(false)};
+    std::atomic<bool> active{false};
     std::atomic<bool> initialized{false};
     std::atomic<bool> horizontal_hold{false};
     std::atomic<bool> side_buttons_pressed{false};

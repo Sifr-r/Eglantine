@@ -440,11 +440,13 @@ pub fn candidate_urls(
     urls
 }
 
-fn http_get(url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
-    let max_size = max_bytes.to_string();
-    let mut command = Command::new("curl");
-    command.args([
+fn build_curl_args<'a>(url: &'a str, max_size: &'a str) -> [&'a str; 15] {
+    [
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "-A",
         "Eglantine",
         "--connect-timeout",
@@ -452,10 +454,16 @@ fn http_get(url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
         "--max-time",
         "15",
         "--max-filesize",
-        &max_size,
+        max_size,
         "--",
         url,
-    ]);
+    ]
+}
+
+fn http_get(url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    let max_size = max_bytes.to_string();
+    let mut command = Command::new("curl");
+    command.args(build_curl_args(url, &max_size));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -789,5 +797,30 @@ mod tests {
         assert_eq!(cached.parent(), Some(cache.as_path()));
         assert_eq!(cached.extension().and_then(|ext| ext.to_str()), Some("png"));
         assert_eq!(fs::read(cached).unwrap(), bytes);
+    }
+
+    #[test]
+    fn curl_args_restrict_protocols_and_redirects_to_https() {
+        let args = build_curl_args("https://example.com/box.png", "1048576");
+        assert_eq!(
+            args,
+            [
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "-A",
+                "Eglantine",
+                "--connect-timeout",
+                "8",
+                "--max-time",
+                "15",
+                "--max-filesize",
+                "1048576",
+                "--",
+                "https://example.com/box.png",
+            ]
+        );
     }
 }

@@ -4,11 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <string_view>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -509,4 +511,196 @@ TEST_CASE("Two holders of the same lock exclude each other across targets", "[up
     CHECK(first.Held());
     CHECK(other.Held());
     CHECK_FALSE(again.Held());
+}
+
+TEST_CASE("UpdateInstaller: SHA-256 digest computation and constant-time validation (L36)",
+          "[updater][security]") {
+    TempDir dir;
+    std::error_code ec;
+
+    SECTION("Matches NIST FIPS 180-4 SHA-256 test vectors across streaming boundaries") {
+        const auto empty_file = dir.path / "empty.bin";
+        Write(empty_file, "");
+        CHECK(UpdateInstaller::ComputeFileSha256(empty_file, ec) ==
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        CHECK_FALSE(ec);
+
+        const auto abc_file = dir.path / "abc.bin";
+        Write(abc_file, "abc");
+        CHECK(UpdateInstaller::ComputeFileSha256(abc_file, ec) ==
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK_FALSE(ec);
+
+        // 56-byte message forces the two-block padding path in SHA-256.
+        const auto boundary_file = dir.path / "boundary56.bin";
+        Write(boundary_file, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        CHECK(UpdateInstaller::ComputeFileSha256(boundary_file, ec) ==
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        CHECK_FALSE(ec);
+
+        // 1,000,000 'a' bytes exercises multi-chunk 64 KiB streaming reads.
+        const auto large_file = dir.path / "million_a.bin";
+        Write(large_file, std::string(1000000, 'a'));
+        CHECK(UpdateInstaller::ComputeFileSha256(large_file, ec) ==
+              "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        CHECK_FALSE(ec);
+    }
+
+    SECTION("Missing files and directories fail with an error code") {
+        CHECK_FALSE(UpdateInstaller::ComputeFileSha256(dir.path / "missing.bin", ec).has_value());
+        CHECK(ec);
+        CHECK_FALSE(UpdateInstaller::ComputeFileSha256(dir.path, ec).has_value());
+        CHECK(ec);
+    }
+
+    SECTION("IsValidSha256Hex and Sha256HexEquals enforce strict 64-hex case-insensitive matching") {
+        constexpr std::string_view lower =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        constexpr std::string_view upper =
+            "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        constexpr std::string_view wrong =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ac";
+
+        CHECK(UpdateInstaller::IsValidSha256Hex(lower));
+        CHECK(UpdateInstaller::IsValidSha256Hex(upper));
+        CHECK(UpdateInstaller::Sha256HexEquals(lower, upper));
+        CHECK_FALSE(UpdateInstaller::Sha256HexEquals(lower, wrong));
+
+        for (const std::string_view bad : {
+                 std::string_view{""},
+                 std::string_view{"ba7816bf"},
+                 std::string_view{"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a"},
+                 std::string_view{"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015add"},
+                 std::string_view{"ga7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+                 std::string_view{"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+             }) {
+            INFO(bad);
+            CHECK_FALSE(UpdateInstaller::IsValidSha256Hex(bad));
+            CHECK_FALSE(UpdateInstaller::Sha256HexEquals(lower, bad));
+            CHECK_FALSE(UpdateInstaller::Sha256HexEquals(bad, lower));
+        }
+    }
+}
+
+TEST_CASE("UpdateInstaller: SwapVerified and InstallVerified enforce SHA-256 before execution (L36)",
+          "[updater][security]") {
+    constexpr std::string_view AbcSha256Upper =
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+    constexpr std::string_view WrongSha256 =
+        "0000000000000000000000000000000000000000000000000000000000000000";
+
+    SECTION("SwapVerified succeeds on matching SHA-256 and aborts + deletes staged on mismatch") {
+        TempDir dir;
+        const auto target = dir.path / "eglantine.AppImage";
+        const auto staged = UpdateInstaller::StagedPath(target);
+        Write(target, "old");
+
+        // Malformed / empty hash rejected without touching target
+        Write(staged, "abc");
+        std::error_code ec;
+        CHECK_FALSE(UpdateInstaller::SwapVerified(staged, target, "", ec));
+        CHECK(ec == std::errc::invalid_argument);
+        CHECK(Read(target) == "old");
+        CHECK(fs::exists(staged));
+
+        // Mismatched hash deletes staged archive and leaves target untouched
+        CHECK_FALSE(UpdateInstaller::SwapVerified(staged, target, WrongSha256, ec));
+        CHECK(ec == std::errc::bad_message);
+        CHECK(Read(target) == "old");
+        CHECK_FALSE(fs::exists(staged));
+        CHECK_FALSE(fs::exists(UpdateInstaller::PreviousPath(target)));
+
+        // Valid case-insensitive hash match swaps cleanly
+        Write(staged, "abc");
+        REQUIRE(UpdateInstaller::SwapVerified(staged, target, AbcSha256Upper, ec));
+        CHECK_FALSE(ec);
+        CHECK(Read(target) == "abc");
+        CHECK(Read(UpdateInstaller::PreviousPath(target)) == "old");
+    }
+
+    SECTION("InstallVerified succeeds on valid archive hash and cleans up on mismatch") {
+        TempDir dir;
+        const auto install = dir.path / "app";
+        const auto staging = install / ".update-staging";
+        const auto archive = dir.path / "eglantine-windows-x86_64.zip";
+        Put(install, "eglantine.exe", "old exe");
+        Put(staging, "eglantine.exe", "new exe");
+        Write(archive, "abc");
+
+        // Mismatched hash removes the bad archive and staging dir and leaves install untouched
+        std::error_code ec;
+        CHECK_FALSE(UpdateInstaller::InstallVerified(staging, install, archive, WrongSha256, ec));
+        CHECK(ec == std::errc::bad_message);
+        CHECK(Read(install / "eglantine.exe") == "old exe");
+        CHECK_FALSE(fs::exists(archive));
+        CHECK_FALSE(fs::exists(staging));
+
+        // Malformed / empty hash refuses install and leaves install untouched
+        Put(staging, "eglantine.exe", "new exe");
+        Write(archive, "abc");
+        CHECK_FALSE(UpdateInstaller::InstallVerified(staging, install, archive, "short-hash", ec));
+        CHECK(ec == std::errc::invalid_argument);
+        CHECK(Read(install / "eglantine.exe") == "old exe");
+        CHECK_FALSE(fs::exists(staging));
+
+        // Valid SHA-256 installs cleanly
+        Put(staging, "eglantine.exe", "new exe");
+        REQUIRE(UpdateInstaller::InstallVerified(staging, install, archive, AbcSha256Upper, ec));
+        CHECK_FALSE(ec);
+        CHECK(Read(install / "eglantine.exe") == "new exe");
+        CHECK(Read(install / ".update-backup/eglantine.exe") == "old exe");
+    }
+
+    SECTION("ParseUpdaterArguments validates legacy and --expected-sha256 / --archive flags") {
+        const std::array<std::string_view, 4> legacy{
+            "1234", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe"};
+        const auto parsed_legacy = UpdateInstaller::ParseUpdaterArguments(legacy);
+        REQUIRE(parsed_legacy.has_value());
+        CHECK(parsed_legacy->pid == 1234u);
+        CHECK_FALSE(parsed_legacy->verify_hash);
+
+        const std::array<std::string_view, 6> with_hash{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe",
+            "--expected-sha256", AbcSha256Upper};
+        const auto parsed_hash = UpdateInstaller::ParseUpdaterArguments(with_hash);
+        REQUIRE(parsed_hash.has_value());
+        CHECK(parsed_hash->verify_hash);
+        CHECK(parsed_hash->expected_sha256 == AbcSha256Upper);
+        CHECK(parsed_hash->archive == fs::path{"C:/app/.update-staging"} / "eglantine.exe");
+
+        const std::array<std::string_view, 6> with_archive{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe",
+            "--archive=C:/tmp/update.zip",
+            "--expected-sha256=BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"};
+        const auto parsed_archive = UpdateInstaller::ParseUpdaterArguments(with_archive);
+        REQUIRE(parsed_archive.has_value());
+        CHECK(parsed_archive->verify_hash);
+        CHECK(parsed_archive->archive == fs::path{"C:/tmp/update.zip"});
+
+        // Archive without hash is rejected
+        const std::array<std::string_view, 5> archive_no_hash{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe",
+            "--archive=C:/tmp/update.zip"};
+        CHECK_FALSE(UpdateInstaller::ParseUpdaterArguments(archive_no_hash).has_value());
+
+        // Malformed or empty --expected-sha256 is rejected
+        const std::array<std::string_view, 6> bad_hash{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe",
+            "--expected-sha256", "not-a-valid-sha256"};
+        CHECK_FALSE(UpdateInstaller::ParseUpdaterArguments(bad_hash).has_value());
+
+        const std::array<std::string_view, 5> empty_hash{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe",
+            "--expected-sha256="};
+        CHECK_FALSE(UpdateInstaller::ParseUpdaterArguments(empty_hash).has_value());
+
+        // Unknown flags and non-numeric PIDs are rejected
+        const std::array<std::string_view, 5> unknown_flag{
+            "42", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe", "--bogus"};
+        CHECK_FALSE(UpdateInstaller::ParseUpdaterArguments(unknown_flag).has_value());
+
+        const std::array<std::string_view, 4> bad_pid{
+            "abc", "C:/app/.update-staging", "C:/app", "C:/app/eglantine.exe"};
+        CHECK_FALSE(UpdateInstaller::ParseUpdaterArguments(bad_pid).has_value());
+    }
 }

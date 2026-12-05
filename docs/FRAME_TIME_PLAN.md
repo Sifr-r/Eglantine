@@ -1,3 +1,8 @@
+<!--
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Reduce frame-time stutter in the Switch 2 (`nx2`) core
 
 > **Status:** **Track A + Track B complete & verified (2026-12-04).**

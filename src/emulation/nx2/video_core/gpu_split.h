@@ -281,7 +281,8 @@ public:
     /// (MacroReadWriterSet: early reads check it against proven programs, as a noted write).
     void NoteDeviceRange(u64 begin, u64 size) {
         if (size != 0) {
-            writes.Write(begin, begin + size, write_position);
+            const u64 end = size > (~u64{0} - begin) ? ~u64{0} : begin + size;
+            writes.Write(begin, end, write_position);
         }
     }
     /// Waits for the queued functions (GPU memory maps among them) before the front translates
@@ -293,9 +294,19 @@ public:
     /// reports, delayed releases), not when the back runs it (Tegra::Nx2AsyncReportsSettled).
     /// Call it after the entry that issues the write was sent.
     void NoteAsyncWrite(u64 begin, u64 size) {
-        for (u64 slot = begin >> 4; slot <= (begin + size - 1) >> 4; ++slot) {
-            // Positions only grow: a bucket holds the newest of the slots that share it.
-            async_writes[AsyncWriteBucket(slot)] = write_position;
+        if (size == 0) {
+            return;
+        }
+        const u64 end = (size - 1) > (~u64{0} - begin) ? ~u64{0} : begin + (size - 1);
+        const u64 first_slot = begin >> 4;
+        const u64 last_slot = end >> 4;
+        if (last_slot - first_slot >= AsyncWriteBuckets * 2) {
+            std::fill(async_writes.begin(), async_writes.end(), write_position);
+        } else {
+            for (u64 slot = first_slot; slot <= last_slot; ++slot) {
+                // Positions only grow: a bucket holds the newest of the slots that share it.
+                async_writes[AsyncWriteBucket(slot)] = write_position;
+            }
         }
         any_async_write = true;
     }
@@ -304,10 +315,19 @@ public:
     /// never had: callers then only wait longer or take the drained path.
     [[nodiscard]] u64 HasAsyncWrite(u64 begin, u64 size) const {
         u64 newest = 0;
-        if (!any_async_write) {
+        if (size == 0 || !any_async_write) {
             return newest;
         }
-        for (u64 slot = begin >> 4; slot <= (begin + size - 1) >> 4; ++slot) {
+        const u64 end = (size - 1) > (~u64{0} - begin) ? ~u64{0} : begin + (size - 1);
+        const u64 first_slot = begin >> 4;
+        const u64 last_slot = end >> 4;
+        if (last_slot - first_slot >= AsyncWriteBuckets * 2) {
+            for (const u64 pos : async_writes) {
+                newest = (std::max)(newest, pos);
+            }
+            return newest;
+        }
+        for (u64 slot = first_slot; slot <= last_slot; ++slot) {
             newest = (std::max)(newest, async_writes[AsyncWriteBucket(slot)]);
         }
         return newest;
@@ -336,6 +356,7 @@ public:
 
 private:
     friend struct GpuSplitTestAccess;
+    friend struct GpuSplitAsyncWriteTestAccess;
 
     enum class Kind : u64 {
         Wrap,   ///< The rest of the ring is unused: continue at its start

@@ -122,7 +122,7 @@ function(add_rust_static_library)
     set(_lib_debug "${_triple_dir}/debug/${_lib_filename}")
     set(_lib_release "${_triple_dir}/release/${_lib_filename}")
 
-    set(_cargo_args build --manifest-path "${_manifest_abs}")
+    set(_cargo_args build --locked --manifest-path "${_manifest_abs}")
     if(RUST_PACKAGE)
         list(APPEND _cargo_args -p "${RUST_PACKAGE}")
     endif()

@@ -1,0 +1,545 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eglantine.dev/schemas/gpui-core-worker-protocol.v1.schema.json",
+  "title": "Eglantine GPUI Core-Worker NDJSON Protocol (v1)",
+  "description": "Canonical line-delimited JSON (NDJSON) schema for communication between the Rust GPUI desktop shell and core workers (yuzu_cmd nx1/nx2 and Dolphin) over private inherited stdio pipes.",
+  "$comment": "SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project; SPDX-License-Identifier: GPL-3.0-or-later",
+  "x-protocol": {
+    "version": 1,
+    "framing": "ndjson",
+    "max_command_line_bytes": 4096,
+    "max_session_event_bytes": 65536,
+    "max_bridge_event_bytes": 65536,
+    "max_tool_event_bytes": 614400
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/session_command" },
+    { "$ref": "#/$defs/session_event" },
+    { "$ref": "#/$defs/tool_event" }
+  ],
+  "$defs": {
+    "protocol_version": {
+      "const": 1
+    },
+    "uint64": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uint32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "session_state": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "paused",
+        "stopping",
+        "stopped"
+      ]
+    },
+    "tas_state": {
+      "type": "string",
+      "enum": [
+        "stopped",
+        "recording",
+        "running"
+      ]
+    },
+    "swkbd_text_check_kind": {
+      "type": "string",
+      "enum": [
+        "failure",
+        "confirm"
+      ]
+    },
+    "session_command": {
+      "title": "GPUI -> Worker Session Command",
+      "oneOf": [
+        { "$ref": "#/$defs/command_pause" },
+        { "$ref": "#/$defs/command_resume" },
+        { "$ref": "#/$defs/command_stop" },
+        { "$ref": "#/$defs/command_reset" },
+        { "$ref": "#/$defs/command_save_state" },
+        { "$ref": "#/$defs/command_load_state" },
+        { "$ref": "#/$defs/command_set_fast_forward" },
+        { "$ref": "#/$defs/command_set_viewport" },
+        { "$ref": "#/$defs/command_rewind_step" },
+        { "$ref": "#/$defs/command_set_video_options" },
+        { "$ref": "#/$defs/command_set_cheats" },
+        { "$ref": "#/$defs/command_swkbd_submit" },
+        { "$ref": "#/$defs/command_swkbd_edit" },
+        { "$ref": "#/$defs/command_swkbd_cancel" },
+        { "$ref": "#/$defs/command_tas_record_toggle" },
+        { "$ref": "#/$defs/command_tas_play_toggle" },
+        { "$ref": "#/$defs/command_tas_reset" }
+      ]
+    },
+    "command_pause": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "pause" }
+      }
+    },
+    "command_resume": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "resume" }
+      }
+    },
+    "command_stop": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "stop" }
+      }
+    },
+    "command_reset": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "reset" }
+      }
+    },
+    "command_save_state": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "save_state" },
+        "slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 1,
+          "description": "Save state slot index (1-9 on yuzu_cmd, 1-10 on Dolphin)."
+        }
+      }
+    },
+    "command_load_state": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "load_state" },
+        "slot": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 1,
+          "description": "Save state slot index (1-9 on yuzu_cmd, 1-10 on Dolphin)."
+        }
+      }
+    },
+    "command_set_fast_forward": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "set_fast_forward" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "command_set_viewport": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "id", "command", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "set_viewport" },
+        "x": { "type": "integer", "minimum": -16384, "maximum": 16384 },
+        "y": { "type": "integer", "minimum": -16384, "maximum": 16384 },
+        "width": { "type": "integer", "minimum": 1, "maximum": 16384 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 16384 }
+      }
+    },
+    "command_rewind_step": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "rewind_step" }
+      }
+    },
+    "command_set_video_options": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "set_video_options" },
+        "color_correction": { "type": "boolean", "default": false },
+        "interframe_blending": { "type": "boolean", "default": false }
+      }
+    },
+    "command_set_cheats": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command", "codes"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "set_cheats" },
+        "codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "command_swkbd_submit": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command", "request_id", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "swkbd_submit" },
+        "request_id": { "$ref": "#/$defs/uint64" },
+        "text": { "type": "string" },
+        "confirmed": { "type": "boolean", "default": false }
+      }
+    },
+    "command_swkbd_edit": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command", "request_id", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "swkbd_edit" },
+        "request_id": { "$ref": "#/$defs/uint64" },
+        "text": { "type": "string" },
+        "confirmed": { "type": "boolean", "default": false }
+      }
+    },
+    "command_swkbd_cancel": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "swkbd_cancel" },
+        "request_id": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "command_tas_record_toggle": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "tas_record_toggle" }
+      }
+    },
+    "command_tas_play_toggle": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "tas_play_toggle" }
+      }
+    },
+    "command_tas_reset": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "id", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "command": { "const": "tas_reset" }
+      }
+    },
+    "session_event": {
+      "title": "Worker -> GPUI Session Event (--gpui-session)",
+      "oneOf": [
+        { "$ref": "#/$defs/event_ready" },
+        { "$ref": "#/$defs/event_state" },
+        { "$ref": "#/$defs/event_reply" },
+        { "$ref": "#/$defs/event_error" },
+        { "$ref": "#/$defs/event_home_requested" },
+        { "$ref": "#/$defs/event_home_released" },
+        { "$ref": "#/$defs/event_controller_claimed" },
+        { "$ref": "#/$defs/event_tas_status" },
+        { "$ref": "#/$defs/event_swkbd_show" },
+        { "$ref": "#/$defs/event_swkbd_text_check" },
+        { "$ref": "#/$defs/event_swkbd_close" }
+      ]
+    },
+    "event_ready": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "ready" }
+      }
+    },
+    "event_state": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "state" },
+        "state": { "$ref": "#/$defs/session_state" }
+      }
+    },
+    "event_reply": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event", "id", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "reply" },
+        "id": { "$ref": "#/$defs/uint64" },
+        "ok": { "type": "boolean" },
+        "state": {
+          "oneOf": [
+            { "$ref": "#/$defs/session_state" },
+            { "type": "null" }
+          ]
+        },
+        "message": { "type": ["string", "null"] }
+      }
+    },
+    "event_error": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "error" },
+        "message": { "type": "string" }
+      }
+    },
+    "event_home_requested": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "home_requested" }
+      }
+    },
+    "event_home_released": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd", "dolphin"],
+      "required": ["version", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "home_released" }
+      }
+    },
+    "event_controller_claimed": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "controller_claimed" }
+      }
+    },
+    "event_tas_status": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "state", "frame", "total_frames"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "tas_status" },
+        "state": { "$ref": "#/$defs/tas_state" },
+        "frame": { "$ref": "#/$defs/uint64" },
+        "total_frames": { "$ref": "#/$defs/uint64" },
+        "last_saved": { "type": ["string", "null"] }
+      }
+    },
+    "event_swkbd_show": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "swkbd_show" },
+        "request_id": { "$ref": "#/$defs/uint64" },
+        "inline_mode": { "type": "boolean", "default": false },
+        "header_text": { "type": "string", "default": "" },
+        "sub_text": { "type": "string", "default": "" },
+        "guide_text": { "type": "string", "default": "" },
+        "ok_text": { "type": "string", "default": "" },
+        "initial_text": { "type": "string", "default": "" },
+        "min_length": { "$ref": "#/$defs/uint32", "default": 0 },
+        "max_length": { "$ref": "#/$defs/uint32", "default": 0 },
+        "password": { "type": "boolean", "default": false },
+        "multiline": { "type": "boolean", "default": false },
+        "disable_cancel": { "type": "boolean", "default": false }
+      }
+    },
+    "event_swkbd_text_check": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "request_id", "result"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "swkbd_text_check" },
+        "request_id": { "$ref": "#/$defs/uint64" },
+        "result": { "$ref": "#/$defs/swkbd_text_check_kind" },
+        "message": { "type": "string", "default": "" }
+      }
+    },
+    "event_swkbd_close": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "swkbd_close" },
+        "request_id": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "tool_event": {
+      "title": "Worker -> GPUI Tool & Bridge Event (--gpui-library, --gpui-content, --gpui-controller)",
+      "oneOf": [
+        { "$ref": "#/$defs/event_game" },
+        { "$ref": "#/$defs/event_library_done" },
+        { "$ref": "#/$defs/event_content_done" },
+        { "$ref": "#/$defs/event_controller" },
+        { "$ref": "#/$defs/event_controller_input" }
+      ]
+    },
+    "event_game": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "path", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "game" },
+        "path": { "type": "string" },
+        "title": { "type": "string" },
+        "format": { "type": ["string", "null"] },
+        "program_id": { "type": ["string", "null"] },
+        "icon_hex": { "type": ["string", "null"] },
+        "system": { "type": ["string", "null"] },
+        "publisher": { "type": ["string", "null"] },
+        "game_version": { "type": ["string", "null"] },
+        "region": { "type": ["string", "null"] },
+        "product_code": { "type": ["string", "null"] },
+        "internal_title": { "type": ["string", "null"] },
+        "hardware": { "type": ["string", "null"] },
+        "file_size": {
+          "oneOf": [
+            { "$ref": "#/$defs/uint64" },
+            { "type": "null" }
+          ]
+        },
+        "languages": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "event_library_done": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "scan_errors"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "library_done" },
+        "scan_errors": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "event_content_done": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "content_done" }
+      }
+    },
+    "event_controller": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "controller" },
+        "name": { "type": ["string", "null"] },
+        "ble_handoff": { "type": ["string", "null"] }
+      }
+    },
+    "event_controller_input": {
+      "type": "object",
+      "x-workers": ["yuzu_cmd"],
+      "required": ["version", "event", "buttons", "left_x", "left_y"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/protocol_version" },
+        "event": { "const": "controller_input" },
+        "buttons": { "$ref": "#/$defs/uint32" },
+        "left_x": { "type": "number" },
+        "left_y": { "type": "number" }
+      }
+    }
+  }
+}

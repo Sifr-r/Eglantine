@@ -9,12 +9,14 @@
 // Refer to the license.txt file included.
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <utility>
 
 #include "common/logging.h"
 #include "common/scm_rev.h"
 #include "frontend_common/update_checker.h"
+#include "frontend_common/update_installer.h"
 
 namespace UpdateChecker {
 
@@ -107,10 +109,53 @@ std::vector<std::string> RankVersionUpdates(std::span<const Common::Net::Tag> ta
 
 bool HasAsset(const Common::Net::Release& release, std::string_view platform,
               Common::Net::LinuxPackage package) {
-    return platform.empty() || !release.GetPlatformAssets(platform, package).empty();
+    return platform.empty() ||
+           SelectVerifiedAsset(release, platform, package, /*require_sha256=*/false).has_value();
 }
 
 } // namespace
+
+bool IsHttpsUrl(std::string_view url) {
+    constexpr std::string_view scheme = "https://";
+    if (url.size() <= scheme.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < scheme.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(url[i])) !=
+            static_cast<unsigned char>(scheme[i])) {
+            return false;
+        }
+    }
+    for (const char ch : url) {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte <= 0x20u || byte >= 0x7Fu) {
+            return false;
+        }
+    }
+    const std::string_view remainder = url.substr(scheme.size());
+    const std::size_t authority_end = remainder.find_first_of("/?#");
+    const std::string_view authority = remainder.substr(0, authority_end);
+    if (authority.empty() || authority.find('@') != std::string_view::npos) {
+        return false;
+    }
+    return true;
+}
+
+std::optional<Common::Net::Asset> SelectVerifiedAsset(const Common::Net::Release& release,
+                                                      std::string_view platform,
+                                                      Common::Net::LinuxPackage package,
+                                                      bool require_sha256) {
+    for (auto asset : release.GetPlatformAssets(platform, package)) {
+        if (!IsHttpsUrl(asset.url) || asset.path.empty() || asset.path.front() != '/') {
+            continue;
+        }
+        if (require_sha256 && !UpdateInstaller::IsValidSha256Hex(asset.sha256)) {
+            continue;
+        }
+        return asset;
+    }
+    return std::nullopt;
+}
 
 std::vector<std::string> RankUpdates(std::span<const Common::Net::Tag> tags,
                                      std::string_view current_tag, std::string_view current_commit,

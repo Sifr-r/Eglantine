@@ -10,8 +10,10 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -37,6 +39,7 @@
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/macro.h"
+#include "video_core/macro_turing_jit.h"
 #include "video_core/nx2.h"
 #include "video_core/video_core.h"
 
@@ -400,4 +403,337 @@ TEST_CASE("NativeMacroContext is shared across channels and isolated per session
         gpu->NotifyShutdown();
         gpu.reset();
     }
+}
+
+namespace {
+
+u32 MakeLegacyAddImmediate(u32 dst, u32 src_a, s32 imm, Tegra::Macro::ResultOperation result_op,
+                           bool is_exit = false) {
+    Tegra::Macro::Opcode op{};
+    op.operation.Assign(Tegra::Macro::Operation::AddImmediate);
+    op.result_operation.Assign(result_op);
+    op.is_exit.Assign(is_exit ? 1U : 0U);
+    op.dst.Assign(dst);
+    op.src_a.Assign(src_a);
+    op.immediate.Assign(imm);
+    return op.raw;
+}
+
+u32 MakeLegacyRead(u32 dst, u32 src_a, s32 imm, Tegra::Macro::ResultOperation result_op,
+                   bool is_exit = false) {
+    Tegra::Macro::Opcode op{};
+    op.operation.Assign(Tegra::Macro::Operation::Read);
+    op.result_operation.Assign(result_op);
+    op.is_exit.Assign(is_exit ? 1U : 0U);
+    op.dst.Assign(dst);
+    op.src_a.Assign(src_a);
+    op.immediate.Assign(imm);
+    return op.raw;
+}
+
+u32 MakeLegacyBranch(u32 src_a, s32 target_ops, Tegra::Macro::BranchCondition cond, bool annul,
+                     bool is_exit = false) {
+    Tegra::Macro::Opcode op{};
+    op.operation.Assign(Tegra::Macro::Operation::Branch);
+    op.branch_condition.Assign(cond);
+    op.branch_annul.Assign(annul ? 1U : 0U);
+    op.is_exit.Assign(is_exit ? 1U : 0U);
+    op.src_a.Assign(src_a);
+    op.immediate.Assign(target_ops);
+    return op.raw;
+}
+
+std::array<u32, 3> EncodeTuringInstruction(bool end, u32 pred_mode, u32 pred_reg, u32 imm0,
+                                           u32 imm1, u32 out_method0, u32 out_emit0,
+                                           u32 out_method1 = 0, u32 out_emit1 = 0) {
+    std::array<u32, 3> bits{};
+    const auto field = [&](u32 offset, u32 count, u32 value) {
+        for (u32 bit = 0; bit < count; ++bit) {
+            bits[(offset + bit) / 32] |= ((value >> bit) & 1U) << ((offset + bit) % 32);
+        }
+    };
+    field(0, 1, end ? 1U : 0U);
+    field(1, 4, pred_mode);
+    field(5, 5, pred_reg);
+    for (u32 lane = 0; lane < 2; ++lane) {
+        field(15 + lane * 36, 5, 24);
+        field(20 + lane * 36, 5, 24);
+        field(25 + lane * 36, 5, 24);
+    }
+    field(30, 16, imm0);
+    field(66, 16, imm1);
+    field(82, 3, out_method0);
+    field(85, 4, out_emit0);
+    field(89, 3, out_method1);
+    field(92, 4, out_emit1);
+    return {bits[2], bits[1], bits[0]};
+}
+
+} // namespace
+
+TEST_CASE("MacroEngine enforces code-size, branch, and register-read bounds (C1)",
+          "[video_core][nx2-macro-context][security]") {
+    IsolatedMacroTestEnv env{"c1-bounds"};
+    constexpr u64 Sw1Tid = 0x0100FFFF00000100ULL;
+    const auto sw1_main = WriteLooseExeFs(env.root / "sw1_c1", Sw1Tid, false);
+
+    DummyEmuWindow window;
+    Core::System system;
+    SCOPE_EXIT {
+        system.ShutdownMainProcess();
+    };
+    system.Initialize();
+    REQUIRE(ResolveAndApplyProfile(system, sw1_main, Sw1Tid).resolution ==
+            Core::PlatformResolution::ConfirmedSwitch1);
+    system.Kernel().Initialize();
+
+    auto host1x = std::make_unique<Tegra::Host1x::Host1x>(system);
+    std::optional<Tegra::GPU> gpu;
+    VideoCore::CreateGPU(gpu, window, system);
+    REQUIRE(gpu.has_value());
+
+    {
+        auto ch = CreateSessionChannel(*gpu, *host1x, Sw1Tid);
+        auto& m3d = ch->payload->maxwell_3d;
+
+        SECTION("AddCode caps uploaded macro code at MAX_CODE_SIZE") {
+            Tegra::MacroEngine engine{false};
+            for (std::size_t i = 0; i < Tegra::Macro::MAX_CODE_SIZE + 64; ++i) {
+                engine.AddCode(0, 0x00000011U);
+            }
+            CHECK(engine.uploaded_macro_code[0].size() == Tegra::Macro::MAX_CODE_SIZE);
+        }
+
+        SECTION("Compile falls back safely when code exceeds MAX_CODE_SIZE") {
+            Tegra::MacroEngine engine{false};
+            std::vector<u32> oversized(Tegra::Macro::MAX_CODE_SIZE + 8, 0x00000011U);
+            auto compiled = engine.Compile(system, m3d, oversized);
+            CHECK(std::holds_alternative<Tegra::MacroInterpreterImpl>(compiled));
+        }
+
+        SECTION("Out-of-bounds branch targets exit cleanly in JIT and interpreter") {
+            const std::array<std::vector<u32>, 4> programs{{
+                // Negative OOB annulled branch
+                {MakeLegacyBranch(0, -1000, Tegra::Macro::BranchCondition::Zero, true)},
+                // Positive OOB annulled branch beyond MAX_CODE_SIZE
+                {MakeLegacyBranch(0, 0x1FFFF, Tegra::Macro::BranchCondition::Zero, true)},
+                // Non-annulled delay-slot OOB branch with trailing exit on last instruction
+                {
+                    MakeLegacyBranch(0, 0x1FFFF, Tegra::Macro::BranchCondition::Zero, false),
+                    MakeLegacyAddImmediate(0, 0, 0, Tegra::Macro::ResultOperation::Move, true),
+                },
+                // Non-annulled negative OOB branch on final instruction
+                {MakeLegacyBranch(0, -500, Tegra::Macro::BranchCondition::Zero, false)},
+            }};
+
+            const std::array<u32, 1> params{0U};
+            for (const bool interpreted : {false, true}) {
+                for (std::size_t idx = 0; idx < programs.size(); ++idx) {
+                    Tegra::MacroEngine engine{interpreted};
+                    for (const u32 word : programs[idx]) {
+                        engine.AddCode(static_cast<u32>(idx), word);
+                    }
+                    engine.Execute(system, m3d, static_cast<u32>(idx), params);
+                }
+            }
+        }
+
+        SECTION("Register Read bounds-checks against NUM_REGS and returns 0 when out of bounds") {
+            constexpr u32 OutScratchIndex = 10;
+            constexpr u32 InScratchIndex = 11;
+            const u32 out_method =
+                static_cast<u32>(MAXWELL3D_REG_INDEX(shadow_scratch)) + OutScratchIndex;
+            const u32 in_method =
+                static_cast<u32>(MAXWELL3D_REG_INDEX(shadow_scratch)) + InScratchIndex;
+
+            const std::array<u32, 2> read_macro{
+                MakeLegacyAddImmediate(2, 0, static_cast<s32>(out_method),
+                                       Tegra::Macro::ResultOperation::MoveAndSetMethod, true),
+                MakeLegacyRead(2, 1, 0, Tegra::Macro::ResultOperation::MoveAndSend, false),
+            };
+
+            for (const bool interpreted : {false, true}) {
+                Tegra::MacroEngine engine{interpreted};
+                for (const u32 word : read_macro) {
+                    engine.AddCode(0, word);
+                }
+
+                // In-bounds read returns the register value
+                m3d.regs.shadow_scratch[InScratchIndex] = 0x12345678U;
+                m3d.regs.shadow_scratch[OutScratchIndex] = 0U;
+                const std::array<u32, 1> in_bounds_param{in_method};
+                engine.Execute(system, m3d, 0, in_bounds_param);
+                CHECK(m3d.regs.shadow_scratch[OutScratchIndex] == 0x12345678U);
+
+                // Out-of-bounds read (>= NUM_REGS) returns 0 instead of reading host memory
+                m3d.regs.shadow_scratch[OutScratchIndex] = 0xDEADBEEFU;
+                const std::array<u32, 1> oob_param{0x00100000U};
+                engine.Execute(system, m3d, 0, oob_param);
+                CHECK(m3d.regs.shadow_scratch[OutScratchIndex] == 0U);
+
+                // Wrap-around 0xFFFFFFFF index also returns 0
+                m3d.regs.shadow_scratch[OutScratchIndex] = 0xCAFEBABEU;
+                const std::array<u32, 1> wrap_param{0xFFFFFFFFU};
+                engine.Execute(system, m3d, 0, wrap_param);
+                CHECK(m3d.regs.shadow_scratch[OutScratchIndex] == 0U);
+            }
+        }
+    }
+
+    gpu->NotifyShutdown();
+    gpu.reset();
+}
+
+TEST_CASE("HLE GPU macros validate parameters, indices, stride, and clear size (C2)",
+          "[video_core][nx2-macro-context][security]") {
+    IsolatedMacroTestEnv env{"c2-hle"};
+    constexpr u64 Sw1Tid = 0x0100FFFF00000200ULL;
+    const auto sw1_main = WriteLooseExeFs(env.root / "sw1_c2", Sw1Tid, false);
+
+    DummyEmuWindow window;
+    Core::System system;
+    SCOPE_EXIT {
+        system.ShutdownMainProcess();
+    };
+    system.Initialize();
+    REQUIRE(ResolveAndApplyProfile(system, sw1_main, Sw1Tid).resolution ==
+            Core::PlatformResolution::ConfirmedSwitch1);
+    system.Kernel().Initialize();
+
+    auto host1x = std::make_unique<Tegra::Host1x::Host1x>(system);
+    std::optional<Tegra::GPU> gpu;
+    VideoCore::CreateGPU(gpu, window, system);
+    REQUIRE(gpu.has_value());
+
+    {
+        auto ch = CreateSessionChannel(*gpu, *host1x, Sw1Tid);
+        auto& m3d = ch->payload->maxwell_3d;
+
+        SECTION("Short or empty parameter spans return safely across all HLE handlers") {
+            const std::span<const u32> empty{};
+            const std::array<u32, 4> four_words{0, 0, 0, 0};
+            const std::array<u32, 5> five_words{0, 0, 0, 0, 0};
+
+            Tegra::HLE_DrawArraysIndirect{false}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_DrawArraysIndirect{true}.Execute(system, m3d, four_words, 0);
+            Tegra::HLE_DrawArraysIndirect{false}.Fallback(system, m3d, four_words);
+            Tegra::HLE_DrawIndexedIndirect{false}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_DrawIndexedIndirect{true}.Execute(system, m3d, five_words, 0);
+            Tegra::HLE_DrawIndexedIndirect{false}.Fallback(system, m3d, five_words);
+            Tegra::HLE_MultiLayerClear{}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_MultiDrawIndexedIndirectCount{}.Execute(system, m3d, four_words, 0);
+            Tegra::HLE_MultiDrawIndexedIndirectCount{}.Fallback(system, m3d, four_words);
+            Tegra::HLE_DrawIndirectByteCount{}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_DrawIndirectByteCount{}.Fallback(system, m3d, std::span{four_words}.first(2));
+            Tegra::HLE_C713C83D8F63CCF3{}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_D7333D26E0A93EDE{}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_BindShader{}.Execute(system, m3d, four_words, 0);
+            Tegra::HLE_SetRasterBoundingBox{}.Execute(system, m3d, empty, 0);
+            Tegra::HLE_ClearConstBuffer{0x7000}.Execute(system, m3d, std::span{four_words}.first(2), 0);
+            Tegra::HLE_ClearMemory{}.Execute(system, m3d, std::span{four_words}.first(2), 0);
+            Tegra::HLE_TransformFeedbackSetup{}.Execute(system, m3d, std::span{four_words}.first(1), 0);
+        }
+
+        SECTION("HLE_D7333D26E0A93EDE rejects out-of-bounds and wrapping shadow_scratch indices") {
+            Tegra::HLE_D7333D26E0A93EDE handler{};
+            m3d.regs.const_buffer.size = 0x55AAU;
+            m3d.regs.shadow_scratch[42] = 0x11223344U;
+            m3d.regs.shadow_scratch[47] = 0x7788U;
+
+            const std::array<u32, 1> oob_idx{209U}; // 47 + 209 == 256 == shadow_scratch.size()
+            handler.Execute(system, m3d, oob_idx, 0);
+            CHECK(m3d.regs.const_buffer.size == 0x55AAU);
+
+            const std::array<u32, 1> wrap_idx{0xFFFFFFD1U}; // wraps to 0 in u32 if unchecked
+            handler.Execute(system, m3d, wrap_idx, 0);
+            CHECK(m3d.regs.const_buffer.size == 0x55AAU);
+
+            const std::array<u32, 1> valid_idx{0U};
+            handler.Execute(system, m3d, valid_idx, 0);
+            CHECK(m3d.regs.const_buffer.size == 0x7788U);
+        }
+
+        SECTION("HLE_MultiLayerClear rejects out-of-bounds RT index and HLE_BindShader rejects OOB pipeline") {
+            Maxwell3D::Regs::ClearSurface bad_clear{};
+            bad_clear.RT.Assign(15U); // >= NumRenderTargets (8)
+            m3d.regs.clear_surface.raw = 0x1234U;
+            const std::array<u32, 1> bad_clear_param{bad_clear.raw};
+            Tegra::HLE_MultiLayerClear{}.Execute(system, m3d, bad_clear_param, 0);
+            CHECK(m3d.regs.clear_surface.raw == 0x1234U);
+
+            m3d.regs.const_buffer.size = 0x3333U;
+            const std::array<u32, 5> bad_pipeline{6U, 1U, 0x100U, 0U, 0x200U};
+            Tegra::HLE_BindShader{}.Execute(system, m3d, bad_pipeline, 0);
+            CHECK(m3d.regs.const_buffer.size == 0x3333U);
+        }
+
+        SECTION("HLE_MultiDrawIndexedIndirectCount::Fallback stops before OOB or index overflow") {
+            Tegra::HLE_MultiDrawIndexedIndirectCount handler{};
+            // Quads (9) forces fallback; only 5 header words exist, zero indirect payloads
+            const std::array<u32, 5> truncated{0U, 100U, 9U, 0U, 100U};
+            handler.Fallback(system, m3d, truncated);
+
+            // Huge start_indirect + huge padding would overflow u32 base calculation
+            const std::array<u32, 5> overflow_params{0x10000000U, 0x10000005U, 9U, 0xFFFFFFFFU, 5U};
+            handler.Fallback(system, m3d, overflow_params);
+            CHECK(m3d.engine_state == Maxwell3D::EngineHint::None);
+        }
+
+        SECTION("HLE_DrawIndirectByteCount::Fallback guards against zero stride divide-by-zero") {
+            Tegra::HLE_DrawIndirectByteCount handler{};
+            const std::array<u32, 3> zero_stride{0U, 0U, 128U};
+            handler.Fallback(system, m3d, zero_stride);
+            CHECK(m3d.regs.draw_auto_stride == 0U);
+        }
+
+        SECTION("HLE_ClearMemory rejects oversized clear requests without allocating") {
+            Tegra::HLE_ClearMemory handler{};
+            const std::array<u32, 3> huge_clear{0U, 0U, 0xFFFFFFFFU};
+            handler.Execute(system, m3d, huge_clear, 0);
+            CHECK(handler.zero_memory.empty());
+        }
+    }
+
+    gpu->NotifyShutdown();
+    gpu.reset();
+}
+
+TEST_CASE("TuringMacroJit handles full-RAM predicated programs without buffer overflow (H0)",
+          "[video_core][nx2-macro-context][security]") {
+    constexpr std::size_t MaxInstructions = 0x8000 / 3;
+    std::vector<u32> code;
+    code.reserve(MaxInstructions * 3);
+
+    // Instruction 0: END, set method = 0x500 (inc 0) and emit 0x1234.
+    const auto instr0 = EncodeTuringInstruction(true, 0, 24, 0x0500U, 0x1234U, 5, 6);
+    code.insert(code.end(), instr0.begin(), instr0.end());
+
+    // Instruction 1: delay slot after END (predicated no-op).
+    const auto instr1 = EncodeTuringInstruction(false, 1, 24, 0U, 0U, 0, 0);
+    code.insert(code.end(), instr1.begin(), instr1.end());
+
+    // Fill the remainder of 0x8000-word macro RAM with predicated instructions that emit dual
+    // bodies (the exact expansion pattern that previously overflowed ARM64's 1 MiB CodeBlock).
+    const auto heavy = EncodeTuringInstruction(false, 3, 24, 0x0500U, 0x5678U, 5, 6, 5, 6);
+    for (std::size_t pc = 2; pc < MaxInstructions; ++pc) {
+        code.insert(code.end(), heavy.begin(), heavy.end());
+    }
+
+    Tegra::TuringMacroJit jit;
+    jit.Prepare(code, 1);
+
+    std::array<u32, 0xc00> dram{};
+    std::vector<u32> fifo;
+    std::vector<std::pair<u32, u32>> emitted;
+    const auto result = jit.Execute(
+        0, fifo, dram, [](u32) { return 0U; },
+        [&](u32 method, u32 value) {
+            emitted.emplace_back(method, value);
+            return true;
+        });
+
+    REQUIRE(result.success);
+    REQUIRE(emitted.size() == 1);
+    CHECK(emitted[0].first == 0x500U);
+    CHECK(emitted[0].second == 0x1234U);
 }

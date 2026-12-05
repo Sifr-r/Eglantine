@@ -210,6 +210,68 @@ fn os_to_cstring(value: &OsStr) -> Result<CString, String> {
     CString::new(text).map_err(|_| "Argument contains an unexpected NUL byte".to_string())
 }
 
+fn canonicalize_library_path(library_path: &Path) -> Result<PathBuf, String> {
+    let canonical = std::fs::canonicalize(library_path).map_err(|error| {
+        format!(
+            "Could not resolve absolute path for core module {}: {error}",
+            library_path.display()
+        )
+    })?;
+    #[cfg(windows)]
+    let resolved = strip_verbatim_prefix_if_short(&canonical);
+    #[cfg(not(windows))]
+    let resolved = canonical;
+
+    if !resolved.is_absolute() {
+        return Err(format!(
+            "Core module path {} did not resolve to an absolute path",
+            library_path.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+#[cfg(windows)]
+fn strip_verbatim_prefix_if_short(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    const MAX_WIN32_PATH: usize = 260;
+    const VERBATIM_PREFIX: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const UNC_PREFIX: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16];
+
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let Some(rest) = units.strip_prefix(&VERBATIM_PREFIX) else {
+        return path.to_path_buf();
+    };
+
+    let candidate = if let Some(unc_rest) = rest.strip_prefix(&UNC_PREFIX) {
+        let mut out = Vec::with_capacity(2 + unc_rest.len());
+        out.push(b'\\' as u16);
+        out.push(b'\\' as u16);
+        out.extend_from_slice(unc_rest);
+        Some(out)
+    } else if rest.len() >= 3
+        && u8::try_from(rest[0]).is_ok_and(|byte| byte.is_ascii_alphabetic())
+        && rest[1] == b':' as u16
+        && rest[2] == b'\\' as u16
+    {
+        Some(rest.to_vec())
+    } else {
+        None
+    };
+
+    if let Some(stripped) = candidate
+        && stripped.len() < MAX_WIN32_PATH
+    {
+        let stripped_path = PathBuf::from(OsString::from_wide(&stripped));
+        if stripped_path.is_absolute() {
+            return stripped_path;
+        }
+    }
+
+    path.to_path_buf()
+}
+
 #[cfg(windows)]
 fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
     use std::os::windows::ffi::OsStrExt;
@@ -227,19 +289,20 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
             h_file: *mut std::ffi::c_void,
             dw_flags: u32,
         ) -> Hmodule;
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> Hmodule;
         fn GetProcAddress(h_module: Hmodule, lp_proc_name: *const c_char) -> FarProc;
         fn GetLastError() -> u32;
     }
 
-    let wide: Vec<u16> = library_path
+    let resolved_path = canonicalize_library_path(library_path)?;
+    let wide: Vec<u16> = resolved_path
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
 
-    // SAFETY: `wide` is NUL-terminated UTF-16; handle is intentionally kept loaded for process life.
-    let mut handle = unsafe {
+    // SAFETY: `wide` is a NUL-terminated UTF-16 absolute canonical path; handle is intentionally
+    // kept loaded for process life. Never fall back to LoadLibraryW's default search order.
+    let handle = unsafe {
         LoadLibraryExW(
             wide.as_ptr(),
             std::ptr::null_mut(),
@@ -247,14 +310,10 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         )
     };
     if handle.is_null() {
-        // SAFETY: Fallback standard search path load with NUL-terminated UTF-16 path.
-        handle = unsafe { LoadLibraryW(wide.as_ptr()) };
-    }
-    if handle.is_null() {
         let code = unsafe { GetLastError() };
         return Err(format!(
             "Could not load core module {} (Win32 error {code})",
-            library_path.display()
+            resolved_path.display()
         ));
     }
 
@@ -264,7 +323,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         let code = unsafe { GetLastError() };
         return Err(format!(
             "Core module {} does not export eglantine_core_main (Win32 error {code})",
-            library_path.display()
+            resolved_path.display()
         ));
     }
 
@@ -290,7 +349,8 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         fn dlerror() -> *const c_char;
     }
 
-    let c_path = CString::new(library_path.as_os_str().as_bytes())
+    let resolved_path = canonicalize_library_path(library_path)?;
+    let c_path = CString::new(resolved_path.as_os_str().as_bytes())
         .map_err(|_| "Core module path contains an unexpected NUL byte".to_string())?;
 
     // SAFETY: `c_path` is NUL-terminated; handle is intentionally kept loaded for process life.
@@ -306,7 +366,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         };
         return Err(format!(
             "Could not load core module {}: {detail}",
-            library_path.display()
+            resolved_path.display()
         ));
     }
 
@@ -323,7 +383,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         };
         return Err(format!(
             "Core module {} does not export eglantine_core_main: {detail}",
-            library_path.display()
+            resolved_path.display()
         ));
     }
 
@@ -417,5 +477,50 @@ mod tests {
         assert_eq!(CoreWorker::Nx1.library_filename(), "eglantine_nx1.dylib");
         #[cfg(all(unix, not(target_os = "macos")))]
         assert_eq!(CoreWorker::Nx1.library_filename(), "eglantine_nx1.so");
+    }
+
+    #[test]
+    fn canonicalizes_library_path_and_rejects_missing_or_invalid_modules() {
+        let scratch = tempfile::tempdir().unwrap();
+        let nested = scratch.path().join("sub").join("..");
+        let fake_lib = scratch.path().join(CoreWorker::Nx2.library_filename());
+        std::fs::write(&fake_lib, b"not-a-shared-library").unwrap();
+
+        let unnormalized = nested.join(CoreWorker::Nx2.library_filename());
+        let resolved = canonicalize_library_path(&unnormalized).unwrap();
+        assert!(resolved.is_absolute());
+        assert_eq!(
+            resolved.file_name().and_then(|name| name.to_str()),
+            Some(CoreWorker::Nx2.library_filename())
+        );
+        #[cfg(windows)]
+        assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
+
+        assert!(canonicalize_library_path(&scratch.path().join("missing.dll")).is_err());
+        assert!(load_core_entry(&fake_lib).is_err());
+        assert!(load_core_entry(Path::new("kernel32.dll")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strips_windows_verbatim_prefix_only_when_short_and_absolute() {
+        assert_eq!(
+            strip_verbatim_prefix_if_short(Path::new(r"\\?\C:\Eglantine\cores\eglantine_nx2.dll")),
+            PathBuf::from(r"C:\Eglantine\cores\eglantine_nx2.dll")
+        );
+        assert_eq!(
+            strip_verbatim_prefix_if_short(Path::new(
+                r"\\?\UNC\server\share\cores\eglantine_nx2.dll"
+            )),
+            PathBuf::from(r"\\server\share\cores\eglantine_nx2.dll")
+        );
+        assert_eq!(
+            strip_verbatim_prefix_if_short(Path::new(r"C:\already\normal.dll")),
+            PathBuf::from(r"C:\already\normal.dll")
+        );
+
+        let long_segment = "a".repeat(260);
+        let long_verbatim = PathBuf::from(format!(r"\\?\C:\{long_segment}\eglantine_nx2.dll"));
+        assert_eq!(strip_verbatim_prefix_if_short(&long_verbatim), long_verbatim);
     }
 }

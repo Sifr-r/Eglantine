@@ -6,6 +6,7 @@
 
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <thread>
 
 #include <boost/asio.hpp>
@@ -22,10 +23,92 @@ using boost::asio::ip::tcp;
 /// Longest request line; a client sending more is disconnected.
 constexpr size_t MAX_REQUEST = size_t{1} << 20;
 
+bool ConstantTimeEquals(std::string_view actual, std::string_view expected) noexcept {
+    if (expected.empty()) {
+        return actual.empty();
+    }
+    volatile u8 diff = static_cast<u8>(actual.size() != expected.size());
+    const size_t actual_len = actual.size();
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const u8 ca = actual_len != 0 ? static_cast<u8>(actual[i % actual_len]) : 0;
+        const u8 cb = static_cast<u8>(expected[i]);
+        diff = static_cast<u8>(diff | static_cast<u8>(ca ^ cb));
+    }
+    return diff == 0;
+}
+
+bool HasHttpVerbPrefix(std::string_view line) noexcept {
+    static constexpr std::array<std::string_view, 9> kHttpVerbs{
+        "GET ",    "POST ",  "PUT ",     "HEAD ",  "OPTIONS ",
+        "DELETE ", "PATCH ", "CONNECT ", "TRACE ",
+    };
+    for (const auto verb : kHttpVerbs) {
+        if (line.starts_with(verb)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string ResolveAuthToken(std::optional<std::string> explicit_token) {
+    if (explicit_token.has_value()) {
+        return std::move(*explicit_token);
+    }
+    if (const char* const env = std::getenv("EDEN_NX2_DEBUG_TOKEN");
+        env != nullptr && *env != '\0') {
+        return std::string{env};
+    }
+    return {};
+}
+
+std::string HandleRequestInternal(const Handlers& handlers, std::string_view line,
+                                  const ClientGone& client_gone, std::string_view auth_token,
+                                  bool& protocol_error) {
+    protocol_error = false;
+    if (HasHttpVerbPrefix(line)) {
+        protocol_error = true;
+        return nlohmann::json{{"id", nullptr}, {"error", "invalid protocol"}}.dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+    }
+    nlohmann::json response = {{"id", nullptr}};
+    try {
+        const nlohmann::json request = nlohmann::json::parse(line);
+        if (!request.is_object()) {
+            protocol_error = true;
+            throw std::runtime_error{"request is not an object"};
+        }
+        response["id"] = request.value("id", nlohmann::json{});
+        if (!auth_token.empty()) {
+            const auto token_it = request.find("token");
+            if (token_it == request.end() || !token_it->is_string() ||
+                !ConstantTimeEquals(token_it->get_ref<const std::string&>(), auth_token)) {
+                throw std::runtime_error{"unauthorized"};
+            }
+        }
+        const std::string method = request.value("method", std::string{});
+        const auto it = handlers.find(method);
+        if (it == handlers.end()) {
+            throw std::runtime_error{fmt::format("unknown method \"{}\"", method)};
+        }
+        const nlohmann::json params = request.value("params", nlohmann::json::object());
+        if (!params.is_object()) {
+            throw std::runtime_error{"params is not an object"};
+        }
+        response["result"] = it->second(params, client_gone);
+    } catch (const nlohmann::json::parse_error& error) {
+        protocol_error = true;
+        response = {{"id", response["id"]}, {"error", error.what()}};
+    } catch (const std::exception& error) {
+        response = {{"id", response["id"]}, {"error", error.what()}};
+    }
+    return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 class Session : public std::enable_shared_from_this<Session> {
 public:
-    explicit Session(tcp::socket socket_, const Handlers& handlers_)
-        : socket{std::move(socket_)}, handlers{handlers_} {}
+    explicit Session(tcp::socket socket_, const Handlers& handlers_,
+                     const std::string& auth_token_)
+        : socket{std::move(socket_)}, handlers{handlers_}, auth_token{auth_token_} {}
 
     void Read() {
         boost::asio::async_read_until(
@@ -38,10 +121,22 @@ public:
                 if (!line.empty() && line.back() == '\r') {
                     line.remove_suffix(1);
                 }
-                self->output = line.empty() ? std::string{}
-                                            : HandleRequest(self->handlers, line,
-                                                            [&self] { return self->ClientGone(); });
+                if (line.empty()) {
+                    self->input.erase(0, length);
+                    self->Read();
+                    return;
+                }
+                bool protocol_error = false;
+                self->output = HandleRequestInternal(
+                    self->handlers, line, [&self] { return self->ClientGone(); },
+                    self->auth_token, protocol_error);
                 self->input.erase(0, length);
+                if (protocol_error) {
+                    // Immediately close the TCP connection on invalid JSON or HTTP verb prefixes
+                    // to prevent cross-protocol HTTP POST smuggling into subsequent lines.
+                    self->Close();
+                    return;
+                }
                 if (self->output.empty()) {
                     self->Read();
                     return;
@@ -52,6 +147,12 @@ public:
     }
 
 private:
+    void Close() {
+        boost::system::error_code ec;
+        socket.shutdown(tcp::socket::shutdown_both, ec);
+        socket.close(ec);
+    }
+
     /// A non-blocking peek: end of stream or a reset means the client left.
     bool ClientGone() {
         boost::system::error_code error;
@@ -74,6 +175,7 @@ private:
 
     tcp::socket socket;
     const Handlers& handlers;
+    const std::string& auth_token;
     std::string input;
     std::string output;
 };
@@ -110,28 +212,9 @@ std::optional<Endpoint> ParseEndpoint(std::string_view text, std::string& error)
 }
 
 std::string HandleRequest(const Handlers& handlers, std::string_view line,
-                          const ClientGone& client_gone) {
-    nlohmann::json response = {{"id", nullptr}};
-    try {
-        const nlohmann::json request = nlohmann::json::parse(line);
-        if (!request.is_object()) {
-            throw std::runtime_error{"request is not an object"};
-        }
-        response["id"] = request.value("id", nlohmann::json{});
-        const std::string method = request.value("method", std::string{});
-        const auto it = handlers.find(method);
-        if (it == handlers.end()) {
-            throw std::runtime_error{fmt::format("unknown method \"{}\"", method)};
-        }
-        const nlohmann::json params = request.value("params", nlohmann::json::object());
-        if (!params.is_object()) {
-            throw std::runtime_error{"params is not an object"};
-        }
-        response["result"] = it->second(params, client_gone);
-    } catch (const std::exception& error) {
-        response = {{"id", response["id"]}, {"error", error.what()}};
-    }
-    return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                          const ClientGone& client_gone, std::string_view auth_token) {
+    bool protocol_error = false;
+    return HandleRequestInternal(handlers, line, client_gone, auth_token, protocol_error);
 }
 
 std::string Base64(std::span<const u8> data) {
@@ -152,8 +235,10 @@ std::string Base64(std::span<const u8> data) {
 }
 
 struct Server::Impl {
-    explicit Impl(const Endpoint& endpoint, Handlers handlers_)
-        : handlers{std::move(handlers_)}, acceptor{io} {
+    explicit Impl(const Endpoint& endpoint, Handlers handlers_,
+                  std::optional<std::string> auth_token_)
+        : handlers{std::move(handlers_)}, auth_token{ResolveAuthToken(std::move(auth_token_))},
+          acceptor{io} {
         const tcp::endpoint address{boost::asio::ip::make_address(endpoint.host), endpoint.port};
         acceptor.open(address.protocol());
 #ifndef _WIN32
@@ -163,6 +248,11 @@ struct Server::Impl {
 #endif
         acceptor.bind(address);
         acceptor.listen();
+        if (auth_token.empty()) {
+            LOG_WARNING(Debug,
+                        "NX2 debug server started without authentication (set EDEN_NX2_DEBUG_TOKEN "
+                        "to require a token)");
+        }
         Accept();
         thread = std::thread{[this] {
             Common::SetCurrentThreadName("DebugServer");
@@ -182,19 +272,21 @@ struct Server::Impl {
             if (error) {
                 return;
             }
-            std::make_shared<Session>(std::move(socket), handlers)->Read();
+            std::make_shared<Session>(std::move(socket), handlers, auth_token)->Read();
             Accept();
         });
     }
 
     Handlers handlers;
+    std::string auth_token;
     boost::asio::io_context io;
     tcp::acceptor acceptor;
     std::thread thread;
 };
 
-Server::Server(const Endpoint& endpoint, Handlers handlers)
-    : impl{std::make_unique<Impl>(endpoint, std::move(handlers))} {}
+Server::Server(const Endpoint& endpoint, Handlers handlers,
+               std::optional<std::string> auth_token)
+    : impl{std::make_unique<Impl>(endpoint, std::move(handlers), std::move(auth_token))} {}
 
 Server::~Server() = default;
 

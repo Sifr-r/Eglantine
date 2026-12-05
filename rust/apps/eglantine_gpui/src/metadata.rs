@@ -204,11 +204,11 @@ pub fn find_local_cover(
         push_unique(&mut stems, stem.to_owned());
     }
     let mut id_stems = Vec::new();
-    if let Some(program_id) = non_empty(program_id) {
+    if let Some(program_id) = safe_cover_id(program_id) {
         push_unique(&mut id_stems, program_id.to_ascii_lowercase());
         push_unique(&mut id_stems, program_id.to_ascii_uppercase());
     }
-    if let Some(product_code) = non_empty(product_code) {
+    if let Some(product_code) = safe_cover_id(product_code) {
         push_unique(&mut id_stems, product_code.to_owned());
         push_unique(&mut id_stems, product_code.to_ascii_uppercase());
     }
@@ -256,6 +256,17 @@ fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn is_safe_cover_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn safe_cover_id(value: Option<&str>) -> Option<&str> {
+    non_empty(value).filter(|text| is_safe_cover_id(text))
 }
 
 fn format_version(version: &str) -> String {
@@ -379,6 +390,56 @@ mod tests {
         assert_eq!(
             find_local_cover(&cache, &game, Some("0100123400000000"), None),
             Some(sidecar)
+        );
+    }
+
+    #[test]
+    fn find_local_cover_rejects_path_traversal_metadata_ids() {
+        let scratch = tempfile::tempdir().unwrap();
+        let games = scratch.path().join("games");
+        let cache = scratch.path().join("covers");
+        fs::create_dir_all(games.join("covers").join("foo")).unwrap();
+        fs::create_dir_all(cache.join("foo")).unwrap();
+
+        let game = games.join("Demo.nsp");
+        fs::write(&game, []).unwrap();
+
+        // Place decoys outside and inside subdirectories that traversal IDs would hit if unsanitized.
+        fs::write(scratch.path().join("secret.png"), []).unwrap();
+        fs::write(games.join("secret.png"), []).unwrap();
+        fs::write(games.join("covers").join("foo").join("bar.png"), []).unwrap();
+        fs::write(cache.join("foo").join("bar.png"), []).unwrap();
+
+        for bad in [
+            "../secret",
+            "../../secret",
+            r"..\secret",
+            "foo/bar",
+            r"foo\bar",
+            r"C:\evil",
+            "id:123",
+            "..",
+            ".",
+            "bad.id",
+            "bad id",
+        ] {
+            assert_eq!(
+                find_local_cover(&cache, &game, Some(bad), None),
+                None,
+                "program_id {bad:?} should be rejected"
+            );
+            assert_eq!(
+                find_local_cover(&cache, &game, None, Some(bad)),
+                None,
+                "product_code {bad:?} should be rejected"
+            );
+        }
+
+        let valid_code_cover = cache.join("LA-H-AABPA_1.png");
+        fs::write(&valid_code_cover, []).unwrap();
+        assert_eq!(
+            find_local_cover(&cache, &game, Some("../../secret"), Some("LA-H-AABPA_1")),
+            Some(valid_code_cover)
         );
     }
 }

@@ -44,20 +44,25 @@ cargo test --locked --manifest-path rust/apps/eglantine_gpui/Cargo.toml   # GPUI
 | `dynarmic` | `src/dynarmic` | ARM guest CPU JIT recompiler |
 | `common` | `src/common` | Types, settings, VFS, logging, per-core `shader/{nx1,nx2}` paths, Windows `HostMemory` |
 | `network` | `src/network` | ENet multiplayer rooms and packet serialization |
+| `dedicated_room` / `yuzu-room` | `src/dedicated_room`, `src/yuzu_room_standalone` | Dedicated multiplayer room library and standalone room server executable (`eden-room`) |
 | `nx1_core` / `nx2_core` | `src/emulation/nx{1,2,_shared}/core` | Emulated machine (`nx1_core` frozen Switch 1 + `core` alias; `nx2_core` active Switch 2; identical files live in `nx_shared/` and compile independently into each target) |
 | `nx1_video_core` / `nx2_video_core` | `src/emulation/nx{1,2,_shared}/video_core` | GPU state, memory manager, texture/buffer/pipeline caches, renderers (`video_core` alias -> `nx1`; `nx_shared` provides identical files) |
 | `nx1_shader_recompiler` / `nx2_shader_recompiler` | `src/emulation/nx{1,2,_shared}/shader_recompiler` | Maxwell shader translation for both cores. NX2 also translates Ampere shaders to IR, lowers them to Maxwell, and can link `eglantine_rs` for direct SM86 compute SPIR-V. |
 | `audio_core` / `hid_core` / `input_common` / `frontend_common` / `mcp` | `src/{audio_core,hid_core,input_common,frontend_common,mcp}` | Split `nx1_*` (with `ALIAS`) and `nx2_*` targets preventing cross-core header/symbol leakage |
 | `yuzu_cmd` | `src/yuzu_cmd` | Core shared libraries (`eglantine_nx1` for NX1/classic/GPUI backend/auto-dispatch; `eglantine_nx2` for NX2) loaded via `eglantine --core-worker <nx1|nx2>` |
 | `eglantine_gpui` | `rust/apps/eglantine_gpui` | Single GPUI desktop executable (`eglantine`, separate Cargo workspace) that self-spawns `--core-worker <nx1|nx2|dolphin>` and loads `cores/eglantine_{nx1,nx2,dolphin}` |
+| `gba_core` / `classic_runtime` | `src/emulation/gba`, `src/emulation/classic` | First-party C++20 Game Boy Advance core (`gba_core`) and GB/GBC/GBA cartridge validation, runtime, and battery saves (`classic_cartridge`, `classic_runtime` + pinned mGBA) |
 | `eden-dolphin` | `src/emulation/dolphin`, `externals/dolphin` | Compiled in-app Dolphin C++23 GameCube/Wii core module (`cores/eglantine_dolphin`) with GPUI viewport embedding |
-| Desktop Libretro host | [Embedded Nintendo cores](docs/knowledge/frontends.md#embedded-nintendo-cores) | Loads Cemu (Wii U) into Eglantine's SDL gameplay host and presents frames in the GPUI viewport |
+| Desktop Libretro host | `src/emulation/libretro`, [Embedded Nintendo cores](docs/knowledge/frontends.md#embedded-nintendo-cores) | Loads Cemu (Wii U) into Eglantine's SDL gameplay host and presents frames in the GPUI viewport |
 | `updater` / `web_service` | `src/updater`, `src/web_service` | Self-update helper and web/telemetry services |
 | `android` | `src/android` | Android SDL3 + Rust/C++ frontend (Groovy Gradle, links `nx1` via CMake aliases) |
 | `simd_kernels` | `src/simd_kernels` | Multi-ISA ISPC texture kernels (`AddIspcKernel.cmake`) |
 | `eglantine_rs` | `rust/` | `std`-only Cargo FFI bundle (`eglantine_ffi` -> `eglantine_rs`, linked into `nx2_shader_recompiler`) |
-| `eglantine_ds` | `rust/crates/ds_core` | Headless NDS direct loading and bounded ARM9/ARM7 execution |
-| `eglantine_ctr` | `rust/crates/ctr_core` | Headless 3DSX loading and bounded ARM11 execution |
+| `eglantine_ampere_spirv` | `rust/crates/ampere_spirv` | Direct SM86-to-SPIR-V 1.6 compute shader compiler (`std`-only workspace crate exposed via `eglantine_ffi`) |
+| `eglantine-library` | `rust/crates/eglantine_library` | Shared console identifiers, families, and library layouts used by GPUI and Android |
+| `eglantine-theme` | `rust/crates/eglantine_theme` | Standalone GPUI theme manifest, contrast validation, and archive crate (separate Cargo workspace) |
+| `eglantine_ds` | `rust/crates/ds_core` | Experimental headless NDS direct loading and bounded ARM9/ARM7 execution (unit-tested library; not wired into a frontend worker) |
+| `eglantine_ctr` | `rust/crates/ctr_core` | Experimental headless 3DSX loading and bounded ARM11 execution (unit-tested library; not wired into a frontend worker) |
 | `tests` / `tests-nx2` | `src/tests` | Catch2 unit tests (`tests` for `nx1` + shared; `tests-nx2` for `nx2` + Ampere/NX2 suites) |
 
 C++ owns emulator state, the `eglantine_{nx1,nx2,dolphin}` core modules, desktop game discovery, Ampere IR translation and Ampere-to-Maxwell lowering (`nx2`), NUP

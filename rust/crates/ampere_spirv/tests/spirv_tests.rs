@@ -1513,7 +1513,7 @@ mod regression_tests {
 
         let mut input = default_compute_input(&code);
         input.shared_memory_size = u32::MAX;
-        input.local_memory_size = u32::MAX;
+        input.local_memory_size = eglantine_ampere_spirv::spirv_emit::MAX_LOCAL_MEMORY_BYTES;
         let out = compile_shader(&input);
         assert!(out.fallback.is_none(), "unexpected fallback: {:?}", out.fallback);
         let _ = assert_valid_spirv_1_6(&out.spirv_words, [32, 1, 1]);
@@ -1773,5 +1773,92 @@ mod regression_tests {
         assert!(ops.iter().any(|o| o.opcode == 99));  // OpImageWrite
         assert!(ops.iter().any(|o| o.opcode == 103)); // OpImageQuerySizeLod
         assert!(ops.iter().any(|o| o.opcode == 106)); // OpImageQueryLevels
+    }
+
+    #[test]
+    fn local_memory_bytes_cap_rejects_unbounded_array() {
+        use eglantine_ampere_spirv::lower_to_ssa;
+        use eglantine_ampere_spirv::spirv_emit::{try_emit_spirv_1_6, MAX_LOCAL_MEMORY_BYTES};
+
+        let stl_r2 = sm86(0x387 | (7 << 12) | (255 << 24), 2, 4 << 9, 0);
+        let code = [mov_imm(2, 123), stl_r2, exit_insn(7, false)];
+
+        // Exactly at the 4 MiB cap compiles cleanly.
+        let mut at_cap = default_compute_input(&code);
+        at_cap.local_memory_size = MAX_LOCAL_MEMORY_BYTES;
+        let ssa_ok = lower_to_ssa(&at_cap).expect("lowering at 4 MiB cap should succeed");
+        let words_ok = try_emit_spirv_1_6(&ssa_ok).expect("emission at 4 MiB cap should succeed");
+        let _ = assert_valid_spirv_1_6(&words_ok, [32, 1, 1]);
+
+        // Above the 4 MiB cap (both cap + 4 and u32::MAX) must fail cleanly without emitting an
+        // unbounded OpTypeArray.
+        for &oversized in &[MAX_LOCAL_MEMORY_BYTES + 4, u32::MAX] {
+            let mut over_in = default_compute_input(&code);
+            over_in.local_memory_size = oversized;
+            let ssa_over = lower_to_ssa(&over_in).expect("lowering populates local_memory_bytes");
+            assert!(
+                try_emit_spirv_1_6(&ssa_over).is_err(),
+                "expected Err for local_memory_size={oversized}"
+            );
+            let out = compile_shader(&over_in);
+            assert!(
+                out.spirv_words.is_empty(),
+                "expected empty SPIR-V for local_memory_size={oversized}"
+            );
+
+            // FFI boundary must also reject oversized local_memory_size with -1 and error string.
+            let c_code: Vec<EglAmpereInstruction> = code
+                .iter()
+                .map(|i| EglAmpereInstruction { words: i.words })
+                .collect();
+            let c_in = EglSpirvCompileInput {
+                stage: Stage::Compute as u32,
+                texture_bound: u32::MAX,
+                program_key: 0xbeef_10ca,
+                program_header: [0; 10],
+                code: c_code.as_ptr(),
+                code_count: c_code.len(),
+                workgroup_size: [32, 1, 1],
+                local_memory_size: oversized,
+                shared_memory_size: 0,
+                is_task_shader: 0,
+                is_mesh_shader: 0,
+                native_tensor: 0,
+                native_compact_tensor: 0,
+                has_hle_engine_state: 0,
+                mesh_as_compute: 0,
+                _pad0: [0; 2],
+                viewport_transform_state: 0,
+                mesh_max_vertices: 0,
+                mesh_max_primitives: 0,
+                mesh_topology: 0,
+                mesh_payload_words: 0,
+                _pad1: 0,
+                cbufs: ptr::null(),
+                cbuf_count: 0,
+                texture_types: ptr::null(),
+                texture_type_count: 0,
+                texture_formats: ptr::null(),
+                texture_format_count: 0,
+                storage_ptrs: ptr::null(),
+                storage_ptr_count: 0,
+                replacements: ptr::null(),
+                replacement_count: 0,
+                profile: EglSpirvProfile {
+                    supported_spirv: SPIRV_1_6_VERSION,
+                    ..EglSpirvProfile::default()
+                },
+                bindings: EglSpirvBindings::default(),
+                _pad2: 0,
+            };
+            let mut c_out = EglSpirvCompileOutput::default();
+            unsafe {
+                assert_eq!(egl_ampere_spirv_compile(&c_in, &mut c_out), -1);
+                assert!(!c_out.error.is_null());
+                assert!(c_out.error_len > 0);
+                assert!(c_out.spirv_words.is_null());
+                egl_ampere_spirv_free(&mut c_out);
+            }
+        }
     }
 }

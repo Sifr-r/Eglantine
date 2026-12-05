@@ -5,9 +5,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -123,9 +125,19 @@ public:
         if (!programs[slot] || generation != compiled_generations[slot]) {
             programs[slot] = std::make_unique<Program>(code, batch_emits);
             compiled_generations[slot] = generation;
+            if (!programs[slot]->entry) {
+                fallback_codes[slot].assign(code.begin(), code.end());
+            } else {
+                fallback_codes[slot].clear();
+            }
         }
         program = programs[slot].get();
+        active_slot = slot;
         compiled_batch = batch_emits;
+    }
+
+    [[nodiscard]] bool IsCompiled() const noexcept {
+        return program != nullptr && program->entry != nullptr;
     }
 
     template <typename Read, typename Emit>
@@ -139,6 +151,33 @@ public:
     template <typename Read, typename Emit>
     Result Execute(Word start, std::vector<Word>& fifo, std::span<const Word> borrowed,
                    std::span<Word> data_ram, Read read, Emit emit, Options options) {
+        if (!program || !program->entry) {
+            const auto& fallback_code = fallback_codes[active_slot];
+            if (fallback_code.empty()) {
+                return {false, start, 0, ErrorText(OutsideCode)};
+            }
+            if (!borrowed.empty() && fifo.empty()) {
+                fifo.assign(borrowed.begin(), borrowed.end());
+            }
+            if (!fallback_interpreter) {
+                fallback_interpreter = std::make_unique<TuringMacroInterpreter>();
+            }
+            const std::size_t dram_words =
+                (std::min)(data_ram.size(), fallback_interpreter->dram.size());
+            fallback_interpreter->dram.fill(0);
+            if (dram_words > 0) {
+                std::memcpy(fallback_interpreter->dram.data(), data_ram.data(),
+                            dram_words * sizeof(Word));
+            }
+            fallback_interpreter->active_dram = &fallback_interpreter->dram;
+            const auto result =
+                fallback_interpreter->Execute(fallback_code, start, fifo, read, emit);
+            if (dram_words > 0) {
+                std::memcpy(data_ram.data(), fallback_interpreter->dram.data(),
+                            dram_words * sizeof(Word));
+            }
+            return result;
+        }
         State local;
         const bool keep = options.keep_state && !kept_busy;
         if (keep && !kept) {
@@ -174,7 +213,7 @@ public:
         state.emit = &Thunks<Read, Emit>::CallEmit;
         state.read = &Thunks<Read, Emit>::CallRead;
         kept_busy |= keep;
-        const Word error = program->entry(&state);
+        const Word error = InvokeEntry(program->entry, &state);
         if (state.emit_count != 0) {
             Thunks<Read, Emit>::Flush(&state);
         }
@@ -188,6 +227,13 @@ public:
     }
 
 private:
+#if defined(_MSC_VER)
+    __declspec(noinline) __declspec(guard(nocf))
+#endif
+    static Word InvokeEntry(Word (*entry)(State*), State* state) {
+        return entry(state);
+    }
+
     template <typename Read, typename Emit>
     struct Thunks {
         Read& read;
@@ -224,9 +270,13 @@ private:
     struct Program : Xbyak::CodeGenerator {
         explicit Program(std::span<const Word> code, bool batch_emits_)
             : Xbyak::CodeGenerator(1 << 20, Xbyak::AutoGrow), batch_emits{batch_emits_} {
-            Generate(code);
-            ready();
-            entry = getCode<Word (*)(State*)>();
+            try {
+                Generate(code);
+                ready();
+                entry = getCode<Word (*)(State*)>();
+            } catch (const Xbyak::Error&) {
+                entry = nullptr;
+            }
         }
 
         Word (*entry)(State*) = nullptr;
@@ -759,13 +809,44 @@ private:
     };
 #elif defined(ARCHITECTURE_arm64)
     struct Program {
+        // ARM64 conditional branches (B.cond/CBZ/CBNZ) and ADR have a +/- 1 MiB PC-relative range.
+        // Emit into a dynamically growing VectorCodeGenerator first so oversized guest macros can
+        // never overflow an executable buffer, then copy into an exact-sized CodeBlock or bail out
+        // cleanly (entry = nullptr) so TuringMacroJit::Execute falls back to the interpreter.
+        static constexpr std::size_t MaxCodeBytes = 16U << 20;
+
         explicit Program(std::span<const Word> code_words, bool batch_emits_)
-            : mem{1 << 20}, code{mem.ptr(), mem.ptr()}, batch_emits{batch_emits_} {
-            mem.unprotect();
-            entry = code.xptr<Word (*)(State*)>();
-            Generate(code_words);
-            mem.protect();
-            mem.invalidate_all();
+            : code{code_buf}, batch_emits{batch_emits_} {
+            try {
+                const std::size_t reserve_bytes =
+                    (std::min)(code_words.size() * 16, std::size_t{1U << 20});
+                code_buf.reserve(reserve_bytes / sizeof(std::uint32_t));
+                if (!Generate(code_words)) {
+                    code_buf.clear();
+                    code_buf.shrink_to_fit();
+                    return;
+                }
+                const std::size_t byte_size = code_buf.size() * sizeof(std::uint32_t);
+                if (byte_size == 0 || byte_size > MaxCodeBytes) {
+                    code_buf.clear();
+                    code_buf.shrink_to_fit();
+                    return;
+                }
+                const std::size_t alloc_size = (byte_size + 0x3FFFU) & ~std::size_t{0x3FFFU};
+                mem = std::make_unique<oaknut::CodeBlock>(alloc_size);
+                mem->unprotect();
+                std::memcpy(mem->ptr(), code_buf.data(), byte_size);
+                mem->protect();
+                mem->invalidate_all();
+                entry = reinterpret_cast<Word (*)(State*)>(mem->ptr());
+                code_buf.clear();
+                code_buf.shrink_to_fit();
+            } catch (const oaknut::OaknutException&) {
+                mem.reset();
+                entry = nullptr;
+                code_buf.clear();
+                code_buf.shrink_to_fit();
+            }
         }
 
         Word (*entry)(State*) = nullptr;
@@ -792,7 +873,7 @@ private:
             }
         }
 
-        void Generate(std::span<const Word> code_words) {
+        bool Generate(std::span<const Word> code_words) {
             using namespace oaknut::util;
             const Word count = static_cast<Word>(code_words.size() / 3);
             labels.resize(count);
@@ -818,6 +899,9 @@ private:
             code.BR(X3);
 
             for (Word pc = 0; pc < count; ++pc) {
+                if (code_buf.size() * sizeof(std::uint32_t) >= MaxCodeBytes) {
+                    return false;
+                }
                 code.l(labels[pc]);
                 Instruction(pc, count, decoded[pc]);
             }
@@ -863,11 +947,16 @@ private:
             fail_with(fail_outside, OutsideCode);
             fail_with(fail_steps, StepLimit);
 
+            const std::size_t table_bytes = static_cast<std::size_t>(count) * sizeof(std::uint32_t);
+            if (code_buf.size() * sizeof(std::uint32_t) + table_bytes > MaxCodeBytes) {
+                return false;
+            }
             code.align(4);
             code.l(table);
             for (Word pc = 0; pc < count; ++pc) {
                 code.B(labels[pc]);
             }
+            return true;
         }
 
         // Loads MME register `reg` (as an operand of `lane`) into `dst`.
@@ -1335,8 +1424,9 @@ private:
             }
         }
 
-        oaknut::CodeBlock mem;
-        oaknut::CodeGenerator code;
+        std::unique_ptr<oaknut::CodeBlock> mem;
+        std::vector<std::uint32_t> code_buf;
+        oaknut::VectorCodeGenerator code;
         bool batch_emits{};
         std::vector<oaknut::Label> labels;
         std::vector<bool> loop_end, after_end;
@@ -1347,18 +1437,18 @@ private:
 #else
     struct Program {
         explicit Program(std::span<const Word>, bool) {}
-        static Word FallbackEntry(State*) {
-            return OutsideCode;
-        }
-        Word (*entry)(State*) = &FallbackEntry;
+        Word (*entry)(State*) = nullptr;
     };
 #endif
 
     std::array<std::unique_ptr<Program>, 2> programs; ///< Plain, batching
+    std::array<std::vector<Word>, 2> fallback_codes;  ///< Populated only if JIT compilation bailed
     std::array<std::uint64_t, 2> compiled_generations{~std::uint64_t{0}, ~std::uint64_t{0}};
     Program* program{}; ///< The one the last Prepare chose
+    std::size_t active_slot{};
     bool compiled_batch{};
     std::unique_ptr<State> kept; ///< Options::keep_state
+    std::unique_ptr<TuringMacroInterpreter> fallback_interpreter;
     bool kept_busy{};
 };
 

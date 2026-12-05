@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "common/common_types.h"
@@ -104,6 +105,16 @@ public:
     /// Runs a tool for the frontend's own UI (the user, not an agent: no lease or write checks).
     /// Must not be used for tools that marshal to the UI thread when called from it.
     ToolResult CallTool(const std::string& name, const json& arguments);
+
+    /// Constant-time string comparison for bearer tokens.
+    [[nodiscard]] static bool ConstantTimeEquals(std::string_view actual,
+                                                 std::string_view expected) noexcept;
+
+    /// Authorizes an HTTP request using Host, Origin, and Authorization: Bearer header only.
+    /// Query-parameter tokens (?token=...) are never accepted.
+    [[nodiscard]] static bool CheckRequestAuthorization(const httplib::Request& req,
+                                                        std::string_view bearer_token,
+                                                        int& status_out);
 
 private:
     /// Builds a ToolContext with the current writes flag and no session id.

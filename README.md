@@ -16,7 +16,7 @@
   <br>
 </h1>
 
-<h4 align="center"><b>Eglantine</b> is a free and open-source multi-console Nintendo emulator in C++ and Rust (Switch, Switch 2, GameCube, Wii, Game Boy / GBC / GBA, Wii U Libretro host, and early DS/3DS Rust cores), featuring a native GPUI desktop frontend. Forked from <a href="https://github.com/Eglantine-Community/Eglantine">Eglantine-Community/Eglantine</a>.
+<h4 align="center"><b>Eglantine</b> is a free and open-source multi-console Nintendo emulator in C++ and Rust (Switch, Switch 2, GameCube, Wii, Game Boy / GBC / GBA, Wii U Libretro host, plus experimental headless DS/3DS Rust libraries), featuring a native GPUI desktop frontend. Forked from <a href="https://github.com/Eglantine-Community/Eglantine">Eglantine-Community/Eglantine</a>.
 </h4>
 
 <p align="center">
@@ -73,7 +73,7 @@ Compared to [upstream `Eglantine-Community/Eglantine` (`nx2`)](https://github.co
 | --- | --- | --- |
 | **Desktop Frontend** | Qt6 widgets (`src/yuzu`) | Native Rust **GPUI** desktop app (`eglantine`, `rust/apps/eglantine_gpui`) with console-specific homes (Switch/Switch 2, GameCube IPL, Wii System Menu, handheld views), live Theme Editor (`eglantine-theme`), cover art lookup, controller navigation, and Windows `WS_CHILD` in-window gameplay |
 | **Core Architecture** | Monolithic Switch core linkage | Split shared libraries (`cores/eglantine_nx1` frozen Switch 1, `cores/eglantine_nx2` active Switch 2, `cores/eglantine_dolphin`) launched via `eglantine --core-worker <nx1\|nx2\|dolphin>` with `src/emulation/nx_shared/` |
-| **Supported Consoles** | Switch / Switch 2 | **Switch & Switch 2**, **GameCube & Wii** (in-app Dolphin C++23), **GB / GBC / GBA** (first-party C++20 GBA core + pinned mGBA), **Wii U** (OpenGL 4.5 Libretro host for Cemu), and early headless **DS / 3DS** Rust cores (`eglantine_ds`, `eglantine_ctr`) |
+| **Supported Consoles** | Switch / Switch 2 | **Switch & Switch 2**, **GameCube & Wii** (in-app Dolphin C++23), **GB / GBC / GBA** (first-party C++20 GBA core + pinned mGBA), **Wii U** (OpenGL 4.5 Libretro host for Cemu), plus experimental headless **DS / 3DS** Rust libraries (`eglantine_ds`, `eglantine_ctr` — unit-tested only; not yet wired into a frontend core worker) |
 | **Switch 2 (`nx2`) Shaders & Runtime** | Maxwell / Ampere lowering | 3-tier SM86 pipeline (Rust direct SM86-to-SPIR-V 1.6 compute `eglantine_ampere_spirv`, native C++ SM86-to-IR, lazy Maxwell fallback), multi-ISA ISPC texture kernels (`src/simd_kernels`), `Nx2SessionState` & dynamic 4/6-core / 34/36-bit sizing, Windows on-demand DRAM commit, and expanded `INx2Vi2Session` / `auddmg:u` HLE |
 | **Controllers & TAS** | Standard SDL / Switch input | First-party C++ **Switch 2 BLE/USB** driver (`switch2_protocol` with Joy-Con 2 combine/split, 40-bit LRA rumble, IMU/mouse, `Switch2AutoPair`) + built-in frame-accurate **TAS** recording/playback (`Ctrl+F7` / `Ctrl+F5` / `Ctrl+F6`, CLI flags, GPUI controls) |
 | **Docs, CI & Diagnostics** | External docs submodule | In-repo `docs/` tree, domain knowledge cards (`docs/knowledge/`), `ARCHITECTURE.md` task router, automated release-path/SPDX CI checks, and optional Sentry Native crash reporting (`ENABLE_SENTRY`) |

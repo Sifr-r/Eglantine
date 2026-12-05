@@ -7,9 +7,13 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
+#include <optional>
 #include <ranges>
+#include <span>
 #include "common/algorithm.h"
 #include "common/assert.h"
 #include "common/logging.h"
@@ -348,42 +352,159 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
                    block_depth, static_cast<u32>(regs.pitch_in), memory_manager.UsesNativeTiling());
 }
 
+namespace {
+// Cap per-DMA scratch allocations so malformed guest registers cannot trigger multi-GiB host OOM.
+constexpr u64 MaxIntermediateBufferSize = 512ULL * 1024 * 1024;
+
+struct TiledRemapSurface {
+    u32 width_bytes;
+    u32 x_bytes;
+    u32 pitch;
+    size_t size;
+    size_t layer_offset;
+};
+
+std::optional<TiledRemapSurface> GetRemapSurface(const DMA::Parameters& p, u32 bytes_per_pixel,
+                                                 u32 columns, u32 rows) {
+    if (p.block_size.width != 0 || p.layer >= p.depth || p.origin.x >= p.width ||
+        p.origin.y >= p.height || columns > p.width - p.origin.x || rows > p.height - p.origin.y ||
+        bytes_per_pixel == 0 ||
+        p.width > (std::numeric_limits<u32>::max)() / bytes_per_pixel) {
+        return std::nullopt;
+    }
+    const u32 width = p.width * bytes_per_pixel;
+    const size_t size = CalculateSize(true, 1, width, p.height, p.depth, p.block_size.height,
+                                      p.block_size.depth);
+    if (size == 0) {
+        return std::nullopt;
+    }
+    const size_t group_size = CalculateSize(true, 1, width, p.height, 1, p.block_size.height,
+                                            p.block_size.depth);
+    const u32 layers_per_block = 1U << p.block_size.depth;
+    const size_t layer_offset = (p.layer / layers_per_block) * group_size +
+                                (size_t{p.layer % layers_per_block} << (9 + p.block_size.height));
+    if (layer_offset >= size) {
+        return std::nullopt;
+    }
+    return TiledRemapSurface{width, p.origin.x * bytes_per_pixel, columns * bytes_per_pixel, size,
+                             layer_offset};
+}
+} // namespace
+
 void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     UNIMPLEMENTED_IF(regs.src_params.block_size.width != 0);
 
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
+    const bool native_tiling = memory_manager.UsesNativeTiling();
+    const u64 max_scratch_size = (std::min)(
+        MaxIntermediateBufferSize, static_cast<u64>((std::numeric_limits<size_t>::max)()));
 
     // Deswizzle the input and copy it over.
     const DMA::Parameters& src = regs.src_params;
     const DMA::Parameters& dst = regs.dst_params;
 
-    const u32 num_remap_components = regs.remap_const.num_dst_components_minus_one + 1;
-    const u32 remap_components_size = regs.remap_const.component_size_minus_one + 1;
-
-    const u32 base_bpp = !is_remapping ? 1U : num_remap_components * remap_components_size;
+    if (is_remapping) {
+        if (regs.line_count == 0 || regs.line_length_in == 0) {
+            return;
+        }
+        const auto& remap = regs.remap_const;
+        const u32 src_components = remap.num_src_components_minus_one + 1;
+        const u32 dst_components = remap.num_dst_components_minus_one + 1;
+        const u32 bytes = remap.component_size_minus_one + 1;
+        const auto in =
+            GetRemapSurface(src, bytes * src_components, regs.line_length_in, regs.line_count);
+        const auto out =
+            GetRemapSurface(dst, bytes * dst_components, regs.line_length_in, regs.line_count);
+        if (!in || !out) {
+            LOG_WARNING(HW_GPU, "Invalid block-linear DMA remap surface or rectangle");
+            return;
+        }
+        std::array<RemapConst::Swizzle, 4> selectors{};
+        bool preserve_dst = false;
+        for (u32 c = 0; c < dst_components; ++c) {
+            const auto select = selectors[c] = remap.GetComponent(c);
+            if ((select <= RemapConst::Swizzle::SRC_W &&
+                 static_cast<u32>(select) >= src_components) ||
+                select > RemapConst::Swizzle::NO_WRITE) {
+                LOG_WARNING(HW_GPU, "Invalid block-linear DMA remap source selector {}",
+                            static_cast<u32>(select));
+                return;
+            }
+            preserve_dst |= select == RemapConst::Swizzle::NO_WRITE;
+        }
+        const u64 src_linear_size = u64{in->pitch} * regs.line_count;
+        const u64 dst_linear_size = u64{out->pitch} * regs.line_count;
+        if (src_linear_size > max_scratch_size ||
+            dst_linear_size > max_scratch_size - src_linear_size) {
+            LOG_WARNING(HW_GPU, "Block-linear DMA remap exceeds the host scratch buffer size");
+            return;
+        }
+        intermediate_buffer.resize_destructive(
+            static_cast<size_t>(src_linear_size + dst_linear_size));
+        auto scratch = std::span<u8>{intermediate_buffer};
+        auto src_pixels = scratch.first(static_cast<size_t>(src_linear_size));
+        auto dst_pixels = scratch.subspan(src_pixels.size());
+        Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> input(
+            memory_manager, regs.offset_in, in->size, &read_buffer);
+        Tegra::Memory::GpuGuestMemoryScoped<u8,
+                                            Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+            output(memory_manager, regs.offset_out, out->size, &write_buffer);
+        const auto tiled_src = std::span<const u8>{input}.subspan(in->layer_offset);
+        const auto tiled_dst = std::span<u8>{output}.subspan(out->layer_offset);
+        // Byte-wide tiling handles three-component formats and components crossing GOB boundaries.
+        UnswizzleSubrect(src_pixels, tiled_src, 1, in->width_bytes, src.height, 1, in->x_bytes,
+                         src.origin.y, in->pitch, regs.line_count, src.block_size.height,
+                         src.block_size.depth, in->pitch, native_tiling);
+        if (preserve_dst) {
+            UnswizzleSubrect(dst_pixels, tiled_dst, 1, out->width_bytes, dst.height, 1,
+                             out->x_bytes, dst.origin.y, out->pitch, regs.line_count,
+                             dst.block_size.height, dst.block_size.depth, out->pitch,
+                             native_tiling);
+        }
+        for (size_t s = 0, d = 0; s < src_pixels.size();
+             s += bytes * src_components, d += bytes * dst_components) {
+            for (u32 c = 0; c < dst_components; ++c) {
+                const auto select = selectors[c];
+                auto* dest = dst_pixels.data() + d + c * bytes;
+                if (select <= RemapConst::Swizzle::SRC_W) {
+                    std::memcpy(dest, src_pixels.data() + s + static_cast<u32>(select) * bytes,
+                                bytes);
+                } else if (select != RemapConst::Swizzle::NO_WRITE) {
+                    const u32 value = select == RemapConst::Swizzle::CONST_A
+                                          ? remap.remap_consta_value
+                                          : remap.remap_constb_value;
+                    for (u32 b = 0; b < bytes; ++b) {
+                        dest[b] = static_cast<u8>(value >> (8 * b));
+                    }
+                }
+            }
+        }
+        SwizzleSubrect(tiled_dst, dst_pixels, 1, out->width_bytes, dst.height, 1, out->x_bytes,
+                       dst.origin.y, out->pitch, regs.line_count, dst.block_size.height,
+                       dst.block_size.depth, out->pitch, native_tiling);
+        return;
+    }
 
     u32 src_width = src.width;
     u32 dst_width = dst.width;
     u32 x_elements = regs.line_length_in;
     u32 src_x_offset = src.origin.x;
     u32 dst_x_offset = dst.origin.x;
-    u32 bpp_shift = 0U;
-    if (!is_remapping) {
-        bpp_shift = Common::FoldRight(
-            4U, [](u32 x, u32 y) { return (std::min)(x, static_cast<u32>(std::countr_zero(y))); },
-            src_width, dst_width, x_elements, src_x_offset, dst_x_offset,
-            static_cast<u32>(regs.offset_in), static_cast<u32>(regs.offset_out));
-        src_width >>= bpp_shift;
-        dst_width >>= bpp_shift;
-        x_elements >>= bpp_shift;
-        src_x_offset >>= bpp_shift;
-        dst_x_offset >>= bpp_shift;
-    }
+    const u32 bpp_shift = Common::FoldRight(
+        4U, [](u32 x, u32 y) { return (std::min)(x, static_cast<u32>(std::countr_zero(y))); },
+        src_width, dst_width, x_elements, src_x_offset, dst_x_offset,
+        static_cast<u32>(regs.offset_in), static_cast<u32>(regs.offset_out));
+    src_width >>= bpp_shift;
+    dst_width >>= bpp_shift;
+    x_elements >>= bpp_shift;
+    src_x_offset >>= bpp_shift;
+    dst_x_offset >>= bpp_shift;
 
-    if (regs.line_count == 0) {
+    if (regs.line_count == 0 || x_elements == 0 || src_x_offset >= src_width ||
+        src.origin.y >= src.height || dst_x_offset >= dst_width || dst.origin.y >= dst.height) {
         return;
     }
-    const u32 bytes_per_pixel = base_bpp << bpp_shift;
+    const u32 bytes_per_pixel = 1U << bpp_shift;
     const size_t src_size = CalculateSize(true, bytes_per_pixel, src_width, src.height, src.depth,
                                           src.block_size.height, src.block_size.depth);
     const size_t dst_size = CalculateSize(true, bytes_per_pixel, dst_width, dst.height, dst.depth,
@@ -396,7 +517,8 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     }
     const u32 pitch = static_cast<u32>(pitch_u64);
     const u64 mid_buffer_size_u64 = pitch_u64 * regs.line_count;
-    if (mid_buffer_size_u64 > (std::numeric_limits<size_t>::max)()) {
+    if (mid_buffer_size_u64 == 0 || mid_buffer_size_u64 > max_scratch_size) {
+        LOG_WARNING(HW_GPU, "Block-linear DMA copy exceeds the host scratch buffer size");
         return;
     }
     const size_t mid_buffer_size = static_cast<size_t>(mid_buffer_size_u64);
@@ -410,11 +532,11 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
 
     UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width, src.height,
                      src.depth, src_x_offset, src.origin.y, x_elements, regs.line_count,
-                     src.block_size.height, src.block_size.depth, pitch, memory_manager.UsesNativeTiling());
+                     src.block_size.height, src.block_size.depth, pitch, native_tiling);
 
     SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
                    dst.depth, dst_x_offset, dst.origin.y, x_elements, regs.line_count,
-                   dst.block_size.height, dst.block_size.depth, pitch, memory_manager.UsesNativeTiling());
+                   dst.block_size.height, dst.block_size.depth, pitch, native_tiling);
 }
 
 void MaxwellDMA::ReleaseSemaphore() {

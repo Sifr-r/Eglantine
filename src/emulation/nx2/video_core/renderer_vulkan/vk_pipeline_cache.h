@@ -332,6 +332,60 @@ private:
 
     void QueueVulkanPipelineCacheFlush();
 
+    void ReportNewPipelineKey(const GraphicsPipelineCacheKey& key);
+    void ReportRuntimePipeline(const char* kind, std::chrono::steady_clock::time_point begin,
+                               bool after_eviction, bool from_disk);
+
+    enum class BuildPhase : size_t { Environments, Translate, Emit, Module, Object, Count };
+
+    struct PipelineDiffReport {
+        std::unordered_map<u64, GraphicsPipelineCacheKey> last_by_shaders;
+        u32 logged{};
+    };
+
+    struct RuntimePipelineReport {
+        std::mutex mutex;
+        std::chrono::steady_clock::duration total{};
+        u32 count{};
+        u32 logged{};
+        u32 rebuilt{};
+        u32 on_disk{};
+        u32 true_misses{};
+        std::chrono::steady_clock::time_point window{std::chrono::steady_clock::now()};
+    };
+
+    // Logged every 10 s from the GPU thread.
+    struct TranslationReport {
+        using Duration = std::chrono::steady_clock::duration;
+        u32 queued{};
+        u32 not_detached{};
+        u32 ready_in_time{};
+        u32 skipped{};
+        u32 adopted{};
+        u32 claimed{}; ///< Translated on the GPU thread for a draw that can't be skipped
+        u64 parallel{};
+        size_t peak_queued{};
+        size_t copied_bytes{};
+        Duration preparation{};
+        Duration waited{};
+        Duration unskippable{}; ///< GPU thread time on draws that can't be skipped
+        Duration worker{};
+        Duration latency{}; ///< Queued to finished, summed over adopted pipelines
+        Duration max_latency{};
+        // Texture pool measurements (late pool read on workers)
+        u32 pool_max{};        ///< Largest pool detached, in entries
+        u64 pool_sum{};
+        u32 pool_small{};      ///< Detached pools of at most 4096 entries (128 KiB)
+        u32 pool_reads{};      ///< Texture reads checked again at adoption
+        u32 pool_changed{};    ///< ... that give another answer now
+        u32 pool_pipelines_changed{};
+        u32 pool_remapped{};
+        u32 pool_dirty{};
+        std::chrono::steady_clock::time_point window{std::chrono::steady_clock::now()};
+
+        void Log();
+    };
+
     const Device& device;
     Scheduler& scheduler;
     DescriptorPool& descriptor_pool;
@@ -512,6 +566,10 @@ private:
     std::mutex translated_compute_mutex;
     std::vector<TranslatedComputePipeline> translated_compute;
     std::atomic<size_t> num_translated_compute{};
+    std::array<std::atomic<u64>, static_cast<size_t>(BuildPhase::Count)> runtime_phase_ns{};
+    PipelineDiffReport pipeline_diff_report;
+    RuntimePipelineReport runtime_pipeline_report;
+    TranslationReport translation_report;
     /// Null when asynchronous translation is off. Joined first in the destructor.
     std::unique_ptr<Common::ThreadWorker> translation_workers;
 };

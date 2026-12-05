@@ -348,6 +348,93 @@ int32_t egl_ampere_spirv_compile_batch(const EglSpirvCompileInput* inputs,
 /// Idempotent: frees owned buffers inside `output` and zeroes all fields.
 void egl_ampere_spirv_free(EglSpirvCompileOutput* output);
 
+#if defined(__cplusplus)
+#define EGL_SPIRV_STATIC_ASSERT(cond, msg) static_assert((cond), msg)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define EGL_SPIRV_STATIC_ASSERT(cond, msg) _Static_assert((cond), msg)
+#endif
+
+#ifdef EGL_SPIRV_STATIC_ASSERT
+/* Fixed-size FFI ABI layout assertions (mirroring rust/crates/ampere_spirv/src/ffi.rs). */
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglAmpereInstruction) == 16,
+                        "EglAmpereInstruction ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvCoopLayout) == 60,
+                        "EglSpirvCoopLayout ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvProfile) == 120,
+                        "EglSpirvProfile ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvBindings) == 28,
+                        "EglSpirvBindings ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvCbufEntry) == 12,
+                        "EglSpirvCbufEntry ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvTextureTypeEntry) == 8,
+                        "EglSpirvTextureTypeEntry ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvTextureFormatEntry) == 8,
+                        "EglSpirvTextureFormatEntry ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvStoragePtrEntry) == 16,
+                        "EglSpirvStoragePtrEntry ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvCbufReplaceEntry) == 12,
+                        "EglSpirvCbufReplaceEntry ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvCbufDescriptor) == 8,
+                        "EglSpirvCbufDescriptor ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvSsboDescriptor) == 20,
+                        "EglSpirvSsboDescriptor ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvTextureBufferDescriptor) == 40,
+                        "EglSpirvTextureBufferDescriptor ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvImageBufferDescriptor) == 28,
+                        "EglSpirvImageBufferDescriptor ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvTextureDescriptor) == 44,
+                        "EglSpirvTextureDescriptor ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(EglSpirvImageDescriptor) == 32,
+                        "EglSpirvImageDescriptor ABI size mismatch");
+
+/* 64-bit pointer/size_t ABI layout assertions (guarded so 32-bit targets remain unaffected). */
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            sizeof(EglSpirvCompileInput) == 400,
+                        "EglSpirvCompileInput 64-bit ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileInput, code) == 96,
+                        "EglSpirvCompileInput::code 64-bit ABI offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileInput, cbufs) == 168,
+                        "EglSpirvCompileInput::cbufs 64-bit ABI offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileInput, profile) == 248,
+                        "EglSpirvCompileInput::profile 64-bit ABI offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileInput, bindings) == 368,
+                        "EglSpirvCompileInput::bindings 64-bit ABI offset mismatch");
+
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            sizeof(EglShaderInfoSummary) == 1672,
+                        "EglShaderInfoSummary 64-bit ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglShaderInfoSummary, constant_buffer_descriptors) == 168,
+                        "EglShaderInfoSummary::constant_buffer_descriptors 64-bit offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglShaderInfoSummary, storage_buffer_descriptors) == 320,
+                        "EglShaderInfoSummary::storage_buffer_descriptors 64-bit offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglShaderInfoSummary, texture_buffer_descriptors) == 1608,
+                        "EglShaderInfoSummary::texture_buffer_descriptors 64-bit offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglShaderInfoSummary, image_descriptor_count) == 1664,
+                        "EglShaderInfoSummary::image_descriptor_count 64-bit offset mismatch");
+
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            sizeof(EglSpirvCompileOutput) == 1752,
+                        "EglSpirvCompileOutput 64-bit ABI size mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileOutput, error) == 32,
+                        "EglSpirvCompileOutput::error 64-bit ABI offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileOutput, updated_bindings) == 48,
+                        "EglSpirvCompileOutput::updated_bindings 64-bit ABI offset mismatch");
+EGL_SPIRV_STATIC_ASSERT(sizeof(void*) != 8 || sizeof(size_t) != 8 ||
+                            offsetof(EglSpirvCompileOutput, info) == 80,
+                        "EglSpirvCompileOutput::info 64-bit ABI offset mismatch");
+#undef EGL_SPIRV_STATIC_ASSERT
+#endif
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

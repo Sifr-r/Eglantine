@@ -2174,20 +2174,17 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
     });
 }
 
-namespace {
 // EDEN_NX2_PIPELINE_DIFF=1: for a new graphics pipeline whose shaders an earlier one uses too,
 // log which parts of the fixed state differ from that one (finds state that splits the same
 // draws into many pipelines, each translated on the GPU thread).
-void ReportNewPipelineKey(const GraphicsPipelineCacheKey& key) {
+void PipelineCache::ReportNewPipelineKey(const GraphicsPipelineCacheKey& key) {
     static const bool enabled = std::getenv("EDEN_NX2_PIPELINE_DIFF") != nullptr;
     if (!enabled) {
         return;
     }
-    static std::unordered_map<u64, GraphicsPipelineCacheKey> last_by_shaders;
-    static u32 logged{};
     const u64 shaders = Common::CityHash64(reinterpret_cast<const char*>(key.unique_hashes.data()),
                                            sizeof(key.unique_hashes));
-    const auto [it, first] = last_by_shaders.try_emplace(shaders, key);
+    const auto [it, first] = pipeline_diff_report.last_by_shaders.try_emplace(shaders, key);
     if (first) {
         return;
     }
@@ -2226,11 +2223,13 @@ void ReportNewPipelineKey(const GraphicsPipelineCacheKey& key) {
         diffs = fmt::format(" past attachments (key size {})", size);
     }
     it->second = key;
-    if (logged++ < 400) {
+    if (pipeline_diff_report.logged++ < 400) {
         LOG_INFO(Render_Vulkan, "New pipeline for known shaders {:016x} differs in:{}", shaders,
                  diffs.empty() ? std::string{" nothing in the key prefix"} : diffs);
     }
 }
+
+namespace {
 u32 ActiveColorTargetCount(const Maxwell& regs) noexcept {
     const u32 count =
         std::min<u32>(regs.rt_control.count, static_cast<u32>(Maxwell::NumRenderTargets));
@@ -3199,16 +3198,13 @@ bool PipelineCache::BuildNewGraphicsPipeline(bool is_indexed) {
 
 namespace {
 // Where the GPU thread's time goes when it builds a pipeline at run time (ns, summed per 10 s).
-enum class BuildPhase : size_t { Environments, Translate, Emit, Module, Object, Count };
-std::array<std::atomic<u64>, static_cast<size_t>(BuildPhase::Count)> runtime_phase_ns{};
-
 struct PhaseTimer {
-    BuildPhase phase;
+    std::atomic<u64>& phase_ns;
     bool active;
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     ~PhaseTimer() {
         if (active) {
-            runtime_phase_ns[static_cast<size_t>(phase)].fetch_add(
+            phase_ns.fetch_add(
                 static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now() - begin)
                                      .count()),
@@ -3368,8 +3364,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         return true;
     };
 
-    std::optional<PhaseTimer> translate_timer{std::in_place, BuildPhase::Translate,
-                                              build_in_parallel};
+    std::optional<PhaseTimer> translate_timer{
+        std::in_place, runtime_phase_ns[static_cast<size_t>(BuildPhase::Translate)],
+        build_in_parallel};
     for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
         const bool is_emulated_stage = layer_source_program != nullptr &&
                                        index == static_cast<u32>(Maxwell::ShaderType::Geometry);
@@ -3602,7 +3599,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         const size_t stage_index{index - 1};
         infos[stage_index] = &program.info;
 
-        std::optional<PhaseTimer> emit_timer{std::in_place, BuildPhase::Emit, build_in_parallel};
+        std::optional<PhaseTimer> emit_timer{
+            std::in_place, runtime_phase_ns[static_cast<size_t>(BuildPhase::Emit)],
+            build_in_parallel};
         std::vector<u32> code;
         auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
         // Mesh emulation and geometry output pruning shape the stage per pipeline beyond what
@@ -3700,7 +3699,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         device.SaveShader(code);
         emit_timer.reset();
         {
-            PhaseTimer module_timer{BuildPhase::Module, build_in_parallel};
+            PhaseTimer module_timer{runtime_phase_ns[static_cast<size_t>(BuildPhase::Module)],
+                                    build_in_parallel};
             modules[stage_index] = BuildShader(device, code);
         }
 
@@ -3736,7 +3736,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         stage_cache.Insert(std::move(new_translation), std::move(entry));
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
-    PhaseTimer object_timer{BuildPhase::Object, build_in_parallel};
+    PhaseTimer object_timer{runtime_phase_ns[static_cast<size_t>(BuildPhase::Object)],
+                            build_in_parallel};
     return std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, &shader_notify, device,
         descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring, thread_worker, statistics,
@@ -3777,34 +3778,32 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     return nullptr;
 }
 
-namespace {
 // Pipelines built on the GPU thread at run time (shader translation; the driver compile is on
 // workers): every one over 2 ms is logged, and the total every 10 s, to tell how much of the
 // stutter on new content is translation.
-void ReportRuntimePipeline(const char* kind, std::chrono::steady_clock::time_point begin,
-                           bool after_eviction, bool from_disk) {
-    static std::chrono::steady_clock::duration total{};
-    static u32 count{}, logged{}, rebuilt{}, on_disk{}, true_misses{};
-    static auto window = std::chrono::steady_clock::now();
+void PipelineCache::ReportRuntimePipeline(const char* kind,
+                                          std::chrono::steady_clock::time_point begin,
+                                          bool after_eviction, bool from_disk) {
     const auto now = std::chrono::steady_clock::now();
     const auto elapsed = now - begin;
     VideoCommon::Nx2Spikes::Note(VideoCommon::Nx2Spikes::Event::RuntimePipeline, elapsed);
-    total += elapsed;
-    ++count;
-    rebuilt += after_eviction ? 1 : 0;
-    on_disk += from_disk ? 1 : 0;
-    true_misses += (!after_eviction && !from_disk) ? 1 : 0;
+    std::scoped_lock lock{runtime_pipeline_report.mutex};
+    runtime_pipeline_report.total += elapsed;
+    ++runtime_pipeline_report.count;
+    runtime_pipeline_report.rebuilt += after_eviction ? 1 : 0;
+    runtime_pipeline_report.on_disk += from_disk ? 1 : 0;
+    runtime_pipeline_report.true_misses += (!after_eviction && !from_disk) ? 1 : 0;
     const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
-    if (elapsed > std::chrono::milliseconds{2} && logged < 400) {
-        ++logged;
+    if (elapsed > std::chrono::milliseconds{2} && runtime_pipeline_report.logged < 400) {
+        ++runtime_pipeline_report.logged;
         LOG_INFO(Render_Vulkan, "{} pipeline built on the GPU thread in {:.1f} ms{}", kind,
                  ms(elapsed),
                  after_eviction ? " (after eviction)"
                  : from_disk    ? " (in disk cache, skipped at boot)"
                                 : " (new miss)");
     }
-    if (now - window > std::chrono::seconds{10}) {
-        const auto phase_ms = [](BuildPhase phase) {
+    if (now - runtime_pipeline_report.window > std::chrono::seconds{10}) {
+        const auto phase_ms = [this](BuildPhase phase) {
             return static_cast<double>(runtime_phase_ns[static_cast<size_t>(phase)].exchange(0)) /
                    1e6;
         };
@@ -3818,17 +3817,18 @@ void ReportRuntimePipeline(const char* kind, std::chrono::steady_clock::time_poi
                  "{} rebuilt after eviction), {:.1f} ms on the GPU thread (graphics: environments "
                  "{:.1f}, translate {:.1f}, SPIR-V {:.1f}, modules {:.1f}, pipeline object {:.1f} "
                  "ms)",
-                 count, true_misses, on_disk, rebuilt, ms(total), env_ms, translate_ms, emit_ms,
-                 module_ms, object_ms);
-        total = {};
-        count = 0;
-        rebuilt = 0;
-        on_disk = 0;
-        true_misses = 0;
-        window = now;
+                 runtime_pipeline_report.count, runtime_pipeline_report.true_misses,
+                 runtime_pipeline_report.on_disk, runtime_pipeline_report.rebuilt,
+                 ms(runtime_pipeline_report.total), env_ms, translate_ms, emit_ms, module_ms,
+                 object_ms);
+        runtime_pipeline_report.total = {};
+        runtime_pipeline_report.count = 0;
+        runtime_pipeline_report.rebuilt = 0;
+        runtime_pipeline_report.on_disk = 0;
+        runtime_pipeline_report.true_misses = 0;
+        runtime_pipeline_report.window = now;
     }
 }
-} // Anonymous namespace
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
     const auto begin = std::chrono::steady_clock::now();
@@ -3864,7 +3864,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
     skipped_disk_envs.erase(graphics_key);
     GraphicsEnvironments environments;
     {
-        PhaseTimer env_timer{BuildPhase::Environments, true};
+        PhaseTimer env_timer{runtime_phase_ns[static_cast<size_t>(BuildPhase::Environments)], true};
         GetGraphicsEnvironments(environments, graphics_key.unique_hashes);
     }
 
@@ -3978,75 +3978,38 @@ void PipelineCache::RunInParallel(size_t count, const std::function<void(size_t)
     }
 }
 
-namespace {
-// Logged every 10 s from the GPU thread.
-struct TranslationReport {
-    using Duration = std::chrono::steady_clock::duration;
-    u32 queued{};
-    u32 not_detached{};
-    u32 ready_in_time{};
-    u32 skipped{};
-    u32 adopted{};
-    u32 claimed{}; ///< Translated on the GPU thread for a draw that can't be skipped
-    u64 parallel{};
-    size_t peak_queued{};
-    size_t copied_bytes{};
-    Duration preparation{};
-    Duration waited{};
-    Duration unskippable{}; ///< GPU thread time on draws that can't be skipped
-    Duration worker{};
-    Duration latency{}; ///< Queued to finished, summed over adopted pipelines
-    Duration max_latency{};
-    // Texture pool measurements (late pool read on workers)
-    u32 pool_max{};        ///< Largest pool detached, in entries
-    u64 pool_sum{};
-    u32 pool_small{};      ///< Detached pools of at most 4096 entries (128 KiB)
-    u32 pool_reads{};      ///< Texture reads checked again at adoption
-    u32 pool_changed{};    ///< ... that give another answer now
-    u32 pool_pipelines_changed{};
-    u32 pool_remapped{};
-    u32 pool_dirty{};
-    std::chrono::steady_clock::time_point window{std::chrono::steady_clock::now()};
-
-    void Log() {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - window < std::chrono::seconds{10}) {
-            return;
-        }
-        const auto ms = [](Duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
-        if (queued != 0 || not_detached != 0 || adopted != 0 || claimed != 0) {
-            LOG_INFO(Render_Vulkan,
-                     "Async translation in the last 10 s: {} queued ({} KiB copied, {:.1f} ms "
-                     "preparing), {} ready in time, {} draws skipped, {} not detached; {:.1f} ms "
-                     "waited; {} adopted, {:.1f} ms on workers, latency {:.1f} ms mean {:.1f} ms "
-                     "max, peak {} queued, {} with stages in parallel; {} taken from the queue "
-                     "for draws that can't be skipped, {:.1f} ms on those draws",
-                     queued, copied_bytes / 1024, ms(preparation), ready_in_time, skipped,
-                     not_detached, ms(waited), adopted, ms(worker),
-                     adopted != 0 ? ms(latency) / adopted : 0.0, ms(max_latency), peak_queued,
-                     parallel, claimed, ms(unskippable));
-            LOG_INFO(Render_Vulkan,
-                     "Async translation texture pools: {} entries max, {:.0f} mean, {} of {} "
-                     "detached pools with at most 4096 entries; at adoption {} of {} texture "
-                     "reads changed ({} pipelines); pool remapped for {} stages, written by the GPU "
-                     "for {}",
-                     pool_max, queued != 0 ? static_cast<double>(pool_sum) / queued : 0.0,
-                     pool_small, queued, pool_changed, pool_reads, pool_pipelines_changed,
-                     pool_remapped, pool_dirty);
-        }
-        *this = TranslationReport{};
+void PipelineCache::TranslationReport::Log() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - window < std::chrono::seconds{10}) {
+        return;
     }
-};
-
-TranslationReport& GetTranslationReport() {
-    static TranslationReport report;
-    return report;
+    const auto ms = [](Duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    if (queued != 0 || not_detached != 0 || adopted != 0 || claimed != 0) {
+        LOG_INFO(Render_Vulkan,
+                 "Async translation in the last 10 s: {} queued ({} KiB copied, {:.1f} ms "
+                 "preparing), {} ready in time, {} draws skipped, {} not detached; {:.1f} ms "
+                 "waited; {} adopted, {:.1f} ms on workers, latency {:.1f} ms mean {:.1f} ms "
+                 "max, peak {} queued, {} with stages in parallel; {} taken from the queue "
+                 "for draws that can't be skipped, {:.1f} ms on those draws",
+                 queued, copied_bytes / 1024, ms(preparation), ready_in_time, skipped,
+                 not_detached, ms(waited), adopted, ms(worker),
+                 adopted != 0 ? ms(latency) / adopted : 0.0, ms(max_latency), peak_queued,
+                 parallel, claimed, ms(unskippable));
+        LOG_INFO(Render_Vulkan,
+                 "Async translation texture pools: {} entries max, {:.0f} mean, {} of {} "
+                 "detached pools with at most 4096 entries; at adoption {} of {} texture "
+                 "reads changed ({} pipelines); pool remapped for {} stages, written by the GPU "
+                 "for {}",
+                 pool_max, queued != 0 ? static_cast<double>(pool_sum) / queued : 0.0,
+                 pool_small, queued, pool_changed, pool_reads, pool_pipelines_changed,
+                 pool_remapped, pool_dirty);
+    }
+    *this = TranslationReport{};
 }
-} // Anonymous namespace
 
 std::optional<std::shared_future<void>> PipelineCache::QueueGraphicsTranslation() {
     const auto begin = std::chrono::steady_clock::now();
-    auto& report{GetTranslationReport()};
+    auto& report{translation_report};
     GraphicsEnvironments environments;
     GetGraphicsEnvironments(environments, graphics_key.unique_hashes);
     size_t copied{};
@@ -4092,7 +4055,7 @@ std::optional<std::shared_future<void>> PipelineCache::QueueGraphicsTranslation(
 }
 
 bool PipelineCache::WaitForGraphicsTranslation(const std::shared_future<void>& done) {
-    auto& report{GetTranslationReport()};
+    auto& report{translation_report};
     if (translation_frame != frame_count) {
         // TickFrame may run on another thread: the budget is reset here, at the frame's first wait.
         translation_frame = frame_count;
@@ -4120,7 +4083,7 @@ bool PipelineCache::WaitForGraphicsTranslation(const std::shared_future<void>& d
 }
 
 void PipelineCache::FinishGraphicsTranslation(const QueuedGraphicsTranslation& queued) {
-    auto& report{GetTranslationReport()};
+    auto& report{translation_report};
     const auto begin = std::chrono::steady_clock::now();
     if (!queued.task->claimed.exchange(true)) {
         // Still in the queue, possibly behind hundreds of others: translate it here.
@@ -4180,7 +4143,7 @@ void PipelineCache::AdoptTranslatedGraphicsPipelines() {
         finished.swap(translated_graphics);
         num_translated.store(0, std::memory_order_relaxed);
     }
-    auto& report{GetTranslationReport()};
+    auto& report{translation_report};
     for (TranslatedGraphicsPipeline& translated : finished) {
         translating_graphics.erase(translated.key);
         ++report.adopted;

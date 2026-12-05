@@ -36,12 +36,18 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
     name: Publish ${{ inputs.tag }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ inputs.sha }}
@@ -53,7 +59,7 @@ jobs:
       # Check out trusted CI scripts from the default branch, not files from a PR/branch build.
       # This job has contents:write, so it must never execute tools from the untrusted build commit.
       - name: Check out trusted release scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
@@ -85,7 +91,7 @@ jobs:
             python3 -I tools/ci/check_release_paths.py --stdin0
 
       - name: Download binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: eglantine-*-${{ inputs.sha }}
           path: artifacts
@@ -160,6 +166,11 @@ jobs:
           # list itself.
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           cat release-assets/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
 
       - name: Write release notes
         shell: bash

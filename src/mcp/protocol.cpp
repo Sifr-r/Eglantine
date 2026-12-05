@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <random>
+#include <string_view>
 
 #include <fmt/format.h>
 
@@ -38,6 +39,29 @@ HttpResponse JsonResponse(int status, const json& body) {
 /// A response with only a status code and no body.
 HttpResponse Empty(int status) {
     return HttpResponse{status, "", "", {}};
+}
+
+bool ConstantTimeEquals(std::string_view actual, std::string_view expected) noexcept {
+    if (expected.empty()) {
+        return actual.empty();
+    }
+    volatile unsigned char diff = static_cast<unsigned char>(actual.size() != expected.size());
+    const size_t actual_len = actual.size();
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const unsigned char ca =
+            actual_len != 0 ? static_cast<unsigned char>(actual[i % actual_len]) : 0;
+        const unsigned char cb = static_cast<unsigned char>(expected[i]);
+        diff = static_cast<unsigned char>(diff | static_cast<unsigned char>(ca ^ cb));
+    }
+    return diff == 0;
+}
+
+bool HasValidBearerHeader(std::string_view header, std::string_view expected_token) noexcept {
+    constexpr std::string_view prefix = "Bearer ";
+    if (header.size() < prefix.size() || header.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    return ConstantTimeEquals(header.substr(prefix.size()), expected_token);
 }
 
 } // namespace
@@ -124,7 +148,7 @@ HttpResponse Protocol::Handle(const HttpRequest& request) {
     }
     if (!options.bearer_token.empty()) {
         const auto auth = request.Header("authorization");
-        if (!auth || *auth != "Bearer " + options.bearer_token) {
+        if (!auth || !HasValidBearerHeader(*auth, options.bearer_token)) {
             return Empty(401);
         }
     }

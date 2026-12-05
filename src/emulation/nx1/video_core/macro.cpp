@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <limits>
 #include <unordered_set>
 #include <cstring>
 #include <fstream>
@@ -70,6 +71,9 @@ bool IsTopologySafe(Maxwell3D::Regs::PrimitiveTopology topology) {
 } // Anonymous namespace
 
 void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
@@ -99,6 +103,9 @@ void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& m
     }
 }
 void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 5) {
+        return;
+    }
     SCOPE_EXIT {
         if (extended) {
             maxwell3d.engine_state = Maxwell3D::EngineHint::None;
@@ -129,6 +136,9 @@ void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& 
 }
 
 void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 6) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
@@ -167,6 +177,9 @@ void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& 
     }
 }
 void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 6) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 instance_count = (maxwell3d.GetRegisterValue(0xD1B) & parameters[2]);
     const u32 element_base = parameters[4];
@@ -190,11 +203,17 @@ void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D&
     }
 }
 void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     ASSERT(parameters.size() == 1);
 
     const Maxwell3D::Regs::ClearSurface clear_params{parameters[0]};
     const u32 rt_index = clear_params.RT;
+    if (rt_index >= maxwell3d.regs.rt.size()) {
+        return;
+    }
     const u32 num_layers = maxwell3d.regs.rt[rt_index].depth;
     ASSERT(clear_params.layer == 0);
 
@@ -202,6 +221,9 @@ void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxw
     maxwell3d.draw_manager.Clear(maxwell3d, num_layers);
 }
 void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     if (IsTopologySafe(topology)) {
         const u32 start_indirect = parameters[0];
@@ -212,9 +234,15 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         }
         const u32 padding = parameters[3]; // padding is in words
         // size of each indirect segment
-        const u32 indirect_words = 5 + padding;
-        const u32 stride = indirect_words * sizeof(u32);
+        const u64 indirect_words = u64{5} + padding;
+        const u64 stride = indirect_words * sizeof(u32);
+        if (stride > (std::numeric_limits<u32>::max)()) {
+            return;
+        }
         const std::size_t draw_count = end_indirect - start_indirect;
+        if (draw_count > (std::numeric_limits<std::size_t>::max)() / static_cast<std::size_t>(stride)) {
+            return;
+        }
         const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         auto& params = maxwell3d.draw_manager.indirect_state;
@@ -223,9 +251,9 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         params.include_count = true;
         params.count_start_address = maxwell3d.GetMacroAddress(4);
         params.indirect_start_address = maxwell3d.GetMacroAddress(5);
-        params.buffer_size = stride * draw_count;
+        params.buffer_size = static_cast<std::size_t>(stride) * draw_count;
         params.max_draw_counts = draw_count;
-        params.stride = stride;
+        params.stride = static_cast<u32>(stride);
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         maxwell3d.engine_state = Maxwell3D::EngineHint::OnHLEMacro;
         maxwell3d.SetHLEReplacementAttributeType(0, 0x640, Maxwell3D::HLEReplacementAttributeType::BaseVertex);
@@ -239,6 +267,9 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
     }
 }
 void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 5) {
+        return;
+    }
     SCOPE_EXIT {
         // Clean everything.
         maxwell3d.regs.vertex_id_base = 0x0;
@@ -255,12 +286,19 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     const u32 padding = parameters[3];
     const std::size_t max_draws = parameters[4];
-    const u32 indirect_words = 5 + padding;
+    const u64 indirect_words = u64{5} + padding;
     const std::size_t first_draw = start_indirect;
     const std::size_t effective_draws = end_indirect - start_indirect;
-    const std::size_t last_draw = start_indirect + (std::min)(effective_draws, max_draws);
+    const std::size_t last_draw = first_draw + (std::min)(effective_draws, max_draws);
     for (std::size_t index = first_draw; index < last_draw; index++) {
-        const std::size_t base = index * indirect_words + 5;
+        if (static_cast<u64>(index) > ((std::numeric_limits<u64>::max)() - 9) / indirect_words) {
+            break;
+        }
+        const u64 base_u64 = static_cast<u64>(index) * indirect_words + 5;
+        if (base_u64 + 4 >= parameters.size()) {
+            break;
+        }
+        const std::size_t base = static_cast<std::size_t>(base_u64);
         const u32 base_vertex = parameters[base + 3];
         const u32 base_instance = parameters[base + 4];
         maxwell3d.regs.vertex_id_base = base_vertex;
@@ -274,6 +312,9 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     }
 }
 void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 3) {
+        return;
+    }
     const bool force = maxwell3d.Rasterizer().HasDrawTransformFeedback();
     if (force) {
         auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[0] & 0xFFFFU);
@@ -295,13 +336,22 @@ void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D
     }
 }
 void HLE_DrawIndirectByteCount::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 3) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     maxwell3d.regs.draw.begin = parameters[0];
     maxwell3d.regs.draw_auto_stride = parameters[1];
     maxwell3d.regs.draw_auto_byte_count = parameters[2];
+    if (maxwell3d.regs.draw_auto_stride == 0) {
+        return;
+    }
     maxwell3d.draw_manager.DrawArray(maxwell3d, maxwell3d.regs.draw.topology, 0, maxwell3d.regs.draw_auto_byte_count / maxwell3d.regs.draw_auto_stride, 0, 1);
 }
 void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 offset = (parameters[0] & 0x3FFFFFFF) << 2;
     const u32 address = maxwell3d.regs.shadow_scratch[24];
@@ -312,8 +362,14 @@ void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& max
     const_buffer.offset = offset;
 }
 void HLE_D7333D26E0A93EDE::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
-    const size_t index = parameters[0];
+    const u32 index = parameters[0];
+    if (static_cast<u64>(index) + 47 >= maxwell3d.regs.shadow_scratch.size()) {
+        return;
+    }
     const u32 address = maxwell3d.regs.shadow_scratch[42 + index];
     const u32 size = maxwell3d.regs.shadow_scratch[47 + index];
     auto& const_buffer = maxwell3d.regs.const_buffer;
@@ -331,6 +387,10 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
     if (static_cast<u64>(index) + 34 >= regs.shadow_scratch.size()) {
         return;
     }
+    const size_t pipeline_index = index & 0xF;
+    if (pipeline_index >= regs.pipelines.size()) {
+        return;
+    }
     const size_t bind_group_id = parameters[3] & 0x7F;
     if (bind_group_id >= std::size(regs.bind_groups)) {
         return;
@@ -339,7 +399,7 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
         return;
     }
 
-    regs.pipelines[index & 0xF].offset = parameters[2];
+    regs.pipelines[pipeline_index].offset = parameters[2];
     maxwell3d.dirty.flags[VideoCommon::Dirty::Shaders] = true;
     regs.shadow_scratch[28 + index] = parameters[1];
     regs.shadow_scratch[34 + index] = parameters[2];
@@ -355,6 +415,9 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
     maxwell3d.ProcessCBBind(bind_group_id);
 }
 void HLE_SetRasterBoundingBox::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 raster_mode = parameters[0];
     auto& regs = maxwell3d.regs;
@@ -378,8 +441,20 @@ void HLE_ClearConstBuffer::Execute(Core::System& system, Engines::Maxwell3D& max
     maxwell3d.ProcessCBMultiData(zeroes.data(), static_cast<u32>(clear_words));
 }
 void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
-    maxwell3d.RefreshParameters();
+    if (parameters.size() < 3) {
+        return;
+    }
+    constexpr u32 MaxClearBytes = 64U * 1024U * 1024U;
+    if (parameters[2] > MaxClearBytes) {
+        LOG_ERROR(HW_GPU, "HLE_ClearMemory requested oversized clear ({} bytes > {} max)",
+                  parameters[2], MaxClearBytes);
+        return;
+    }
     const u32 needed_memory = parameters[2] / sizeof(u32);
+    if (needed_memory == 0) {
+        return;
+    }
+    maxwell3d.RefreshParameters();
     if (needed_memory > zero_memory.size()) {
         zero_memory.resize(needed_memory, 0);
     }
@@ -392,6 +467,9 @@ void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3
     maxwell3d.CallMultiMethod(system, size_t(MAXWELL3D_REG_INDEX(inline_data)), zero_memory.data(), needed_memory, needed_memory);
 }
 void HLE_TransformFeedbackSetup::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 2) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     auto& regs = maxwell3d.regs;
     regs.transform_feedback_enabled = 1;
@@ -701,6 +779,11 @@ void MacroInterpreterImpl::Send(Core::System& system, Engines::Maxwell3D& maxwel
 
 /// Reads a GPU register located at the method address.
 u32 MacroInterpreterImpl::Read(Engines::Maxwell3D& maxwell3d, u32 method) const {
+    if (method >= Engines::Maxwell3D::Regs::NUM_REGS) {
+        LOG_ERROR(HW_GPU, "MacroInterpreter Read out of bounds ({:#x} >= {:#x})", method,
+                  Engines::Maxwell3D::Regs::NUM_REGS);
+        return 0;
+    }
     return maxwell3d.GetRegisterValue(method);
 }
 
@@ -733,7 +816,7 @@ constexpr std::bitset<32> PERSISTENT_REGISTERS = Common::X64::BuildRegSet({
 });
 
 // Arbitrarily chosen based on current booting games.
-constexpr size_t MAX_CODE_SIZE = 0x10000;
+constexpr size_t MAX_CODE_SIZE = Macro::MAX_CODE_SIZE;
 
 std::bitset<32> PersistentCallerSavedRegs() {
     return PERSISTENT_REGISTERS & Common::X64::ABI_ALL_CALLER_SAVED;
@@ -757,6 +840,9 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
     }
 
     void Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, u32 method) override;
+    [[nodiscard]] bool IsCompiled() const noexcept {
+        return program != nullptr;
+    }
 
     void Compile_ALU(Core::System& system, Macro::Opcode opcode);
     void Compile_AddImmediate(Core::System& system, Macro::Opcode opcode);
@@ -803,13 +889,24 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
     std::span<const u32> code;
 };
 
+#if defined(_MSC_VER)
+__declspec(noinline) __declspec(guard(nocf))
+#endif
+static void InvokeMacroJITProgram(MacroJITx64Impl::ProgramType program,
+                                  MacroJITx64Impl::JITState* state, const u32* params_begin,
+                                  const u32* params_end) {
+    program(state, params_begin, params_end);
+}
+
 void MacroJITx64Impl::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, u32 method) {
-    ASSERT_OR_EXECUTE(program != nullptr, { return; });
+    if (program == nullptr || parameters.empty()) {
+        return;
+    }
     JITState state{};
     state.maxwell3d = &maxwell3d;
     state.system = &system;
     state.registers = {};
-    program(&state, parameters.data(), parameters.data() + parameters.size());
+    InvokeMacroJITProgram(program, &state, parameters.data(), parameters.data() + parameters.size());
 }
 
 void MacroJITx64Impl::Compile_ALU(Core::System& system, Macro::Opcode opcode) {
@@ -1024,16 +1121,17 @@ void MacroJITx64Impl::Compile_Read(Core::System& system, Macro::Opcode opcode) {
         }
     }
 
-    // Equivalent to Engines::Maxwell3D::GetRegisterValue:
-    if (optimizer.enable_asserts) {
-        Xbyak::Label pass_range_check;
-        cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
-        jb(pass_range_check);
-        int3();
-        L(pass_range_check);
-    }
+    // Equivalent to Engines::Maxwell3D::GetRegisterValue (returning 0 when out of bounds):
+    Xbyak::Label out_of_range;
+    Xbyak::Label read_done;
+    cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
+    jae(out_of_range);
     mov(rax, qword[STATE + offsetof(JITState, maxwell3d)]);
     mov(RESULT, dword[rax + offsetof(Engines::Maxwell3D, regs) + offsetof(Engines::Maxwell3D::Regs, reg_array) + RESULT.cvt64() * sizeof(u32)]);
+    jmp(read_done);
+    L(out_of_range);
+    xor_(RESULT, RESULT);
+    L(read_done);
     Compile_ProcessResult(system, opcode.result_operation, opcode.dst);
 }
 
@@ -1071,7 +1169,18 @@ void MacroJITx64Impl::Compile_Send(Core::System& system, Xbyak::Reg32 value) {
 
 void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     ASSERT(!is_delay_slot && "Executing a branch in a delay slot is not valid");
-    const s32 jump_address = s32(pc) + s32(opcode.GetBranchTarget() / sizeof(s32));
+    const s64 jump_address =
+        static_cast<s64>(pc) +
+        static_cast<s64>(opcode.GetBranchTarget()) / static_cast<s64>(sizeof(s32));
+    const bool target_in_bounds = jump_address >= 0 &&
+                                  static_cast<size_t>(jump_address) < code.size() &&
+                                  static_cast<size_t>(jump_address) < MAX_CODE_SIZE;
+    const Xbyak::Label& target_label =
+        target_in_bounds ? labels[static_cast<size_t>(jump_address)] : end_of_code;
+    if (!target_in_bounds) {
+        LOG_ERROR(HW_GPU, "MacroJITx64: branch target {} out of bounds (code size {})",
+                  jump_address, code.size());
+    }
 
     Xbyak::Label end;
     auto value = Compile_GetRegister(opcode.src_a, eax);
@@ -1088,7 +1197,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
         if (opcode.branch_annul) {
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
         } else {
             Xbyak::Label handle_post_exit{};
             Xbyak::Label skip{};
@@ -1096,7 +1205,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
             L(handle_post_exit);
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
 
             L(skip);
             mov(BRANCH_HOLDER, handle_post_exit);
@@ -1105,10 +1214,10 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     } else {
         switch (opcode.branch_condition) {
         case Macro::BranchCondition::Zero:
-            je(labels[jump_address], T_NEAR);
+            je(target_label, T_NEAR);
             break;
         case Macro::BranchCondition::NotZero:
-            jne(labels[jump_address], T_NEAR);
+            jne(target_label, T_NEAR);
             break;
         }
     }
@@ -1141,60 +1250,77 @@ void MacroJITx64Impl::Optimizer_ScanFlags() {
 }
 
 void MacroJITx64Impl::Compile(Core::System& system) {
-    // Matching PROTECT_RE needed for W^X systems
-    setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RW);
-    labels.fill(Xbyak::Label());
-
-    Common::X64::ABI_PushRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
-    // JIT state
-    mov(STATE, Common::X64::ABI_PARAM1);
-    mov(PARAMETERS, Common::X64::ABI_PARAM2);
-    mov(MAX_PARAMETER, Common::X64::ABI_PARAM3);
-    xor_(RESULT, RESULT);
-    xor_(METHOD_ADDRESS, METHOD_ADDRESS);
-    xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-
-    mov(dword[STATE + offsetof(JITState, registers) + 4], Compile_FetchParameter());
-
-    // Track get register for zero registers and mark it as no-op
-    optimizer.zero_reg_skip = true;
-
-    // AddImmediate tends to be used as a NOP instruction, if we detect this we can
-    // completely skip the entire code path and no emit anything
-    optimizer.skip_dummy_addimmediate = true;
-
-    // SMO tends to emit a lot of unnecessary method moves, we can mitigate this by only emitting
-    // one if our register isn't "dirty"
-    optimizer.optimize_for_method_move = true;
-
-    // Enable run-time assertions in JITted code
-    optimizer.enable_asserts = false;
-
-    // Check to see if we can skip emitting certain instructions
-    Optimizer_ScanFlags();
-
-    const u32 op_count = static_cast<u32>(code.size());
-    for (u32 i = 0; i < op_count; i++) {
-        if (i < op_count - 1) {
-            pc = i + 1;
-            next_opcode = GetOpCode();
-        } else {
-            next_opcode = {};
-        }
-        pc = i;
-        Compile_NextInstruction(system);
+    if (code.empty() || code.size() > MAX_CODE_SIZE) {
+        LOG_ERROR(HW_GPU, "MacroJITx64: invalid macro code size {} (max {})", code.size(),
+                  MAX_CODE_SIZE);
+        program = nullptr;
+        return;
     }
 
-    L(end_of_code);
+    // Matching PROTECT_RE needed for W^X systems
+    setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RW);
+    try {
+        labels.fill(Xbyak::Label());
+        delay_skip.fill(Xbyak::Label());
 
-    Common::X64::ABI_PopRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
-    ret();
-    ready();
-    setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RE);
-    program = getCode<ProgramType>();
+        Common::X64::ABI_PushRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
+        // JIT state
+        mov(STATE, Common::X64::ABI_PARAM1);
+        mov(PARAMETERS, Common::X64::ABI_PARAM2);
+        mov(MAX_PARAMETER, Common::X64::ABI_PARAM3);
+        xor_(RESULT, RESULT);
+        xor_(METHOD_ADDRESS, METHOD_ADDRESS);
+        xor_(BRANCH_HOLDER, BRANCH_HOLDER);
+
+        mov(dword[STATE + offsetof(JITState, registers) + 4], Compile_FetchParameter());
+
+        // Track get register for zero registers and mark it as no-op
+        optimizer.zero_reg_skip = true;
+
+        // AddImmediate tends to be used as a NOP instruction, if we detect this we can
+        // completely skip the entire code path and no emit anything
+        optimizer.skip_dummy_addimmediate = true;
+
+        // SMO tends to emit a lot of unnecessary method moves, we can mitigate this by only emitting
+        // one if our register isn't "dirty"
+        optimizer.optimize_for_method_move = true;
+
+        // Enable run-time assertions in JITted code
+        optimizer.enable_asserts = false;
+
+        // Check to see if we can skip emitting certain instructions
+        Optimizer_ScanFlags();
+
+        const u32 op_count = static_cast<u32>(code.size());
+        for (u32 i = 0; i < op_count; i++) {
+            if (i < op_count - 1) {
+                pc = i + 1;
+                next_opcode = GetOpCode();
+            } else {
+                next_opcode = {};
+            }
+            pc = i;
+            Compile_NextInstruction(system);
+        }
+
+        L(end_of_code);
+
+        Common::X64::ABI_PopRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
+        ret();
+        ready();
+        setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RE);
+        program = getCode<ProgramType>();
+    } catch (const Xbyak::Error& err) {
+        LOG_ERROR(HW_GPU, "MacroJITx64: compilation failed: {}", err.what());
+        program = nullptr;
+        setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RE);
+    }
 }
 
 bool MacroJITx64Impl::Compile_NextInstruction(Core::System& system) {
+    if (pc >= code.size() || pc >= MAX_CODE_SIZE) {
+        return false;
+    }
     const auto opcode = GetOpCode();
     if (labels[pc].getAddress()) {
         return false;
@@ -1235,7 +1361,7 @@ bool MacroJITx64Impl::Compile_NextInstruction(Core::System& system) {
             test(BRANCH_HOLDER, BRANCH_HOLDER);
             cmove(BRANCH_HOLDER, rax);
             // Jump to next instruction to skip delay slot check
-            je(labels[pc + 1], T_NEAR);
+            je(pc + 1 < code.size() ? labels[pc + 1] : end_of_code, T_NEAR);
         } else {
             // TODO(ogniK): Optimize delay slot branching
             Xbyak::Label no_delay_slot{};
@@ -1267,6 +1393,7 @@ static void MacroJIT_ErrorThunk(uintptr_t parameter, uintptr_t max_parameter) {
 
 Xbyak::Reg32 MacroJITx64Impl::Compile_FetchParameter() {
     Xbyak::Label parameter_ok{};
+    Xbyak::Label fetch_done{};
     cmp(PARAMETERS, MAX_PARAMETER);
     jb(parameter_ok, T_NEAR);
     Common::X64::ABI_PushRegistersAndAdjustStack(*this, PersistentCallerSavedRegs(), 0);
@@ -1274,9 +1401,12 @@ Xbyak::Reg32 MacroJITx64Impl::Compile_FetchParameter() {
     mov(Common::X64::ABI_PARAM2, MAX_PARAMETER);
     Common::X64::CallFarFunction(*this, &MacroJIT_ErrorThunk);
     Common::X64::ABI_PopRegistersAndAdjustStack(*this, PersistentCallerSavedRegs(), 0);
+    xor_(eax, eax);
+    jmp(fetch_done, T_NEAR);
     L(parameter_ok);
     mov(eax, dword[PARAMETERS]);
     add(PARAMETERS, sizeof(u32));
+    L(fetch_done);
     return eax;
 }
 
@@ -1464,8 +1594,12 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
 
 AnyCachedMacro MacroEngine::Compile(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> code) {
 #ifdef ARCHITECTURE_x86_64
-    if (!is_interpreted)
-        return std::make_unique<MacroJITx64Impl>(system, code);
+    if (!is_interpreted && !code.empty() && code.size() <= Macro::MAX_CODE_SIZE) {
+        auto jit = std::make_unique<MacroJITx64Impl>(system, code);
+        if (jit->IsCompiled()) {
+            return jit;
+        }
+    }
 #endif
     return MacroInterpreterImpl(code);
 }

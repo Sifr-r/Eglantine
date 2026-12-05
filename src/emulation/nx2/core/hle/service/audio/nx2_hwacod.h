@@ -8,6 +8,7 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <vector>
 #include <opus.h>
 #include <opus_multistream.h>
 #include "audio_core/opus/decoder_manager.h"
@@ -18,11 +19,36 @@
 #include "core/hle/service/audio/errors.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/kernel_helpers.h"
+#include "core/hle/service/service.h"
 #include "core/memory.h"
 
 namespace Service::Audio {
 using HwacodParameter = std::array<u32, 72>;
 using HwacodSharedParameter = std::array<u32, 24>;
+
+inline constexpr u32 HwacodMaxChannels = 255;
+inline constexpr u32 HwacodMaxFrames = 5760;
+
+[[nodiscard]] inline bool HwacodChannelsValid(u32 channels) noexcept {
+    return channels >= 1 && channels <= HwacodMaxChannels;
+}
+
+[[nodiscard]] inline u32 HwacodCalculateMaxFrames(u32 output_stride, u32 channels) noexcept {
+    if (!HwacodChannelsValid(channels)) {
+        return 0;
+    }
+    const u64 bytes_per_frame = u64{2} * u64{channels};
+    const u64 frames = u64{output_stride} / bytes_per_frame;
+    return static_cast<u32>((std::min)(u64{HwacodMaxFrames}, frames));
+}
+
+[[nodiscard]] inline u64 HwacodCalculatePcmSamples(u32 kind, u32 max_frames,
+                                                   u32 channels) noexcept {
+    if (kind == 0 || max_frames == 0 || !HwacodChannelsValid(channels)) {
+        return 0;
+    }
+    return u64{max_frames} * u64{channels};
+}
 
 class IHwacodManager final : public ServiceFramework<IHwacodManager> {
 public:
@@ -102,11 +128,15 @@ private:
         next.rate = rate;
         next.channels = channels;
         if (kind == 0) {
-            if (channels < 1) {
+            if (!HwacodChannelsValid(channels)) {
                 Reply(ctx, ResultInvalidArgument);
                 return;
             }
         } else if (kind == 1) {
+            if (!HwacodChannelsValid(channels)) {
+                Reply(ctx, ResultLibOpusBadArg);
+                return;
+            }
             int error{};
             next.decoder =
                 opus_decoder_create(static_cast<int>(rate), static_cast<int>(channels), &error);
@@ -117,7 +147,7 @@ private:
         } else if (kind == 2) {
             const u32 total_streams = p[6];
             const u32 coupled_streams = p[7];
-            if (channels < 1 || channels > 255 || total_streams < 1 || total_streams > 255 ||
+            if (!HwacodChannelsValid(channels) || total_streams < 1 || total_streams > 255 ||
                 coupled_streams > total_streams || total_streams + coupled_streams > channels) {
                 Reply(ctx, ResultInvalidArgument);
                 return;
@@ -191,51 +221,61 @@ private:
                 result = ResultInvalidArgument;
             } else {
                 auto& state = it->second;
-                const u32 max_frames = std::min(5760U, output_stride / (2 * state.channels));
+                const u32 max_frames = HwacodCalculateMaxFrames(output_stride, state.channels);
                 if (!max_frames || length > 0x10000) {
                     result = ResultInvalidArgument;
+                } else if (state.kind == 0) {
+                    output_bytes = 0;
                 } else {
-                    std::vector<u8> packet(length);
-                    memory.ReadBlock(io + slot_offset, packet.data(), packet.size());
-                    std::vector<s16> pcm(max_frames * state.channels);
-                    // Hardware Opus packets carry an eight-byte big-endian size/range header.
-                    const u8* data = packet.data();
-                    u32 count = length;
-                    if (length >= 8) {
-                        const u32 framed = (u32{data[0]} << 24) | (u32{data[1]} << 16) |
-                                           (u32{data[2]} << 8) | data[3];
-                        if (framed == length - 8) {
-                            data += 8;
-                            count -= 8;
-                        }
-                    }
-                    if (state.kind == 0) {
-                        output_bytes = 0;
-                    } else if (state.kind == 2) {
-                        if (tasks[offset + 12]) {
-                            opus_multistream_decoder_ctl(state.ms_decoder, OPUS_RESET_STATE);
-                        }
-                        const int frames = opus_multistream_decode(
-                            state.ms_decoder, data, static_cast<int>(count), pcm.data(),
-                            static_cast<int>(max_frames), 0);
-                        if (frames < 0) {
-                            result = ResultLibOpusInvalidPacket;
-                        } else {
-                            output_bytes = static_cast<u32>(frames) * state.channels * 2;
-                            memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
-                                              output_bytes);
-                        }
+                    const u64 pcm_samples =
+                        HwacodCalculatePcmSamples(state.kind, max_frames, state.channels);
+                    if (pcm_samples == 0 ||
+                        pcm_samples > u64{HwacodMaxFrames} * u64{HwacodMaxChannels}) {
+                        result = ResultInvalidArgument;
                     } else {
-                        if (tasks[offset + 12])
-                            opus_decoder_ctl(state.decoder, OPUS_RESET_STATE);
-                        const int frames = opus_decode(state.decoder, data, static_cast<int>(count),
-                                                       pcm.data(), static_cast<int>(max_frames), 0);
-                        if (frames < 0)
-                            result = ResultLibOpusInvalidPacket;
-                        else {
-                            output_bytes = static_cast<u32>(frames) * state.channels * 2;
-                            memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
-                                              output_bytes);
+                        std::vector<u8> packet(length);
+                        memory.ReadBlock(io + slot_offset, packet.data(), packet.size());
+                        std::vector<s16> pcm(static_cast<std::size_t>(pcm_samples));
+                        // Hardware Opus packets carry an eight-byte big-endian size/range header.
+                        const u8* data = packet.data();
+                        u32 count = length;
+                        if (length >= 8) {
+                            const u32 framed = (u32{data[0]} << 24) | (u32{data[1]} << 16) |
+                                               (u32{data[2]} << 8) | data[3];
+                            if (framed == length - 8) {
+                                data += 8;
+                                count -= 8;
+                            }
+                        }
+                        if (state.kind == 2) {
+                            if (tasks[offset + 12]) {
+                                opus_multistream_decoder_ctl(state.ms_decoder, OPUS_RESET_STATE);
+                            }
+                            const int frames = opus_multistream_decode(
+                                state.ms_decoder, data, static_cast<int>(count), pcm.data(),
+                                static_cast<int>(max_frames), 0);
+                            if (frames < 0 || static_cast<u32>(frames) > max_frames) {
+                                result = ResultLibOpusInvalidPacket;
+                            } else {
+                                output_bytes = static_cast<u32>(u64{static_cast<u32>(frames)} *
+                                                                u64{state.channels} * 2ULL);
+                                memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
+                                                  output_bytes);
+                            }
+                        } else {
+                            if (tasks[offset + 12])
+                                opus_decoder_ctl(state.decoder, OPUS_RESET_STATE);
+                            const int frames =
+                                opus_decode(state.decoder, data, static_cast<int>(count),
+                                            pcm.data(), static_cast<int>(max_frames), 0);
+                            if (frames < 0 || static_cast<u32>(frames) > max_frames)
+                                result = ResultLibOpusInvalidPacket;
+                            else {
+                                output_bytes = static_cast<u32>(u64{static_cast<u32>(frames)} *
+                                                                u64{state.channels} * 2ULL);
+                                memory.WriteBlock(io + slot_offset + input_stride, pcm.data(),
+                                                  output_bytes);
+                            }
                         }
                     }
                 }

@@ -132,7 +132,7 @@ if(MSVC AND NOT CXX_CLANG)
         /wd4201 # nonstandard extension used : nameless struct/union
         /wd4702 # unreachable code (when used with LTO)
 
-        $<$<CONFIG:Release>:/GS-> # No stack buffer overflow checks
+        $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release,MinSizeRel>>:/guard:cf> # Control Flow Guard
         /Gy # Enable function level linking
         /GR- # Disable run time type information
     )
@@ -141,8 +141,12 @@ if(MSVC AND NOT CXX_CLANG)
         add_compile_options(
             # Warnings
             /W4
-            /WX-
         )
+        if(ENABLE_WERROR)
+            add_compile_options(/WX)
+        else()
+            add_compile_options(/WX-)
+        endif()
     endif()
 
     if(ARCHITECTURE_x86_64)
@@ -151,6 +155,7 @@ if(MSVC AND NOT CXX_CLANG)
 
     set(CMAKE_EXE_LINKER_FLAGS_DEBUG "/DEBUG /MANIFEST:NO" CACHE STRING "" FORCE)
     set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/DEBUG /MANIFEST:NO /INCREMENTAL:NO /OPT:REF,ICF" CACHE STRING "" FORCE)
+    add_link_options($<$<CONFIG:Release,MinSizeRel>:/GUARD:CF>)
     if(ENABLE_DEAD_CODE_REPORT)
         add_link_options(/OPT:REF /VERBOSE:REF)
     endif()
@@ -161,6 +166,25 @@ else()
             $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
             # Disable RTTI (C++ only)
             $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+
+        if(NOT MINGW)
+            add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fstack-protector-strong>)
+        endif()
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+            if((CXX_GCC AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "12") OR CXX_CLANG)
+                add_compile_options(
+                    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-U_FORTIFY_SOURCE>
+                    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-D_FORTIFY_SOURCE=3>
+                )
+            else()
+                add_compile_options(
+                    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-U_FORTIFY_SOURCE>
+                    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-D_FORTIFY_SOURCE=2>
+                )
+            endif()
+            add_link_options(-Wl,-z,relro,-z,now)
+        endif()
     endif()
 
     if(ENABLE_WERROR)

@@ -569,6 +569,7 @@ macro(parse_object object)
         get_json_element("${object}" name name "${JSON_NAME}")
         get_json_element("${object}" extension extension "tar.zst")
         get_json_element("${object}" raw_disabled disabled_platforms)
+        get_json_element("${object}" raw_hashes hashes)
 
         if(raw_disabled)
             array_to_list("${raw_disabled}"
@@ -691,6 +692,11 @@ function(AddJsonPackage)
     endif()
 
     if(ci)
+        set(CI_HASHES_ARGS "")
+        if(DEFINED raw_hashes)
+            set(CI_HASHES_ARGS HASHES_JSON "${raw_hashes}")
+        endif()
+
         AddCIPackage(
             VERSION "${version}"
             NAME "${name}"
@@ -701,6 +707,7 @@ function(AddJsonPackage)
 
             GIT_HOST "${git_host}"
 
+            ${CI_HASHES_ARGS}
             ${EXTRA_ARGS})
     else()
         if (NOT DEFINED JSON_FORCE_BUNDLED_PACKAGE)
@@ -967,7 +974,8 @@ function(AddCIPackage)
         PACKAGE
         EXTENSION
         GIT_HOST
-        PKGNAME)
+        PKGNAME
+        HASHES_JSON)
 
     set(multiValueArgs DISABLED_PLATFORMS)
 
@@ -1069,9 +1077,30 @@ function(AddCIPackage)
         get_cache_path(${ARTIFACT_PACKAGE} "${ci_custom_key}" ci_cache_path)
         needs_refetch("${ci_cache_path}" "none" ci_cache_invalid)
 
-        if (ci_cache_invalid)
-            # download sha512sum file
-            # TODO: CI pkgs
+        set(pinned_hash "")
+        if (DEFINED PKG_ARGS_HASHES_JSON AND NOT "${PKG_ARGS_HASHES_JSON}" STREQUAL "")
+            string(JSON pinned_hash ERROR_VARIABLE pinned_hash_err
+                GET "${PKG_ARGS_HASHES_JSON}" "${pkgname}")
+            if (pinned_hash_err)
+                string(JSON pinned_hash ERROR_VARIABLE pinned_hash_err
+                    GET "${PKG_ARGS_HASHES_JSON}" "${ARTIFACT}")
+            endif()
+            if (pinned_hash_err)
+                cpm_utils_message(FATAL_ERROR
+                    "${ARTIFACT_NAME}: No pinned SHA-512 hash for '${pkgname}' (${ARTIFACT}) in cpmfile.json")
+            endif()
+            string(STRIP "${pinned_hash}" pinned_hash)
+            string(LENGTH "${pinned_hash}" pinned_hash_len)
+            if (NOT pinned_hash_len EQUAL 128 OR NOT pinned_hash MATCHES "^[0-9a-fA-F]+$")
+                cpm_utils_message(FATAL_ERROR
+                    "${ARTIFACT_NAME}: Invalid pinned SHA-512 hash for '${pkgname}': '${pinned_hash}'")
+            endif()
+        endif()
+
+        if (NOT "${pinned_hash}" STREQUAL "")
+            set(sha512sum_hash "${pinned_hash}")
+        elseif (ci_cache_invalid)
+            # Legacy fallback only when a CI package omits a pinned hashes map in cpmfile.json.
             set(sha512sum_url
                 "https://${ARTIFACT_GIT_HOST}/${ARTIFACT_REPO}/releases/download/${ARTIFACT_VERSION}/${ARTIFACT}.sha512sum")
             set(sha512sum_file
@@ -1110,67 +1139,4 @@ function(AddCIPackage)
         cpm_utils_message(FATAL_ERROR "${ARTIFACT_NAME}:"
             "Unsupported platform ${pkgname} for CI package")
     endif()
-endfunction()
-
-# Utility function for Qt
-function(AddQt repo version)
-    if (NOT DEFINED repo)
-        message(FATAL_ERROR "[CPMUtil] AddQt: repo is required")
-    endif()
-
-    if (NOT DEFINED version)
-        message(FATAL_ERROR "[CPMUtil] AddQt: version is required")
-    endif()
-
-    # TODO: update Qt
-    if (MSVC)
-        set(platname windows)
-    elseif(MINGW)
-        set(platname mingw)
-    elseif(ANDROID)
-        set(platname android)
-    elseif(LINUX)
-        set(platname linux)
-    elseif(IOS)
-        set(platname ios)
-    elseif(APPLE)
-        set(platname macos)
-    else()
-        cpm_utils_message(WARNING
-            "Unsupported platform ${CMAKE_SYSTEM_NAME} for CI packages")
-    endif()
-
-    if (APPLE AND NOT IOS)
-        set(archname universal)
-    elseif((WIN32 OR LINUX) AND CPMUTIL_AMD64)
-        set(archname amd64)
-    elseif(WIN32 AND CPMUTIL_ARM64)
-        set(archname arm64)
-    elseif((IOS OR LINUX OR ANDROID) AND CPMUTIL_ARM64)
-        set(archname aarch64)
-    elseif(ANDROID AND CPMUTIL_AMD64)
-        set(archname x86_64)
-    else()
-        cpm_utils_message(WARNING
-            "Unsupported platform/arch combo for CI packages")
-    endif()
-
-    if (DEFINED platname AND DEFINED archname)
-        set(pkgname ${platname}-${archname})
-    endif()
-
-    AddCIPackage(
-        NAME qt
-        PACKAGE Qt6
-        VERSION ${version}
-        REPO ${repo}
-        DISABLED_PLATFORMS
-            android-x86_64 android-aarch64
-        MODULE_PATH
-        PKGNAME ${pkgname})
-
-    find_package(Qt6 REQUIRED PATHS ${Qt6_SOURCE_DIR} NO_DEFAULT_PATH)
-
-    Propagate(CMAKE_PREFIX_PATH)
-    Propagate(Qt6_SOURCE_DIR)
 endfunction()

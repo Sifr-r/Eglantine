@@ -11,6 +11,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/split_write_tracker.h"
+#ifdef EGLANTINE_CORE_NX2
+#include "video_core/gpu_split.h"
+#endif
 
 namespace {
 
@@ -220,3 +223,45 @@ TEST_CASE("Split write tracker matches a model of every queued entry",
         }
     }
 }
+
+#ifdef EGLANTINE_CORE_NX2
+namespace VideoCommon {
+struct GpuSplitAsyncWriteTestAccess {
+    static void SetWritePosition(GpuSplit& split, u64 position) {
+        split.write_position = position;
+    }
+    static bool AnyAsyncWrite(const GpuSplit& split) {
+        return split.any_async_write;
+    }
+};
+} // namespace VideoCommon
+
+TEST_CASE("GpuSplit async write tracking guards zero-size and overflowing ranges",
+          "[video_core][split_writes][gpu_split]") {
+    VideoCommon::GpuSplit split;
+    VideoCommon::GpuSplitAsyncWriteTestAccess::SetWritePosition(split, 42);
+
+    // Zero-size ranges at address 0 must not underflow (begin + size - 1) or mark async writes.
+    split.NoteAsyncWrite(0, 0);
+    CHECK_FALSE(VideoCommon::GpuSplitAsyncWriteTestAccess::AnyAsyncWrite(split));
+    CHECK(split.HasAsyncWrite(0, 0) == 0);
+
+    // Record a real async write, then verify zero-size queries still return 0.
+    split.NoteAsyncWrite(0x1000, 16);
+    CHECK(VideoCommon::GpuSplitAsyncWriteTestAccess::AnyAsyncWrite(split));
+    CHECK(split.HasAsyncWrite(0x1000, 16) == 42);
+    CHECK(split.HasAsyncWrite(0x1000, 0) == 0);
+    CHECK(split.HasAsyncWrite(0, 0) == 0);
+
+    // Overflowing (begin + size - 1) near UINT64_MAX must clamp cleanly without wrapping.
+    VideoCommon::GpuSplitAsyncWriteTestAccess::SetWritePosition(split, 77);
+    split.NoteAsyncWrite(~u64{0} - 8, 32);
+    CHECK(split.HasAsyncWrite(~u64{0} - 4, 16) == 77);
+
+    // Huge ranges covering all buckets must complete in bounded time.
+    VideoCommon::GpuSplitAsyncWriteTestAccess::SetWritePosition(split, 99);
+    split.NoteAsyncWrite(0, ~u64{0});
+    CHECK(split.HasAsyncWrite(0x12340, 16) == 99);
+    CHECK(split.HasAsyncWrite(0, ~u64{0}) == 99);
+}
+#endif

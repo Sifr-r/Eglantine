@@ -379,20 +379,49 @@ std::string Server::Url() const {
     return fmt::format("http://{}:{}/mcp", config.bind_address, config.port);
 }
 
-bool Server::IsAuthorized(const httplib::Request& req, httplib::Response& res) const {
+bool Server::ConstantTimeEquals(std::string_view actual, std::string_view expected) noexcept {
+    if (expected.empty()) {
+        return actual.empty();
+    }
+    volatile u8 diff = static_cast<u8>(actual.size() != expected.size());
+    const size_t actual_len = actual.size();
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const u8 ca = actual_len != 0 ? static_cast<u8>(actual[i % actual_len]) : 0;
+        const u8 cb = static_cast<u8>(expected[i]);
+        diff = static_cast<u8>(diff | static_cast<u8>(ca ^ cb));
+    }
+    return diff == 0;
+}
+
+bool Server::CheckRequestAuthorization(const httplib::Request& req, std::string_view bearer_token,
+                                       int& status_out) {
     if (!Protocol::IsAllowedHost(req.get_header_value("Host"))) {
-        res.status = 403;
+        status_out = 403;
         return false;
     }
     if (const auto origin = req.get_header_value("Origin");
         !origin.empty() && !Protocol::IsAllowedOrigin(origin)) {
-        res.status = 403;
+        status_out = 403;
         return false;
     }
-    if (!config.bearer_token.empty() &&
-        req.get_header_value("Authorization") != "Bearer " + config.bearer_token &&
-        req.get_param_value("token") != config.bearer_token) {
-        res.status = 401;
+    if (!bearer_token.empty()) {
+        const std::string auth = req.get_header_value("Authorization");
+        constexpr std::string_view prefix = "Bearer ";
+        if (auth.size() < prefix.size() ||
+            std::string_view{auth}.substr(0, prefix.size()) != prefix ||
+            !ConstantTimeEquals(std::string_view{auth}.substr(prefix.size()), bearer_token)) {
+            status_out = 401;
+            return false;
+        }
+    }
+    status_out = 200;
+    return true;
+}
+
+bool Server::IsAuthorized(const httplib::Request& req, httplib::Response& res) const {
+    int status = 200;
+    if (!CheckRequestAuthorization(req, config.bearer_token, status)) {
+        res.status = status;
         return false;
     }
     return true;
@@ -684,6 +713,13 @@ std::string Server::Start() {
     http_thread = std::thread([this] { http->listen_after_bind(); });
     // Discovery file so scripts find a running instance (never contains the token).
     WriteDiscoveryFile();
+    if (config.bearer_token.empty()) {
+        LOG_WARNING(
+            Debug_MCP,
+            "MCP server started without a bearer token (mcp_token is empty): any local process "
+            "can access {}{}",
+            Url(), writes_allowed.load() ? " including state-changing write tools" : "");
+    }
     timeline.Push(EventKind::State, 0, "mcp", "MCP server listening on " + Url());
     LOG_INFO(Debug_MCP, "MCP server listening on {}", Url());
     return {};

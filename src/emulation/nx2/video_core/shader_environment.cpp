@@ -1262,13 +1262,23 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
 u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     u32 value{};
     if (snapshot) {
+        ASSERT(cbuf_index < snapshot->const_buffers.size());
+        if (cbuf_index >= snapshot->const_buffers.size()) {
+            return 0;
+        }
         const auto& cbuf{snapshot->const_buffers[cbuf_index]};
         ASSERT(cbuf.enabled);
-        if (cbuf_offset < cbuf.size) {
+        if (cbuf.enabled && cbuf_offset < cbuf.size &&
+            cbuf.bytes.size() >= static_cast<size_t>(cbuf_offset) + sizeof(value)) {
             std::memcpy(&value, cbuf.bytes.data() + cbuf_offset, sizeof(value));
         }
     } else {
-        const auto& cbuf{maxwell3d->state.shader_stages[stage_index].const_buffers[cbuf_index]};
+        const auto& const_buffers{maxwell3d->state.shader_stages[stage_index].const_buffers};
+        ASSERT(cbuf_index < const_buffers.size());
+        if (cbuf_index >= const_buffers.size()) {
+            return 0;
+        }
+        const auto& cbuf{const_buffers[cbuf_index]};
         ASSERT(cbuf.enabled);
         if (cbuf_offset < cbuf.size) {
             value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
@@ -1559,13 +1569,21 @@ u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     u32 value{};
     if (snapshot) {
         ASSERT(cbuf_index < snapshot->const_buffers.size());
+        if (cbuf_index >= snapshot->const_buffers.size()) {
+            return 0;
+        }
         const auto& cbuf{snapshot->const_buffers[cbuf_index]};
         ASSERT(cbuf.enabled);
-        if (cbuf_offset < cbuf.size) {
+        if (cbuf.enabled && cbuf_offset < cbuf.size &&
+            cbuf.bytes.size() >= static_cast<size_t>(cbuf_offset) + sizeof(value)) {
             std::memcpy(&value, cbuf.bytes.data() + cbuf_offset, sizeof(value));
         }
     } else {
         const auto& qmd{kepler_compute->launch_description};
+        ASSERT(cbuf_index < qmd.const_buffer_config.size());
+        if (cbuf_index >= qmd.const_buffer_config.size()) {
+            return 0;
+        }
         ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
         const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
         if (cbuf_offset < cbuf.size) {

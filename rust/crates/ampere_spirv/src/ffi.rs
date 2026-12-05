@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! C99 / C++20 ABI layer matching `rust/include/eglantine_ampere_spirv.h`.
+//!
+//! Panic policy: `[profile.release]` in `rust/Cargo.toml` explicitly keeps `panic = "unwind"`
+//! so every `extern "C"` entrypoint below can intercept internal panics with `catch_unwind`
+//! and return `-1` (allowing the C++ Vulkan pipeline cache to fall back cleanly to Maxwell
+//! instead of terminating the emulator). Rust's `extern "C"` ABI additionally guarantees an
+//! abort on any uncaught unwind.
 
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -452,9 +458,41 @@ impl Default for EglSpirvCompileOutput {
 }
 
 const _: () = {
+    assert!(std::mem::size_of::<EglAmpereInstruction>() == 16);
     assert!(std::mem::size_of::<EglSpirvCoopLayout>() == 60);
     assert!(std::mem::size_of::<EglSpirvProfile>() == 120);
     assert!(std::mem::size_of::<EglSpirvBindings>() == 28);
+    assert!(std::mem::size_of::<EglSpirvCbufEntry>() == 12);
+    assert!(std::mem::size_of::<EglSpirvTextureTypeEntry>() == 8);
+    assert!(std::mem::size_of::<EglSpirvTextureFormatEntry>() == 8);
+    assert!(std::mem::size_of::<EglSpirvStoragePtrEntry>() == 16);
+    assert!(std::mem::size_of::<EglSpirvCbufReplaceEntry>() == 12);
+    assert!(std::mem::size_of::<EglSpirvCbufDescriptor>() == 8);
+    assert!(std::mem::size_of::<EglSpirvSsboDescriptor>() == 20);
+    assert!(std::mem::size_of::<EglSpirvTextureBufferDescriptor>() == 40);
+    assert!(std::mem::size_of::<EglSpirvImageBufferDescriptor>() == 28);
+    assert!(std::mem::size_of::<EglSpirvTextureDescriptor>() == 44);
+    assert!(std::mem::size_of::<EglSpirvImageDescriptor>() == 32);
+
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert!(std::mem::size_of::<EglSpirvCompileInput>() == 400);
+        assert!(std::mem::offset_of!(EglSpirvCompileInput, code) == 96);
+        assert!(std::mem::offset_of!(EglSpirvCompileInput, cbufs) == 168);
+        assert!(std::mem::offset_of!(EglSpirvCompileInput, profile) == 248);
+        assert!(std::mem::offset_of!(EglSpirvCompileInput, bindings) == 368);
+
+        assert!(std::mem::size_of::<EglShaderInfoSummary>() == 1672);
+        assert!(std::mem::offset_of!(EglShaderInfoSummary, constant_buffer_descriptors) == 168);
+        assert!(std::mem::offset_of!(EglShaderInfoSummary, storage_buffer_descriptors) == 320);
+        assert!(std::mem::offset_of!(EglShaderInfoSummary, texture_buffer_descriptors) == 1608);
+        assert!(std::mem::offset_of!(EglShaderInfoSummary, image_descriptor_count) == 1664);
+
+        assert!(std::mem::size_of::<EglSpirvCompileOutput>() == 1752);
+        assert!(std::mem::offset_of!(EglSpirvCompileOutput, error) == 32);
+        assert!(std::mem::offset_of!(EglSpirvCompileOutput, updated_bindings) == 48);
+        assert!(std::mem::offset_of!(EglSpirvCompileOutput, info) == 80);
+    }
 };
 
 #[inline]
@@ -556,6 +594,9 @@ fn convert_bindings(b: &EglSpirvBindings) -> Bindings {
 
 unsafe fn parse_owned_input(input: &EglSpirvCompileInput) -> Result<OwnedCompileInput, &'static str> {
     let stage = Stage::from_u32(input.stage).ok_or("invalid shader stage")?;
+    if input.local_memory_size > crate::spirv_emit::MAX_LOCAL_MEMORY_BYTES {
+        return Err("local_memory_size exceeds maximum supported limit (4 MiB)");
+    }
     let code_raw =
         unsafe { checked_slice(input.code, input.code_count) }.ok_or("invalid shader code slice")?;
     let code = code_raw

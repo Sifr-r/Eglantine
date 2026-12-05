@@ -3,8 +3,10 @@
 
 #include "yuzu_cmd/core_dispatch.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -310,12 +312,88 @@ DispatchResult SpawnSiblingNx2(int argc, char* const argv[], const wchar_t* cons
         }
     }
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
+    constexpr DWORD kStdHandleIds[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    std::vector<HANDLE> inherited_handles;
+    inherited_handles.reserve(3);
+    for (const DWORD std_id : kStdHandleIds) {
+        HANDLE handle = GetStdHandle(std_id);
+        if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        DWORD handle_flags = 0;
+        if (!GetHandleInformation(handle, &handle_flags) ||
+            (handle_flags & HANDLE_FLAG_INHERIT) == 0) {
+            continue;
+        }
+        if (std::find(inherited_handles.begin(), inherited_handles.end(), handle) ==
+            inherited_handles.end()) {
+            inherited_handles.push_back(handle);
+        }
+    }
+
+    STARTUPINFOEXW si_ex{};
+    si_ex.StartupInfo.cb = sizeof(STARTUPINFOW);
+    DWORD flags = job != nullptr ? CREATE_SUSPENDED : 0;
+    BOOL inherit_handles = FALSE;
+
+    std::vector<std::uintptr_t> attr_storage;
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = nullptr;
+    struct AttrListGuard {
+        LPPROC_THREAD_ATTRIBUTE_LIST* list;
+        ~AttrListGuard() {
+            if (list != nullptr && *list != nullptr) {
+                DeleteProcThreadAttributeList(*list);
+            }
+        }
+    } attr_guard{&attr_list};
+
+    if (!inherited_handles.empty()) {
+        SIZE_T attr_size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+        if (attr_size == 0) {
+            const DWORD err = GetLastError();
+            if (job != nullptr) {
+                CloseHandle(job);
+            }
+            return {false, 1,
+                    fmt::format("Failed to size process attribute list for {} (Win32 error {})",
+                                Common::FS::PathToUTF8String(self_path), err)};
+        }
+        attr_storage.resize((attr_size + sizeof(std::uintptr_t) - 1) / sizeof(std::uintptr_t));
+        auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
+        if (!InitializeProcThreadAttributeList(list, 1, 0, &attr_size)) {
+            const DWORD err = GetLastError();
+            if (job != nullptr) {
+                CloseHandle(job);
+            }
+            return {
+                false, 1,
+                fmt::format("Failed to initialize process attribute list for {} (Win32 error {})",
+                            Common::FS::PathToUTF8String(self_path), err)};
+        }
+        attr_list = list;
+        if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       inherited_handles.data(),
+                                       inherited_handles.size() * sizeof(HANDLE), nullptr,
+                                       nullptr)) {
+            const DWORD err = GetLastError();
+            if (job != nullptr) {
+                CloseHandle(job);
+            }
+            return {false, 1,
+                    fmt::format("Failed to restrict inherited handles for {} (Win32 error {})",
+                                Common::FS::PathToUTF8String(self_path), err)};
+        }
+        si_ex.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+        si_ex.lpAttributeList = attr_list;
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+        inherit_handles = TRUE;
+    }
+
+    std::fflush(nullptr);
     PROCESS_INFORMATION pi{};
-    const DWORD flags = job != nullptr ? CREATE_SUSPENDED : 0;
-    if (!CreateProcessW(self_path.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags, nullptr,
-                        nullptr, &si, &pi)) {
+    if (!CreateProcessW(self_path.c_str(), cmdline.data(), nullptr, nullptr, inherit_handles, flags,
+                        nullptr, nullptr, &si_ex.StartupInfo, &pi)) {
         const DWORD err = GetLastError();
         if (job != nullptr) {
             CloseHandle(job);

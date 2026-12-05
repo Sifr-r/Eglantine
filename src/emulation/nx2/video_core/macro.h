@@ -35,6 +35,7 @@ class Maxwell3D;
 
 namespace Macro {
 constexpr std::size_t NUM_MACRO_REGISTERS = 8;
+constexpr std::size_t MAX_CODE_SIZE = 0x10000;
 enum class Operation : u32 {
     ALU = 0,
     AddImmediate = 1,
@@ -237,7 +238,10 @@ struct MacroEngine {
             ++native_code_generation;
             return;
         }
-        uploaded_macro_code[method].push_back(data);
+        auto& code = uploaded_macro_code[method];
+        if (code.size() < Macro::MAX_CODE_SIZE) {
+            code.push_back(data);
+        }
     }
     /// Clears the code associated with a method: for Turing macros, sets where the
     /// next upload writes (word offset = instruction index * 3, clamped to the RAM

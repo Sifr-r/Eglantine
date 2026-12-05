@@ -405,8 +405,15 @@ private:
         u64 map_serial{};
         bool decodes_srgb{};
     };
+    struct NativeImageHandlesCacheEntry {
+        u64 map_serial{};
+        std::pair<std::vector<u32>, std::vector<u32>> handles;
+    };
     std::unordered_map<GPUVAddr, RejectedComputeProgram> rejected_compute_programs;
     std::unordered_map<GPUVAddr, NativeSrgbCacheEntry> native_srgb_cache;
+    std::unordered_map<GPUVAddr, NativeImageHandlesCacheEntry> native_image_handles_cache;
+    GPUVAddr starfox_scene_cached_address{};
+    u32 starfox_scene_cached_index{};
     std::set<std::tuple<GPUVAddr, GPUVAddr, GPUVAddr>> logged_native_network_copies;
     u64 seen_unreject_epoch{}; ///< Nx2Debug::UnrejectEpoch when the map was last valid
     bool ProcessNativeMethod(Core::System& system, u32 method, u32 argument, bool is_last_call);
