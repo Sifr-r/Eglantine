@@ -337,6 +337,13 @@ TEST_CASE("Cold direct SM86 compute discovery and compilation run with zero Lowe
 
 TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at most once",
           "[video_core][ampere-lazy-lowering]") {
+#ifdef _WIN32
+    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
+    SCOPE_EXIT { _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", ""); };
+#else
+    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
+    SCOPE_EXIT { unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK"); };
+#endif
     LazyLoweringTestFixture fix;
     const std::array direct_cs{ExitInsn};
     const std::array fallback_cs{ConstantLeaHiInsn, ExitInsn};
@@ -454,7 +461,19 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
     // Disabling direct SM86 and native IR dynamically forces lazy lowering even on eligible compute stages.
     Vulkan::SetDirectSm86EnabledOverride(false);
     Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
-    SCOPE_EXIT { Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt); };
+#ifdef _WIN32
+    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
+    SCOPE_EXIT {
+        _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "");
+        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
+    };
+#else
+    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
+    SCOPE_EXIT {
+        unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
+        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
+    };
+#endif
     ComputeEnvironment disabled_direct_env{fix.compute, fix.memory,
                                            fix.MappedBase + fix.DirectComputeOffset, 0};
     CHECK(LowerToMaxwellInvocationCount() == 2);
@@ -568,7 +587,19 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
 
     Vulkan::SetDirectSm86EnabledOverride(false);
     Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
-    SCOPE_EXIT { Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt); };
+#ifdef _WIN32
+    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
+    SCOPE_EXIT {
+        _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "");
+        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
+    };
+#else
+    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
+    SCOPE_EXIT {
+        unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
+        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
+    };
+#endif
     ResetLowerToMaxwellInvocationCount();
     pools.ReleaseContents();
     const auto warm_fallback = Vulkan::CompileComputeStageWithLazyFallback(

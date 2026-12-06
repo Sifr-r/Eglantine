@@ -209,15 +209,21 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x202:
     case 0x802:
     case 0xa02:
+    case 0xc02:
     case 0x282:
     case 0x882:
     case 0xa82:
+    case 0xc82:
+    case 0x2bd:
+    case 0x2be:
+    case 0x2bf:
     case 0x2c2:
         return TranslateMov(insn, opcode, guard);
 
     case 0x207:
     case 0x807:
     case 0xa07:
+    case 0xc07:
     case 0x287:
     case 0x887:
     case 0xa87:
@@ -254,14 +260,22 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0xa25:
     case 0x425:
     case 0x625:
+    case 0x226:
+    case 0x227:
+    case 0x827:
+    case 0xa27:
     case 0x2a4:
+    case 0x4a4:
     case 0x8a4:
     case 0xaa4:
+    case 0x2a5:
+    case 0x8a5:
         return TranslateImad(insn, opcode, guard);
 
     case 0x211:
     case 0x811:
     case 0xa11:
+    case 0xc11:
     case 0x291:
     case 0x891:
     case 0xa91:
@@ -270,6 +284,7 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x212:
     case 0x812:
     case 0xa12:
+    case 0xc12:
     case 0x292:
     case 0x892:
     case 0xa92:
@@ -278,8 +293,10 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x219:
     case 0x819:
     case 0xa19:
+    case 0xc19:
     case 0x419:
     case 0x299:
+    case 0x499:
     case 0x899:
     case 0xa99:
         return TranslateShf(insn, opcode, guard);
@@ -287,6 +304,7 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x20c:
     case 0x80c:
     case 0xa0c:
+    case 0xc0c:
     case 0x28c:
     case 0x88c:
     case 0xa8c:
@@ -295,24 +313,29 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x217:
     case 0x817:
     case 0xa17:
+    case 0xc17:
     case 0x213:
     case 0x813:
     case 0xa13:
+    case 0xc13:
     case 0x309:
     case 0x909:
     case 0xb09:
+    case 0xd09:
     case 0x301:
     case 0x901:
     case 0xb01:
     case 0x300:
     case 0x900:
     case 0xb00:
+    case 0xd00:
     case 0x21a:
     case 0x81a:
     case 0xa1a:
     case 0x216:
     case 0x816:
     case 0xa16:
+    case 0x896:
         return TranslateIntMisc(insn, opcode, guard);
 
     case 0x81c:
@@ -329,6 +352,7 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x820:
     case 0xa20:
     case 0xc20:
+    case 0x822:
     case 0x223:
     case 0x823:
     case 0xa23:
@@ -343,11 +367,19 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x208:
     case 0x808:
     case 0xa08:
+    case 0xc08:
+    case 0x20a:
+    case 0x80a:
+    case 0xa0a:
+    case 0xc0a:
+    case 0x307:
+    case 0xb07:
         return TranslateFloatAlu(insn, opcode, guard);
 
     case 0x20b:
     case 0x80b:
     case 0xa0b:
+    case 0xc0b:
         return TranslateFsetp(insn, opcode, guard);
 
     case 0x308:
@@ -358,15 +390,28 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x306:
     case 0x906:
     case 0xb06:
+    case 0xd06:
     case 0x305:
     case 0x905:
     case 0xb05:
+    case 0xd05:
     case 0x304:
     case 0x904:
     case 0xb04:
+    case 0x23e:
+    case 0xa3e:
+    case 0x243:
+    case 0x245:
+    case 0x845:
+    case 0xa45:
+    case 0xc45:
+    case 0x311:
+    case 0x312:
         return TranslateConvert(insn, opcode, guard);
 
     case 0x230:
+    case 0x430:
+    case 0x630:
     case 0x830:
     case 0xa30:
     case 0x232:
@@ -377,6 +422,14 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0xa31:
     case 0x431:
     case 0x631:
+    case 0x233:
+    case 0x433:
+    case 0x633:
+    case 0x234:
+    case 0x434:
+    case 0x634:
+    case 0x240:
+    case 0x840:
         return TranslateHalfAlu(insn, opcode, guard);
 
     case 0x381:
@@ -405,6 +458,47 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x98e:
         return TranslateGlobalRed(insn, guard);
 
+    case 0xb60:
+    case 0xf60:
+    case 0x361:
+        return TranslateTex(insn, opcode, guard);
+    case 0xb66:
+    case 0xf66:
+    case 0x367:
+        return TranslateTld(insn, opcode, guard);
+    case 0xb63:
+    case 0xf63:
+        return TranslateTld4(insn, opcode, guard);
+    case 0xb6f:
+    case 0x370:
+        return TranslateTxq(insn, opcode, guard);
+    case 0xb6c:
+    case 0xf6c:
+        return TranslateTxd(insn, opcode, guard);
+    case 0xb69:
+    case 0xf69:
+    case 0x36a:
+        return TranslateTmml(insn, opcode, guard);
+    case 0xb97:
+        return TranslateSuld(insn, opcode, guard);
+    case 0xb9b:
+        return TranslateSust(insn, opcode, guard);
+    case 0x593:
+        return TranslateSuatom(insn, opcode, guard);
+    case 0x59f:
+        return TranslateSured(insn, opcode, guard);
+
+    case 0x23c:
+        return TranslateHmma(insn, opcode, guard);
+    case 0x83b:
+        return TranslateLdsm(insn, opcode, guard);
+    case 0x23a:
+        return TranslateMovm(insn, opcode, guard);
+    case 0xfae:
+        return TranslateLdgsts(insn, opcode, guard);
+    case 0x9af:
+        return TranslateLdgdepbar(insn, opcode, guard);
+
     case 0x321:
     case 0x322:
         return TranslateAttribute(insn, opcode, guard);
@@ -417,10 +511,32 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x923:
     case 0x927:
         return TranslateIsbe(insn, opcode, guard);
+    case 0x34e:
+    case 0x357:
+    case 0x957:
+        return TranslateGeometry(insn, opcode, guard);
 
+    case 0x803:
+        return TranslateP2r(insn, opcode, guard);
+    case 0x804:
+        return TranslateR2p(insn, opcode, guard);
+    case 0x883:
+        return TranslateUp2ur(insn, opcode, guard);
+    case 0x3c2:
+        return TranslateR2ur(insn, opcode, guard);
     case 0x806:
+    case 0x886:
         return TranslateVote(insn, guard);
+    case 0x3a1:
+        return TranslateMatchAll(insn, opcode, guard);
+    case 0x3c4:
+        return TranslateRedux(insn, opcode, guard);
+    case 0x80d:
+        return TranslateCsmtest(insn, opcode, guard);
     case 0x389:
+    case 0x589:
+    case 0x989:
+    case 0xf89:
         return TranslateShfl(insn, guard);
 
     default:

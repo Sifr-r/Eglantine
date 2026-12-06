@@ -138,6 +138,11 @@ constexpr u32 CACHE_VERSION = 37;
 static_assert(CACHE_VERSION == VideoCommon::ShaderWarm::WarmCacheVersion,
               "Shader precache files use the pipeline cache version");
 
+bool AllowMaxwellFallback() noexcept {
+    const char* const value = std::getenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
+    return value != nullptr && value[0] == '1';
+}
+
 void EnsureEnvironmentLowered(Shader::Environment& env, bool has_generic_envs) {
     if (has_generic_envs) {
         static_cast<GenericEnvironment&>(env).EnsureLoweredNative();
@@ -158,13 +163,42 @@ void EnsureEnvironmentLowered(Shader::Environment& env, bool has_generic_envs) {
             if (native_res.program.has_value()) {
                 return std::move(*native_res.program);
             }
+            if (!AllowMaxwellFallback()) {
+                LOG_ERROR(Render_Vulkan,
+                          "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): "
+                          "{}",
+                          static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
+                          native_res.fallback_opcode, native_res.fallback_reason);
+                throw Shader::RuntimeError(
+                    "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): {}",
+                    static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
+                    native_res.fallback_opcode, native_res.fallback_reason);
+            }
             LOG_DEBUG(Render_Vulkan,
                       "Native SM86 IR fallback (offset={:#x}, op={:#x}): {}",
                       native_res.fallback_offset, native_res.fallback_opcode,
                       native_res.fallback_reason);
+        } else if (!AllowMaxwellFallback()) {
+            LOG_ERROR(Render_Vulkan,
+                      "Native SM86 IR translation failed (stage={}): empty native instruction "
+                      "stream",
+                      static_cast<u32>(env.ShaderStage()));
+            throw Shader::RuntimeError(
+                "Native SM86 IR translation failed (stage={}): empty native instruction stream",
+                static_cast<u32>(env.ShaderStage()));
         }
     }
     if (raw_env.IsNativeProgram()) {
+        if (!AllowMaxwellFallback()) {
+            LOG_ERROR(Render_Vulkan,
+                      "Native SM86 Maxwell fallback is disabled (stage={}); set "
+                      "EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                      static_cast<u32>(env.ShaderStage()));
+            throw Shader::RuntimeError(
+                "Native SM86 Maxwell fallback is disabled (stage={}); set "
+                "EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                static_cast<u32>(env.ShaderStage()));
+        }
         EnsureEnvironmentLowered(raw_env, has_generic_envs);
     }
     Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, cfg_offset, is_vertex_a};
@@ -646,6 +680,19 @@ DirectSm86CompileResult CompileComputeStageImpl(
                     pools.inst, pools.block, env, native_code, host_info);
                 if (native_res.program.has_value()) {
                     maybe_program = std::move(*native_res.program);
+                } else if (!AllowMaxwellFallback()) {
+                    LOG_ERROR(Render_Vulkan,
+                              "Native SM86 IR compute translation failed (hash={:#016x}, "
+                              "stage={}, offset={:#x}, op={:#x}): {}",
+                              unique_hash, static_cast<u32>(env.ShaderStage()),
+                              native_res.fallback_offset, native_res.fallback_opcode,
+                              native_res.fallback_reason);
+                    throw Shader::RuntimeError(
+                        "Native SM86 IR compute translation failed (hash={:#016x}, stage={}, "
+                        "offset={:#x}, op={:#x}): {}",
+                        unique_hash, static_cast<u32>(env.ShaderStage()),
+                        native_res.fallback_offset, native_res.fallback_opcode,
+                        native_res.fallback_reason);
                 } else {
                     LOG_DEBUG(Render_Vulkan,
                               "Native SM86 IR compute fallback (offset={:#x}, op={:#x}): {}",
@@ -655,6 +702,16 @@ DirectSm86CompileResult CompileComputeStageImpl(
             }
         }
         if (!maybe_program.has_value()) {
+            if (env.IsNativeProgram() && !AllowMaxwellFallback()) {
+                LOG_ERROR(Render_Vulkan,
+                          "Native SM86 compute Maxwell fallback is disabled (hash={:#016x}, "
+                          "stage={}); set EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                          unique_hash, static_cast<u32>(env.ShaderStage()));
+                throw Shader::RuntimeError(
+                    "Native SM86 compute Maxwell fallback is disabled (hash={:#016x}, stage={}); "
+                    "set EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                    unique_hash, static_cast<u32>(env.ShaderStage()));
+            }
             env.EnsureLoweredNative();
             Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};
             maybe_program = TranslateProgram(pools.inst, pools.block, env, cfg, host_info);

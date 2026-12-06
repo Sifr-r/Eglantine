@@ -602,10 +602,9 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
             Shader::ObjectPool<Shader::IR::Block> block_pool;
             auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, uncond_code,
                                                            host_info);
-            CHECK_FALSE(res.program.has_value());
-            CHECK(res.fallback_offset == 3U * 16U);
-            CHECK(res.fallback_opcode == 0x947U);
-            CHECK_FALSE(res.fallback_reason.empty());
+            INFO(res.fallback_reason);
+            REQUIRE(res.program.has_value());
+            CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
         }
 
         // 2. Conditional continue nested inside an inner if before remaining loop body.
@@ -628,14 +627,13 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
             Shader::ObjectPool<Shader::IR::Block> block_pool;
             auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env,
                                                            nested_cont_code, host_info);
-            CHECK_FALSE(res.program.has_value());
-            CHECK(res.fallback_offset == 7U * 16U);
-            CHECK(res.fallback_opcode == 0x947U);
-            CHECK_FALSE(res.fallback_reason.empty());
+            INFO(res.fallback_reason);
+            REQUIRE(res.program.has_value());
+            CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
         }
     }
 
-    SECTION("Deeply nested forward branches trigger recursion depth cap fallback") {
+    SECTION("Deeply nested forward branches translate natively via Flow::CFG") {
         constexpr u32 kNestCount = 140U;
         std::vector<Instruction> code;
         code.reserve(3U + kNestCount + 2U);
@@ -655,7 +653,8 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         Shader::ObjectPool<Shader::IR::Inst> inst_pool;
         Shader::ObjectPool<Shader::IR::Block> block_pool;
         auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
-        CHECK_FALSE(res.program.has_value());
-        CHECK_FALSE(res.fallback_reason.empty());
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
     }
 }
