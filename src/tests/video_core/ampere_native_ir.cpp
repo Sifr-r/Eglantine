@@ -16,7 +16,7 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/program.h"
@@ -229,9 +229,8 @@ bool SpirvHasOpcode(const std::vector<u32>& words, spv::Op target) {
 
 } // namespace
 
-TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerToMaxwell",
+TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute directly to SPIR-V",
           "[video_core][ampere][ampere-native-ir]") {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
     const Shader::Profile profile = MakeTestProfile();
     const Shader::HostTranslateInfo host_info = MakeHostInfo();
 
@@ -249,7 +248,6 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
         INFO(res.fallback_reason);
         REQUIRE(res.program.has_value());
-        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
         Shader::RuntimeInfo rt;
         Shader::Backend::Bindings bindings;
@@ -274,7 +272,6 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
         INFO(res.fallback_reason);
         REQUIRE(res.program.has_value());
-        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
         Shader::RuntimeInfo rt;
         Shader::Backend::Bindings bindings;
@@ -303,7 +300,6 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
         INFO(res.fallback_reason);
         REQUIRE(res.program.has_value());
-        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
         CHECK_FALSE(res.program->info.storage_buffers_descriptors.empty());
 
         Shader::RuntimeInfo rt;
@@ -353,12 +349,8 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         CHECK_FALSE(res.fallback_reason.empty());
     }
 
-    SECTION("Default-on switches for Direct SM86 and Native Ampere IR") {
+    SECTION("Default-on switch for Direct SM86") {
         Vulkan::SetDirectSm86EnabledOverride(std::nullopt);
-        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
-        if (std::getenv("EDEN_NX2_NATIVE_IR") == nullptr) {
-            CHECK(Shader::Ampere::IsNativeAmpereIrEnabled());
-        }
 #ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
         if (std::getenv("EDEN_NX2_DIRECT_SM86") == nullptr) {
             CHECK(Vulkan::IsDirectSm86Enabled());
@@ -604,7 +596,6 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
                                                            host_info);
             INFO(res.fallback_reason);
             REQUIRE(res.program.has_value());
-            CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
         }
 
         // 2. Conditional continue nested inside an inner if before remaining loop body.
@@ -629,7 +620,6 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
                                                            nested_cont_code, host_info);
             INFO(res.fallback_reason);
             REQUIRE(res.program.has_value());
-            CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
         }
     }
 
@@ -655,6 +645,5 @@ TEST_CASE("Native SM86 IR compiles Vertex, Fragment, and Compute without LowerTo
         auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
         INFO(res.fallback_reason);
         REQUIRE(res.program.has_value());
-        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
     }
 }

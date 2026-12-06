@@ -137,8 +137,8 @@ void SetDirectSm86EnabledOverride(std::optional<bool> enabled) noexcept;
 /// Returns whether direct SM86-to-SPIR-V compilation currently supports `stage`.
 [[nodiscard]] bool DirectSm86SupportsStage(Shader::Stage stage) noexcept;
 
-/// Attempts direct SM86 SPIR-V compilation on a live ComputeEnvironment/GenericEnvironment before
-/// falling back lazily to LowerToMaxwell + Maxwell CFG/SPIR-V translation.
+/// Attempts Tier 1 direct SM86 SPIR-V compilation on a live ComputeEnvironment/GenericEnvironment
+/// before falling back to Tier 2 C++ native SM86 IR translation.
 [[nodiscard]] DirectSm86CompileResult CompileComputeStageWithLazyFallback(
     ShaderPools& pools, VideoCommon::GenericEnvironment& env, const Shader::Profile& profile,
     const Shader::HostTranslateInfo& host_info, u32 max_shared_memory = 0, u64 unique_hash = 0);

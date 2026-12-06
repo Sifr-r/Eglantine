@@ -16,7 +16,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/host_translate_info.h"
@@ -269,7 +269,6 @@ std::vector<u32> CompileToSpirv(CfgTestEnv& env) {
         Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, env.native_code, host_info);
     INFO(res.fallback_reason);
     REQUIRE(res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
     Shader::RuntimeInfo rt;
     Shader::Backend::Bindings bindings;
@@ -283,7 +282,6 @@ std::vector<u32> CompileToSpirv(CfgTestEnv& env) {
 
 TEST_CASE("Native SM86 CFG structurizer handles CALL/RET, BRX, loops, irreducible CF, and EXIT/KILL",
           "[video_core][ampere][ampere-native-ir][ampere-native-cfg]") {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
 
     SECTION("Subroutine CALL and RET with predicated CALL.REL.NOINC") {
         // 0: ALD R4, [a[0x80]]

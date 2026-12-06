@@ -16,7 +16,7 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
@@ -227,7 +227,6 @@ std::vector<u32> CompileAndVerify(TextureTestEnv& env, const Shader::Profile& pr
         Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, env.native_code, host_info);
     INFO(res.fallback_reason);
     REQUIRE(res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
     out_info = res.program->info;
 
     Shader::RuntimeInfo rt;
@@ -241,7 +240,6 @@ std::vector<u32> CompileAndVerify(TextureTestEnv& env, const Shader::Profile& pr
 
 TEST_CASE("Native SM86 IR translates texture and surface opcodes directly to SPIR-V",
           "[video_core][ampere][ampere-native-ir][ampere-native-texture]") {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
     const Shader::Profile profile = MakeTestProfile();
     const Shader::HostTranslateInfo host_info = MakeHostInfo();
 

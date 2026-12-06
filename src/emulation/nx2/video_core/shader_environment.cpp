@@ -34,15 +34,12 @@
 #include <ranges>
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
-#include "shader_recompiler/frontend/ampere/program_override.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
-#include "shader_recompiler/frontend/ampere/program_address_map.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_diag.h"
-#include "video_core/mkw_wave_workaround.h"
 #include "video_core/shader_environment.h"
 #include "video_core/texture_cache/format_lookup_table.h"
 #include "video_core/textures/texture.h"
@@ -151,13 +148,10 @@ bool TryUnpackNativeSm86Blob(std::span<const u64> words, LoweredNativeCode& out,
     out.native_compact_tensor = (flags & (1ULL << 2)) != 0;
     out_has_hle_engine_state = (flags & (1ULL << 3)) != 0;
     out.has_native_context = true;
-    out.lazy = std::make_shared<LoweredNativeCode::LazyLoweringState>();
     return true;
 }
 
 namespace {
-
-std::atomic<u64> g_lower_to_maxwell_invocations{0};
 
 void CheckNativeRejectAddress(GPUVAddr program_base) {
     // EDEN_NX2_REJECT=<hex address>,...: treat these programs as rejected (to find which newly
@@ -207,183 +201,13 @@ void CheckNativeRejectHashes(GPUVAddr program_base, std::initializer_list<u64> h
     }
 }
 
-void EnsureLoweredNativeCodeImpl(const std::shared_ptr<const LoweredNativeCode>& native_info,
-                                 Tegra::MemoryManager* gpu_memory) {
-    if (!native_info || !native_info->code.empty() || !native_info->lazy) {
-        return;
-    }
-    auto& state = *native_info->lazy;
-    if (state.attempted.load(std::memory_order_acquire)) {
-        if (!state.succeeded) {
-            std::rethrow_exception(state.error);
-        }
-        return;
-    }
-
-    std::scoped_lock lock{state.mutex};
-    if (state.attempted.load(std::memory_order_relaxed)) {
-        if (!state.succeeded) {
-            std::rethrow_exception(state.error);
-        }
-        return;
-    }
-
-    try {
-        std::vector<Shader::Ampere::Instruction> native = native_info->native_code;
-        g_lower_to_maxwell_invocations.fetch_add(1, std::memory_order_relaxed);
-        auto lowered = Shader::Ampere::LowerToMaxwell(
-            native, {.geometry = native_info->geometry,
-                     .tensor = native_info->native_tensor,
-                     .compact_tensor = native_info->native_compact_tensor,
-                     .native_code_address =
-                         native_info->program_base + native_info->source_header_size});
-        if (!lowered) {
-            if (const char* directory = std::getenv("EDEN_NATIVE_SHADER_OVERRIDE_DIR")) {
-                const auto key = fmt::format("{:016x}", native_info->native_program_key);
-                const auto folder = std::filesystem::path{directory};
-                std::filesystem::create_directories(folder);
-                const auto source_path = folder / (key + ".source.bin");
-                const auto override_path = folder / (key + ".override.bin");
-                {
-                    std::ofstream dump(source_path, std::ios::binary);
-                    dump.write(reinterpret_cast<const char*>(native.data()),
-                               native.size() * sizeof(Shader::Ampere::Instruction));
-                }
-                if (gpu_memory != nullptr) {
-                    // Retain mapped bytes beyond the first EXIT for investigating
-                    // native CALL targets in compiler library subroutines.
-                    std::ofstream mapped(folder / (key + ".mapped.bin"), std::ios::binary);
-                    std::array<u8, 0x1000> block{};
-                    for (u32 offset = 0; offset < 0x10000; offset += 0x1000) {
-                        if (!gpu_memory->IsFullyMappedRange(native_info->program_base + offset,
-                                                            block.size())) {
-                            break;
-                        }
-                        gpu_memory->ReadBlockUnsafe(native_info->program_base + offset, block.data(),
-                                                    block.size());
-                        mapped.write(reinterpret_cast<const char*>(block.data()), block.size());
-                    }
-                }
-                LOG_WARNING(Shader, "Native shader paused: key={}, offset={:#x}, reason={}, source={}",
-                            key, lowered.error_offset, lowered.error, source_path.string());
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes{30};
-                while ((gpu_memory == nullptr || !gpu_memory->IsShuttingDown()) &&
-                       std::chrono::steady_clock::now() < deadline) {
-                    if (std::filesystem::exists(override_path)) {
-                        std::ifstream file(override_path, std::ios::binary | std::ios::ate);
-                        const auto length = file.tellg();
-                        if (length <= 0 || length > 16 * 1024 * 1024) {
-                            throw Shader::RuntimeError("Invalid native shader override size");
-                        }
-                        std::vector<u8> bytes(static_cast<size_t>(length));
-                        file.seekg(0);
-                        file.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
-                        if (!file) {
-                            throw Shader::RuntimeError("Native shader override read failed");
-                        }
-                        const u32 source_bytes = Shader::Ampere::ProgramOverrideSourceSize(bytes);
-                        if ((source_bytes % sizeof(Shader::Ampere::Instruction)) != 0 ||
-                            source_bytes >
-                                Shader::Ampere::ProgramCaptureState::MaximumInstructions *
-                                    sizeof(Shader::Ampere::Instruction)) {
-                            throw Shader::RuntimeError("Invalid native shader override source size {}",
-                                                       source_bytes);
-                        }
-                        if (source_bytes >
-                            native.size() * sizeof(Shader::Ampere::Instruction)) {
-                            if (gpu_memory == nullptr ||
-                                !gpu_memory->IsFullyMappedRange(
-                                    native_info->program_base + native_info->source_header_size,
-                                    source_bytes)) {
-                                throw Shader::RuntimeError(
-                                    "Unmapped extended native shader source");
-                            }
-                            native.resize(source_bytes / sizeof(Shader::Ampere::Instruction));
-                            gpu_memory->ReadBlockUnsafe(
-                                native_info->program_base + native_info->source_header_size,
-                                native.data(), source_bytes);
-                        }
-                        lowered = Shader::Ampere::DecodeProgramOverride(bytes, native);
-                        if (!lowered) {
-                            throw Shader::RuntimeError("Native shader override rejected: {}",
-                                                       lowered.error);
-                        }
-                        LOG_WARNING(Shader, "Native shader resumed: key={}, instructions={}", key,
-                                    lowered.instructions.size());
-                        break;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds{100});
-                }
-            }
-        }
-        if (!lowered) {
-            const size_t failed = lowered.error_offset / sizeof(Shader::Ampere::Instruction);
-            const auto words =
-                failed < native.size() ? native[failed].words : std::array<u32, 4>{};
-            throw Shader::RuntimeError(
-                "Native shader at {:#x}, instruction {:#x}: {} [op {:03x} {:08x} {:08x} {:08x} "
-                "{:08x}]",
-                native_info->program_base, lowered.error_offset, lowered.error, words[0] & 0xfff,
-                words[0], words[1], words[2], words[3]);
-        }
-
-        state.texture_bound = lowered.required_texture_buffer;
-        state.source_size = native_info->source_header_size + lowered.source_size;
-        state.code = LayOutLoweredNativeCode(native_info->header, native, lowered);
-
-        const u64 shader_hash = NativeShaderHash(state.code);
-        if (VideoCommon::Nx2Diag::Active()) {
-            VideoCommon::Nx2Diag::Diagnostics::Get().RegisterProgram(
-                native_info->program_base, native_info->native_program_key, shader_hash);
-        }
-        CheckNativeRejectHashes(native_info->program_base,
-                                {native_info->native_program_key, shader_hash});
-
-        state.succeeded = true;
-        LOG_DEBUG(Shader, "Lazily lowered native shader at {:#x}: {} source bytes, {} instructions",
-                  native_info->program_base, state.source_size, lowered.instructions.size());
-        state.attempted.store(true, std::memory_order_release);
-    } catch (...) {
-        state.error = std::current_exception();
-        state.succeeded = false;
-        state.attempted.store(true, std::memory_order_release);
-        std::rethrow_exception(state.error);
-    }
-}
-
 } // namespace
-
-void ResetLowerToMaxwellInvocationCount() noexcept {
-    g_lower_to_maxwell_invocations.store(0, std::memory_order_relaxed);
-}
-
-u64 LowerToMaxwellInvocationCount() noexcept {
-    return g_lower_to_maxwell_invocations.load(std::memory_order_relaxed);
-}
 
 // A version tag in the hash isolates this experimental ABI.
 u64 NativeShaderHash(std::span<const u64> code) {
     return Common::CityHash64(reinterpret_cast<const char*>(code.data()),
                               code.size() * sizeof(u64)) ^
            0x4f554e4345000002ULL;
-}
-
-std::vector<u64> LayOutLoweredNativeCode(std::span<const u64> header,
-                                         std::span<const Shader::Ampere::Instruction> native,
-                                         Shader::Ampere::LoweredProgram& lowered) {
-    VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
-    std::vector<u64> code(header.begin(), header.end());
-    for (const u64 instruction : lowered.instructions) {
-        if ((code.size() * sizeof(u64)) % 32 == 0) {
-            code.push_back(0); // Maxwell scheduling word, absent from native instructions.
-        }
-        code.push_back(instruction);
-    }
-    // Keep the original padding ABI, then retain the native address map as
-    // unreachable data. Existing disk-cache serialization carries it with code.
-    code.push_back(0);
-    Shader::Ampere::AppendNativeAddressMap(code, lowered.source_instruction_offsets);
-    return code;
 }
 
 static u64 MakeCbufKey(u32 index, u32 offset) {
@@ -516,11 +340,6 @@ GenericEnvironment::GenericEnvironment(Tegra::MemoryManager& gpu_memory_, GPUVAd
 GenericEnvironment::~GenericEnvironment() = default;
 
 u32 GenericEnvironment::TextureBoundBuffer() const {
-    if (native_source_size != 0 && code.empty() && lowered_native) {
-        if (const u32 tb = lowered_native->EffectiveTextureBound(); tb != ~0U) {
-            return tb;
-        }
-    }
     return texture_bound;
 }
 
@@ -540,40 +359,25 @@ u64 GenericEnvironment::ReadInstruction(u32 address) {
     read_lowest = (std::min)(read_lowest, address);
     read_highest = (std::max)(read_highest, address);
 
-    if (native_source_size != 0 && code.empty()) {
-        EnsureLoweredNative();
-    }
     if (address >= cached_lowest && address < cached_highest) {
         return code[(address - cached_lowest) / INST_SIZE];
     }
     if (native_source_size) {
-        throw Shader::RuntimeError("Lowered native instruction address out of range: {:#x}", address);
+        throw Shader::RuntimeError("Native instruction address out of range: {:#x}", address);
     }
     has_unbound_instructions = true;
     return gpu_memory->Read<u64>(program_base + address);
 }
 
 u32 GenericEnvironment::TranslateProgramAddress(u32 address) const {
-    if (!code.empty()) {
-        if (const auto translated = Shader::Ampere::NativeProgramAddress(code, address)) {
-            return *translated;
-        }
-    } else if (native_source_size != 0 && lowered_native) {
-        EnsureLoweredNativeCodeImpl(lowered_native, gpu_memory);
-        if (const auto translated =
-                Shader::Ampere::NativeProgramAddress(lowered_native->LoweredWords(), address)) {
-            return *translated;
-        }
-    }
-    if (native_source_size || Shader::Ampere::HasNativeAddressMap(code)) {
+    if (IsNativeProgram()) {
         throw Shader::RuntimeError("Invalid native indirect branch address {:#x}", address);
     }
     return address;
 }
 
 bool GenericEnvironment::IsNativeProgram() const {
-    return native_source_size != 0 || Shader::Ampere::HasNativeAddressMap(code) ||
-           (lowered_native && !lowered_native->native_code.empty());
+    return native_source_size != 0 || (lowered_native && !lowered_native->native_code.empty());
 }
 
 bool GenericEnvironment::IsCbufStorageBufferPointer(u32 index, u32 offset) {
@@ -680,12 +484,6 @@ u64 GenericEnvironment::CalculateHash() const {
 
 void GenericEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
     if (native_source_size != 0 && code.empty()) {
-        if (!lowered_native || !lowered_native->HasLoweredCode()) {
-            return;
-        }
-        const auto words = lowered_native->LoweredWords();
-        DumpImpl(pipeline_hash, shader_hash, words, read_highest, read_lowest, initial_offset,
-                 stage);
         return;
     }
     DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
@@ -700,15 +498,8 @@ void GenericEnvironment::Serialize(std::ofstream& file, bool with_mesh_state) co
     u32 write_cached_highest{cached_highest};
     if (native_source_size != 0 && code.empty()) {
         if (lowered_native && !lowered_native->native_code.empty()) {
-            // Keep the immutable SM86 blob format even if another thread lazily lowered shared
-            // LoweredNativeCode before serialization runs.
             unlowered_blob = PackNativeSm86Blob(*lowered_native, has_hle_engine_state);
             words_to_write = unlowered_blob;
-        } else if (lowered_native && lowered_native->HasLoweredCode()) {
-            words_to_write = lowered_native->LoweredWords();
-            if (const u32 tb = lowered_native->EffectiveTextureBound(); tb != ~0U) {
-                write_texture_bound = tb;
-            }
         }
         code_size = static_cast<u64>(words_to_write.size() * sizeof(u64));
         write_cached_lowest = 0;
@@ -880,54 +671,16 @@ private:
 
 } // Anonymous namespace
 
-bool GenericEnvironment::HasLoweredNativeCode() const noexcept {
-    if (native_source_size == 0) {
-        return false;
-    }
-    return !code.empty() || (lowered_native && lowered_native->HasLoweredCode());
-}
-
-void GenericEnvironment::EnsureLoweredNative() {
-    if (native_source_size == 0 || !code.empty()) {
-        return;
-    }
-    if (!lowered_native) {
-        throw Shader::RuntimeError("Missing native shader state at {:#x}", program_base);
-    }
-    EnsureLoweredNativeCodeImpl(lowered_native, gpu_memory);
-    const auto words = lowered_native->LoweredWords();
-    if (words.empty()) {
-        throw Shader::RuntimeError("Lowered native shader is empty at {:#x}", program_base);
-    }
-    code.assign(words.begin(), words.end());
-    cached_lowest = 0;
-    cached_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
-    if (const u32 tb = lowered_native->EffectiveTextureBound(); tb != ~0U) {
-        texture_bound = tb;
-    }
-}
-
-// A native program is captured once when the shader cache first meets it, and lowered lazily to
-// Maxwell code only when a fallback consumer requests lowered instructions.
+// A native program is captured once when the shader cache first meets it.
 void GenericEnvironment::InitializeNativeCode(std::shared_ptr<const LoweredNativeCode> lowered,
                                               u32 source_header_size, bool geometry) {
     if (!lowered) {
         lowered = CaptureNativeCode(source_header_size, geometry);
     }
     native_source_size = lowered->source_size;
-    if (const auto words = lowered->LoweredWords(); !words.empty()) {
-        code.assign(words.begin(), words.end());
-        cached_lowest = 0;
-        cached_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
-        if (const u32 tb = lowered->EffectiveTextureBound(); tb != ~0U) {
-            // Native TEX carries its cbuf index explicitly; TEXS obtains it from the environment.
-            texture_bound = tb;
-        }
-    } else {
-        code.clear();
-        cached_lowest = 0;
-        cached_highest = 0;
-    }
+    code.clear();
+    cached_lowest = 0;
+    cached_highest = 0;
     lowered_native = std::move(lowered);
 }
 
@@ -1147,7 +900,6 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::CaptureNativeCode(
     result->native_tensor = native_tensor;
     result->native_compact_tensor = native_compact_tensor;
     result->has_native_context = true;
-    result->lazy = std::make_shared<LoweredNativeCode::LazyLoweringState>();
     result->native_hash = ComputeNativeDiscoveryHash(*result);
 
     if (VideoCommon::Nx2Diag::Active()) {
@@ -1160,13 +912,6 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::CaptureNativeCode(
     LOG_DEBUG(Shader, "Captured native shader at {:#x}: {} source bytes, {} SM86 instructions",
               program_base, result->source_size, result->native_code.size());
     return result;
-}
-
-std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32 source_header_size,
-                                                                            bool geometry) {
-    auto captured = CaptureNativeCode(source_header_size, geometry);
-    EnsureLoweredNativeCodeImpl(captured, gpu_memory);
-    return captured;
 }
 
 GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
@@ -1887,7 +1632,7 @@ void FileEnvironment::Deserialize(std::ifstream& file, bool with_mesh_state) {
     if (stage == Shader::Stage::Compute) {
         file.read(reinterpret_cast<char*>(&workgroup_size), sizeof(workgroup_size))
             .read(reinterpret_cast<char*>(&shared_memory_size), sizeof(shared_memory_size));
-        initial_offset = Shader::Ampere::HasNativeAddressMap(code) ? sizeof(sph) : 0;
+        initial_offset = 0;
     } else {
         file.read(reinterpret_cast<char*>(&sph), sizeof(sph));
         initial_offset = sizeof(sph);
@@ -1913,28 +1658,11 @@ void FileEnvironment::Deserialize(std::ifstream& file, bool with_mesh_state) {
         return;
     }
     // Native programs fold bank 1 reads as they did when they were built.
-    is_proprietary_driver = texture_bound == 2 || Shader::Ampere::HasNativeAddressMap(code);
+    is_proprietary_driver = texture_bound == 2;
 }
 
 bool FileEnvironment::HasNativeInstructions() const noexcept {
     return lowered_native && !lowered_native->native_code.empty();
-}
-
-void FileEnvironment::EnsureLoweredNative() {
-    if (!code.empty() || !lowered_native) {
-        return;
-    }
-    EnsureLoweredNativeCodeImpl(lowered_native, nullptr);
-    const auto words = lowered_native->LoweredWords();
-    if (words.empty()) {
-        throw Shader::RuntimeError("Lowered cached native shader is empty");
-    }
-    code.assign(words.begin(), words.end());
-    read_lowest = 0;
-    read_highest = static_cast<u32>((code.size() - 1) * sizeof(u64));
-    if (const u32 tb = lowered_native->EffectiveTextureBound(); tb != ~0U) {
-        texture_bound = tb;
-    }
 }
 
 NativeShaderSnapshot FileEnvironment::BuildNativeSnapshot() const {
@@ -1969,41 +1697,20 @@ NativeShaderSnapshot FileEnvironment::BuildNativeSnapshot() const {
 
 void FileEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
     if (code.empty()) {
-        if (!lowered_native || !lowered_native->HasLoweredCode()) {
-            return;
-        }
-        const auto words = lowered_native->LoweredWords();
-        DumpImpl(pipeline_hash, shader_hash, words, read_highest, read_lowest, initial_offset,
-                 stage);
         return;
     }
     DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
 }
 
 u32 FileEnvironment::TranslateProgramAddress(u32 address) const {
-    if (!code.empty()) {
-        if (const auto translated = Shader::Ampere::NativeProgramAddress(code, address)) {
-            return *translated;
-        }
-        if (Shader::Ampere::HasNativeAddressMap(code)) {
-            throw Shader::RuntimeError("Invalid cached native indirect branch address {:#x}",
-                                       address);
-        }
-        return address;
-    }
-    if (lowered_native) {
-        EnsureLoweredNativeCodeImpl(lowered_native, nullptr);
-        if (const auto translated =
-                Shader::Ampere::NativeProgramAddress(lowered_native->LoweredWords(), address)) {
-            return *translated;
-        }
+    if (IsNativeProgram()) {
         throw Shader::RuntimeError("Invalid cached native indirect branch address {:#x}", address);
     }
     return address;
 }
 
 bool FileEnvironment::IsNativeProgram() const {
-    return HasNativeInstructions() || Shader::Ampere::HasNativeAddressMap(code);
+    return HasNativeInstructions();
 }
 
 std::vector<std::pair<u32, u32>> FileEnvironment::NullStoragePointerSlots() const {
@@ -2040,9 +1747,6 @@ bool FileEnvironment::IsCbufIndirectStorageBufferPointer(u32 index, u32 offset, 
 }
 
 u64 FileEnvironment::ReadInstruction(u32 address) {
-    if (code.empty() && lowered_native) {
-        EnsureLoweredNative();
-    }
     if (address < read_lowest || address > read_highest) {
         throw Shader::LogicError("Out of bounds address {}", address);
     }
@@ -2105,11 +1809,6 @@ u32 FileEnvironment::SharedMemorySize() const {
 }
 
 u32 FileEnvironment::TextureBoundBuffer() const {
-    if (code.empty() && lowered_native) {
-        if (const u32 tb = lowered_native->EffectiveTextureBound(); tb != ~0U) {
-            return tb;
-        }
-    }
     return texture_bound;
 }
 

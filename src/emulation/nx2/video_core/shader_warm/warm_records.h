@@ -40,7 +40,7 @@ struct LoweredCode {
 };
 
 /// Captures one extracted compute program as a runtime ComputeEnvironment does and packs its SM86
-/// blob and discovery hash without invoking LowerToMaxwell. Returns error text on invalid input.
+/// blob and discovery hash directly from SM86 instructions. Returns error text on invalid input.
 std::optional<std::string> LowerProgram(std::span<const u8> program, LoweredCode& out);
 
 /// The pipeline cache key hash of `code` (ComputeNativeDiscoveryHash for SM86 blobs,

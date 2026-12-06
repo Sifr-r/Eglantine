@@ -15,7 +15,7 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/program.h"
@@ -234,7 +234,6 @@ bool SpirvHasOpcode(const std::vector<u32>& words, spv::Op target) {
 }
 
 std::vector<u32> CompileToSpirv(const std::vector<Instruction>& code) {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
     MemTensorTestEnv env{Shader::Stage::Compute, code};
     Shader::ObjectPool<Shader::IR::Inst> inst_pool;
     Shader::ObjectPool<Shader::IR::Block> block_pool;
@@ -242,7 +241,6 @@ std::vector<u32> CompileToSpirv(const std::vector<Instruction>& code) {
         Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, MakeHostInfo());
     INFO(res.fallback_reason);
     REQUIRE(res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
     Shader::RuntimeInfo rt;
     Shader::Backend::Bindings bindings;
@@ -257,7 +255,7 @@ std::vector<u32> CompileToSpirv(const std::vector<Instruction>& code) {
 
 TEST_CASE("Native SM86 IR translates HMMA, LDSM, MOVM, LDGSTS, LDL/STL, ATOMS, and S2R",
           "[video_core][ampere][ampere-native-ir][ampere-native-mem-tensor]") {
-    SECTION("HMMA K=8 and K=16 emit TensorMulAdd without LowerToMaxwell") {
+    SECTION("HMMA K=8 and K=16 emit TensorMulAdd") {
         const std::vector<Instruction> code{
             Sm86UldcU64(4U, 0U, 0x160U),
             Sm86MovImm(0U, 0x3c003c00U),

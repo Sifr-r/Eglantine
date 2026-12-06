@@ -168,7 +168,6 @@ std::vector<u32> TranslateAndEmitSpirv(const std::vector<Instruction>& code) {
     auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, MakeHostInfo());
     INFO(res.fallback_reason);
     REQUIRE(res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
     Shader::RuntimeInfo rt;
     Shader::Backend::Bindings bindings;
@@ -183,7 +182,6 @@ std::vector<u32> TranslateAndEmitSpirv(const std::vector<Instruction>& code) {
 
 TEST_CASE("Native SM86 float, half-float & conversion ops translate to SPIR-V",
           "[video_core][ampere][ampere-native-ir][ampere-native-alu-float]") {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
 
     SECTION("F2FP packs two F32s and merge form inserts low F16") {
         const std::vector<Instruction> code{

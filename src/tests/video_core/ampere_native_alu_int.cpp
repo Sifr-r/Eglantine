@@ -176,7 +176,6 @@ std::vector<u32> TranslateAndEmitCompute(const std::vector<Instruction>& body) {
     auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host_info);
     INFO(res.fallback_reason);
     REQUIRE(res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
     const auto profile = MakeTestProfile();
     Shader::RuntimeInfo rt;
@@ -191,7 +190,6 @@ std::vector<u32> TranslateAndEmitCompute(const std::vector<Instruction>& body) {
 
 TEST_CASE("Native SM86 integer & bitfield ALU translation",
           "[video_core][ampere][ampere-native-ir][ampere-native-alu-int]") {
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
 
     SECTION("IMAD.WIDE, IMAD.HI, IMAD.X, and UIMAD.WIDE") {
         const std::vector<Instruction> body{

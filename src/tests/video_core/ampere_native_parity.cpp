@@ -17,12 +17,10 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/program.h"
-#include "shader_recompiler/frontend/maxwell/control_flow.h"
-#include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
@@ -140,88 +138,6 @@ private:
     std::vector<Instruction> native_code;
 };
 
-class LoweredMaxwellEnv final : public Shader::Environment {
-public:
-    LoweredMaxwellEnv(Shader::Stage stage_, Shader::ProgramHeader sph_,
-                      std::vector<u64> lowered_raw, std::map<std::pair<u32, u32>, u32> cbufs_)
-        : cbufs{std::move(cbufs_)} {
-        stage = stage_;
-        sph = sph_;
-        is_proprietary_driver = true;
-        for (const u64 instruction : lowered_raw) {
-            if ((lowered.size() * sizeof(u64)) % 32 == 0) {
-                lowered.push_back(0ULL);
-            }
-            lowered.push_back(instruction);
-        }
-        lowered.push_back(0ULL);
-    }
-
-    bool IsNativeProgram() const override {
-        return false;
-    }
-
-    bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {
-        return index == 0 && offset == 0x160;
-    }
-
-    u64 ReadInstruction(u32 address) override {
-        const size_t index = address / sizeof(u64);
-        return index < lowered.size() ? lowered[index] : 0ULL;
-    }
-
-    u32 ReadCbufValue(u32 index, u32 offset) override {
-        const auto it = cbufs.find({index, offset});
-        return it != cbufs.end() ? it->second : 0U;
-    }
-
-    Shader::TextureType ReadTextureType(u32) override {
-        return Shader::TextureType::Color2D;
-    }
-
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-
-    bool IsTexturePixelFormatInteger(u32) override {
-        return false;
-    }
-
-    u32 ReadViewportTransformState() override {
-        return 1U;
-    }
-
-    u32 TextureBoundBuffer() const override {
-        return 0U;
-    }
-
-    u32 LocalMemorySize() const override {
-        return 0U;
-    }
-
-    u32 SharedMemorySize() const override {
-        return 64U;
-    }
-
-    std::array<u32, 3> WorkgroupSize() const override {
-        return {32U, 1U, 1U};
-    }
-
-    bool HasHLEMacroState() const override {
-        return false;
-    }
-
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-
-    void Dump(u64, u64) override {}
-
-private:
-    std::vector<u64> lowered;
-    std::map<std::pair<u32, u32>, u32> cbufs;
-};
-
 Shader::Profile MakeTestProfile() {
     Shader::Profile profile{};
     profile.supported_spirv = 0x00010600U;
@@ -269,16 +185,13 @@ bool SpirvHasOpcode(std::span<const u32> spirv, spv::Op target) {
     return false;
 }
 
-struct ParityResult {
-    Shader::Info native_info;
-    Shader::Info lowered_info;
-    std::vector<u32> native_spirv;
-    std::vector<u32> lowered_spirv;
+struct NativeCompileResult {
+    Shader::Info info;
+    std::vector<u32> spirv;
 };
 
-ParityResult RunDifferentialParity(
+NativeCompileResult RunNativeCompile(
     Shader::Stage stage, std::vector<Instruction> code,
-    Shader::Ampere::LoweringOptions lowering_opts = {},
     const std::function<void(NativeParityEnv&)>& setup_env = {}) {
     const Shader::Profile profile = MakeTestProfile();
     const Shader::HostTranslateInfo host_info = MakeHostInfo();
@@ -288,14 +201,12 @@ ParityResult RunDifferentialParity(
         setup_env(native_env);
     }
 
-    VideoCommon::ResetLowerToMaxwellInvocationCount();
     Shader::ObjectPool<Shader::IR::Inst> native_inst_pool;
     Shader::ObjectPool<Shader::IR::Block> native_block_pool;
     auto native_res = Shader::Ampere::TryTranslateProgram(native_inst_pool, native_block_pool,
                                                           native_env, code, host_info);
     INFO("Native fallback reason: " << native_res.fallback_reason);
     REQUIRE(native_res.program.has_value());
-    CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
 
     Shader::RuntimeInfo native_rt;
     Shader::Backend::Bindings native_bindings;
@@ -304,46 +215,22 @@ ParityResult RunDifferentialParity(
     REQUIRE(native_spirv.size() > 5U);
     CHECK(SpirvHasOpcode(native_spirv, spv::Op::OpEntryPoint));
 
-    // Lowered Maxwell reference path
-    const auto lowered = Shader::Ampere::LowerToMaxwellWith(code, 0U, lowering_opts);
-    INFO("LowerToMaxwell error: " << lowered.error);
-    REQUIRE(static_cast<bool>(lowered));
-
-    LoweredMaxwellEnv lowered_env{stage, native_env.MutableSph(), lowered.instructions,
-                                  native_env.cbufs};
-    Shader::ObjectPool<Shader::IR::Inst> maxwell_inst_pool;
-    Shader::ObjectPool<Shader::IR::Block> maxwell_block_pool;
-    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_block_pool;
-    Shader::Maxwell::Flow::CFG cfg{lowered_env, flow_block_pool, 0U,
-                                   stage == Shader::Stage::VertexA};
-    auto maxwell_program = Shader::Maxwell::TranslateProgram(maxwell_inst_pool, maxwell_block_pool,
-                                                             lowered_env, cfg, host_info);
-
-    Shader::RuntimeInfo lowered_rt;
-    Shader::Backend::Bindings lowered_bindings;
-    auto lowered_spirv =
-        Shader::Backend::SPIRV::EmitSPIRV(profile, lowered_rt, maxwell_program, lowered_bindings);
-    REQUIRE(lowered_spirv.size() > 5U);
-    CHECK(SpirvHasOpcode(lowered_spirv, spv::Op::OpEntryPoint));
-
     return {
-        .native_info = std::move(native_res.program->info),
-        .lowered_info = std::move(maxwell_program.info),
-        .native_spirv = std::move(native_spirv),
-        .lowered_spirv = std::move(lowered_spirv),
+        .info = std::move(native_res.program->info),
+        .spirv = std::move(native_spirv),
     };
 }
 
 } // namespace
 
-TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR",
+TEST_CASE("Native SM86 IR produces valid SPIR-V and Shader::Info across shader stages",
           "[video_core][ampere][ampere-native-ir][ampere-native-parity]") {
     SECTION("Textures: TEX bound cbuf") {
         // TEX.2D R4, R0, c[0x0][0x40]
         const u32 w0 = 0xb60U | (7U << 12) | (4U << 16) | (0U << 24);
         const u32 w1 = 255U | ((0x40U / 4U) << 8) | (0U << 22) | (1U << 28) | (1U << 29);
         const u32 w2 = 255U | (0xfU << 8) | (7U << 17);
-        const auto res = RunDifferentialParity(
+        const auto res = RunNativeCompile(
             Shader::Stage::Fragment,
             {
                 Sm86MovImm(0U, 0x3f000000U),
@@ -354,11 +241,9 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                 Sm86StgUr(4U, 2U, 8U, 0U),
                 Sm86Exit(),
             },
-            {},
             [](NativeParityEnv& env) { env.MutableSph().ps.omap.target = 0x1U; });
-        CHECK(res.native_info.texture_descriptors == res.lowered_info.texture_descriptors);
-        CHECK(res.native_info.constant_buffer_descriptors ==
-              res.lowered_info.constant_buffer_descriptors);
+        CHECK_FALSE(res.info.texture_descriptors.empty());
+        CHECK_FALSE(res.info.constant_buffer_descriptors.empty());
     }
 
     SECTION("Surfaces: SULD, SUST, and SUATOM") {
@@ -371,7 +256,7 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
             const u32 w1 = (data & 0xffU) | ((0x40U / 4U) << 8) | (0U << 22) | (1U << 29);
             return MakeSm86(w0, w1, w2_base);
         };
-        const auto res = RunDifferentialParity(
+        const auto res = RunNativeCompile(
             Shader::Stage::Compute,
             {
                 Sm86MovImm(0U, 0U),
@@ -381,11 +266,12 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                 make_surf(0x593U, 6U, 0U, 4U, 0x001ee000U),    // SUATOM.ADD
                 Sm86Exit(),
             });
-        CHECK(res.native_info.image_descriptors == res.lowered_info.image_descriptors);
+        CHECK(SpirvHasOpcode(res.spirv, spv::Op::OpImageRead));
+        CHECK(SpirvHasOpcode(res.spirv, spv::Op::OpImageWrite));
     }
 
     SECTION("Tensor & Async: HMMA, LDSM, MOVM, and LDGSTS + LDGDEPBAR") {
-        const auto res = RunDifferentialParity(
+        const auto res = RunNativeCompile(
             Shader::Stage::Compute,
             {
                 Sm86UldcU64(4U, 0U, 0x160U),
@@ -402,12 +288,9 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                 MakeSm86(0x23cU | (7U << 12) | (12U << 16) | (4U << 24), 8U, 12U),
                 Sm86StgUr(12U, 0U, 4U, 0U),
                 Sm86Exit(),
-            },
-            {.tensor = true, .compact_tensor = true});
-        CHECK(res.native_info.storage_buffers_descriptors ==
-              res.lowered_info.storage_buffers_descriptors);
-        CHECK(res.native_info.uses_cooperative_matrix ==
-              res.lowered_info.uses_cooperative_matrix);
+            });
+        CHECK_FALSE(res.info.storage_buffers_descriptors.empty());
+        CHECK(SpirvHasOpcode(res.spirv, spv::Op::OpGroupNonUniformShuffle));
     }
 
     SECTION("Control flow: CALL/RET and BRX jump table") {
@@ -425,11 +308,10 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
             Sm86MovImm(6U, 7U),
             MakeSm86(0x09007950U, 0xffffff80U, 0x03c3ffffU),
         };
-        const auto call_res = RunDifferentialParity(Shader::Stage::Compute, call_code);
-        CHECK(call_res.native_info.storage_buffers_descriptors ==
-              call_res.lowered_info.storage_buffers_descriptors);
+        const auto call_res = RunNativeCompile(Shader::Stage::Compute, call_code);
+        CHECK_FALSE(call_res.info.storage_buffers_descriptors.empty());
 
-        // 2. BRX jump table (native path; LowerToMaxwell does not lower BRX)
+        // 2. BRX jump table
         const std::vector<Instruction> brx_code{
             Sm86UldcU64(4U, 0U, 0x160U),
             Sm86MovImm(2U, 0U),
@@ -450,14 +332,12 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
         NativeParityEnv brx_env{Shader::Stage::Compute, brx_code};
         brx_env.cbufs[{1U, 0x20U}] = 7U * 16U;
         brx_env.cbufs[{1U, 0x24U}] = 9U * 16U;
-        VideoCommon::ResetLowerToMaxwellInvocationCount();
         Shader::ObjectPool<Shader::IR::Inst> ip;
         Shader::ObjectPool<Shader::IR::Block> bp;
         auto brx_res =
             Shader::Ampere::TryTranslateProgram(ip, bp, brx_env, brx_code, MakeHostInfo());
         INFO(brx_res.fallback_reason);
         REQUIRE(brx_res.program.has_value());
-        CHECK(VideoCommon::LowerToMaxwellInvocationCount() == 0U);
     }
 
     SECTION("Integer ALU: IMAD.WIDE, LEA.HI, and PRMT") {
@@ -477,9 +357,8 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
             Sm86StgUr(9U, 10U, 4U, 0U),
             Sm86Exit(),
         };
-        const auto res = RunDifferentialParity(Shader::Stage::Compute, code);
-        CHECK(res.native_info.storage_buffers_descriptors ==
-              res.lowered_info.storage_buffers_descriptors);
+        const auto res = RunNativeCompile(Shader::Stage::Compute, code);
+        CHECK_FALSE(res.info.storage_buffers_descriptors.empty());
     }
 
     SECTION("Float & Half ALU: F2FP and HSET2") {
@@ -496,14 +375,13 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
             Sm86StgUr(8U, 10U, 4U, 0U),
             Sm86Exit(),
         };
-        const auto res = RunDifferentialParity(Shader::Stage::Compute, code);
-        CHECK(res.native_info.storage_buffers_descriptors ==
-              res.lowered_info.storage_buffers_descriptors);
+        const auto res = RunNativeCompile(Shader::Stage::Compute, code);
+        CHECK_FALSE(res.info.storage_buffers_descriptors.empty());
     }
 
     SECTION("Warp & Graphics: SHFL, IPA, ISBE, and Geometry EMIT/CUT") {
         // 1. Compute SHFL
-        const auto shfl_res = RunDifferentialParity(
+        const auto shfl_res = RunNativeCompile(
             Shader::Stage::Compute,
             {
                 Sm86UldcU64(4U, 0U, 0x160U),
@@ -516,11 +394,10 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                 Sm86StgUr(6U, 10U, 4U, 0U),
                 Sm86Exit(),
             });
-        CHECK(shfl_res.native_info.uses_subgroup_shuffles ==
-              shfl_res.lowered_info.uses_subgroup_shuffles);
+        CHECK(shfl_res.info.uses_subgroup_shuffles);
 
         // 2. Fragment IPA
-        const auto ipa_res = RunDifferentialParity(
+        const auto ipa_res = RunNativeCompile(
             Shader::Stage::Fragment,
             {
                 // IPA R0, a[0x80]
@@ -528,16 +405,15 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                          0x20U | (7U << 17)),
                 Sm86Exit(),
             },
-            {},
             [](NativeParityEnv& env) {
                 env.MutableSph().ps.omap.target = 0x1U;
                 env.MutableSph().ps.imap_generic_vector[0].x.Assign(
                     Shader::PixelImap::Perspective);
             });
-        CHECK(ipa_res.native_info.loads == ipa_res.lowered_info.loads);
+        CHECK(ipa_res.info.loads.Generic(0));
 
         // 3. Geometry ISBERD + OUT (EMIT/CUT)
-        const auto geom_res = RunDifferentialParity(
+        const auto geom_res = RunNativeCompile(
             Shader::Stage::Geometry,
             {
                 MakeSm86(0x34eU | (7U << 12), 0U, 0U),
@@ -546,13 +422,11 @@ TEST_CASE("Differential parity between LowerToMaxwell+Maxwell and Native SM86 IR
                 MakeSm86(0x924U | (7U << 12) | (2U << 24), 0U, 0x8000U), // OUT.EMIT.CUT
                 Sm86Exit(),
             },
-            {.geometry = true},
             [](NativeParityEnv& env) {
                 env.MutableSph().common3.output_topology.Assign(
                     Shader::OutputTopology::TriangleStrip);
                 env.MutableSph().common4.max_output_vertices.Assign(3U);
             });
-        CHECK(geom_res.native_spirv.size() > 5U);
-        CHECK(geom_res.lowered_spirv.size() > 5U);
+        CHECK(geom_res.spirv.size() > 5U);
     }
 }

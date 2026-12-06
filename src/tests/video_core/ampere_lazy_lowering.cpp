@@ -21,10 +21,9 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
-#include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/runtime_info.h"
 #include "tests/core/system_test_context.h"
@@ -107,14 +106,12 @@ using VideoCommon::FileEnvironment;
 using VideoCommon::GenericEnvironment;
 using VideoCommon::GraphicsEnvironment;
 using VideoCommon::LoweredNativeCode;
-using VideoCommon::LowerToMaxwellInvocationCount;
-using VideoCommon::ResetLowerToMaxwellInvocationCount;
 using VideoCommon::ShaderCache;
 using VideoCommon::ShaderInfo;
 
 constexpr Instruction ExitInsn{{0x0000794dU, 0U, 0x03800000U, 0U}};
 
-// IMAD.X R4, RZ, RZ, R6: lowered cleanly by LowerToMaxwell, declined by direct
+// IMAD.X R4, RZ, RZ, R6: translated cleanly by Tier 2 native IR, declined by direct
 // SM86 SSA lowering so fallback runs deterministically on demand.
 constexpr Instruction ConstantLeaHiInsn{
     {0x0224U | (7U << 12) | (4U << 16) | (255U << 24), 255U, 0x078e0400U | 6U, 0U}};
@@ -271,7 +268,7 @@ Shader::HostTranslateInfo MakeHostInfo() {
     return host_info;
 }
 
-TEST_CASE("Cold direct SM86 compute discovery and compilation run with zero LowerToMaxwell calls",
+TEST_CASE("Cold direct SM86 compute discovery and compilation capture SM86 instructions",
           "[video_core][ampere-lazy-lowering]") {
     LazyLoweringTestFixture fix;
     const std::array direct_cs{ExitInsn};
@@ -281,7 +278,6 @@ TEST_CASE("Cold direct SM86 compute discovery and compilation run with zero Lowe
 
     Vulkan::SetDirectSm86EnabledOverride(true);
     SCOPE_EXIT { Vulkan::SetDirectSm86EnabledOverride(std::nullopt); };
-    ResetLowerToMaxwellInvocationCount();
 
     auto cache = AmpereLazyLoweringTestAccess::Create(fix.device_memory);
 
@@ -293,26 +289,20 @@ TEST_CASE("Cold direct SM86 compute discovery and compilation run with zero Lowe
 
     REQUIRE(cs_info != nullptr);
     REQUIRE(cs_info->lowered_native != nullptr);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
     CHECK(cs_info->HasNativeCode());
     CHECK(cs_info->NativeProgramKey() != 0);
     CHECK(cs_info->unique_hash != 0);
     CHECK(cs_info->size_bytes == sizeof(Instruction));
-    CHECK_FALSE(cs_info->lowered_native->HasLoweredCode());
     CHECK(AmpereLazyLoweringTestAccess::Find(*cache, cs_cpu) == cs_info);
 
-    // Non-paired graphics discovery also captures SM86 instructions without lowering.
     GraphicsEnvironment vs_discovery{
         fix.maxwell3d, fix.memory, Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB,
         fix.MappedBase + fix.VertexShaderOffset, 0};
     GraphicsEnvironment fs_discovery{
         fix.maxwell3d, fix.memory, Tegra::Engines::Maxwell3D::Regs::ShaderType::Pixel,
         fix.MappedBase + fix.FragmentShaderOffset, 0};
-    CHECK(LowerToMaxwellInvocationCount() == 0);
     CHECK(vs_discovery.IsNativeProgram());
     CHECK(fs_discovery.IsNativeProgram());
-    CHECK_FALSE(vs_discovery.HasLoweredNativeCode());
-    CHECK_FALSE(fs_discovery.HasLoweredNativeCode());
 
 #ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
     ComputeEnvironment cs_compile{fix.compute, fix.memory,
@@ -329,21 +319,11 @@ TEST_CASE("Cold direct SM86 compute discovery and compilation run with zero Lowe
     REQUIRE(compiled.spirv.size() >= 5);
     CHECK(compiled.spirv[0] == 0x07230203U);
     CHECK(compiled.spirv[1] == 0x00010600U);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
-    CHECK_FALSE(cs_compile.HasLoweredNativeCode());
-    CHECK_FALSE(cs_info->lowered_native->HasLoweredCode());
 #endif
 }
 
-TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at most once",
+TEST_CASE("Ineligible and disabled Tier 1 stages fall back cleanly to Tier 2 native IR",
           "[video_core][ampere-lazy-lowering]") {
-#ifdef _WIN32
-    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
-    SCOPE_EXIT { _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", ""); };
-#else
-    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
-    SCOPE_EXIT { unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK"); };
-#endif
     LazyLoweringTestFixture fix;
     const std::array direct_cs{ExitInsn};
     const std::array fallback_cs{ConstantLeaHiInsn, ExitInsn};
@@ -354,14 +334,12 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
 
     Vulkan::SetDirectSm86EnabledOverride(true);
     SCOPE_EXIT { Vulkan::SetDirectSm86EnabledOverride(std::nullopt); };
-    ResetLowerToMaxwellInvocationCount();
 
     auto cache = AmpereLazyLoweringTestAccess::Create(fix.device_memory);
     const Shader::Profile profile = MakeSpirv16Profile();
     const Shader::HostTranslateInfo host_info = MakeHostInfo();
     Vulkan::ShaderPools pools;
 
-    // Discover direct compute + fallback compute without lowering either program.
     ComputeEnvironment direct_discovery{fix.compute, fix.memory,
                                         fix.MappedBase + fix.DirectComputeOffset, 0};
     const VAddr direct_cpu =
@@ -376,11 +354,9 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
     const ShaderInfo* const fallback_info =
         AmpereLazyLoweringTestAccess::RegisterFromEnv(*cache, fallback_discovery, fallback_cpu);
 
-    REQUIRE(LowerToMaxwellInvocationCount() == 0);
     REQUIRE(direct_info != nullptr);
     REQUIRE(fallback_info != nullptr);
 
-    // Direct compute compiles without lowering; fallback compute lowers lazily once on miss.
     ComputeEnvironment direct_env{fix.compute, fix.memory,
                                   fix.MappedBase + fix.DirectComputeOffset, 0,
                                   direct_info->lowered_native};
@@ -389,11 +365,8 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
         pools, direct_env, profile, host_info, 0, direct_info->unique_hash);
 #ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
     CHECK(direct_res.compiled_direct);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
 #else
     CHECK_FALSE(direct_res.compiled_direct);
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-    ResetLowerToMaxwellInvocationCount();
 #endif
 
     ComputeEnvironment fallback_env_1{fix.compute, fix.memory,
@@ -405,11 +378,7 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
     CHECK_FALSE(fallback_res_1.compiled_direct);
     REQUIRE(fallback_res_1.spirv.size() >= 5);
     CHECK(fallback_res_1.spirv[0] == 0x07230203U);
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-    CHECK(fallback_info->lowered_native->HasLoweredCode());
-    CHECK(fallback_env_1.HasLoweredNativeCode());
 
-    // Subsequent compilations sharing the ShaderInfo reuse cached lowered words cleanly.
     pools.ReleaseContents();
     ComputeEnvironment fallback_env_2{fix.compute, fix.memory,
                                       fix.MappedBase + fix.FallbackComputeOffset, 0,
@@ -428,64 +397,20 @@ TEST_CASE("Ineligible and mixed fallback stages invoke LowerToMaxwell lazily at 
     CHECK_FALSE(no_vmm_res.compiled_direct);
     REQUIRE(no_vmm_res.spirv.size() >= 5);
     CHECK(no_vmm_res.spirv[0] == 0x07230203U);
-    CHECK(LowerToMaxwellInvocationCount() == 1);
 
-    // Check graphics direct-eligibility rules and per-stage lazy lowering on graphics fallback.
-    ResetLowerToMaxwellInvocationCount();
-    GraphicsEnvironment vs_env{
-        fix.maxwell3d, fix.memory, Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB,
-        fix.MappedBase + fix.VertexShaderOffset, 0};
-    GraphicsEnvironment fs_env{
-        fix.maxwell3d, fix.memory, Tegra::Engines::Maxwell3D::Regs::ShaderType::Pixel,
-        fix.MappedBase + fix.FragmentShaderOffset, 0};
-    CHECK(LowerToMaxwellInvocationCount() == 0);
-
-    using MaxwellShader = Tegra::Engines::Maxwell3D::Regs::ShaderType;
-    // Only the graphics stages falling back invoke LowerToMaxwell once each (and cache it).
-    pools.ReleaseContents();
-    vs_env.EnsureLoweredNative();
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-    CHECK_FALSE(fs_env.HasLoweredNativeCode());
-
-    // Paired VertexA+VertexB re-uses vs_env's lowered_native without re-lowering.
-    GraphicsEnvironment vs_paired_env{
-        fix.maxwell3d, fix.memory, MaxwellShader::VertexB,
-        fix.MappedBase + fix.VertexShaderOffset, 0, vs_env.LoweredNative()};
-    vs_paired_env.EnsureLoweredNative();
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-
-    // Fragment lowers lazily on its own fallback compile.
-    fs_env.EnsureLoweredNative();
-    CHECK(LowerToMaxwellInvocationCount() == 2);
-
-    // Disabling direct SM86 and native IR dynamically forces lazy lowering even on eligible compute stages.
+    // Disabling direct SM86 dynamically falls back to Tier 2 native IR even on eligible compute stages.
     Vulkan::SetDirectSm86EnabledOverride(false);
-    Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
-#ifdef _WIN32
-    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
-    SCOPE_EXIT {
-        _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "");
-        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
-    };
-#else
-    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
-    SCOPE_EXIT {
-        unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
-        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
-    };
-#endif
     ComputeEnvironment disabled_direct_env{fix.compute, fix.memory,
                                            fix.MappedBase + fix.DirectComputeOffset, 0};
-    CHECK(LowerToMaxwellInvocationCount() == 2);
     pools.ReleaseContents();
     const auto disabled_res = Vulkan::CompileComputeStageWithLazyFallback(
         pools, disabled_direct_env, profile, host_info, 0, direct_info->unique_hash);
     CHECK_FALSE(disabled_res.compiled_direct);
     REQUIRE(disabled_res.spirv.size() >= 5);
-    CHECK(LowerToMaxwellInvocationCount() == 3);
+    CHECK(disabled_res.spirv[0] == 0x07230203U);
 }
 
-TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible SM86 shaders",
+TEST_CASE("Warm FileEnvironment cache reload succeeds via Tier 1 direct and Tier 2 native IR",
           "[video_core][ampere-lazy-lowering]") {
     LazyLoweringTestFixture fix;
     const std::array direct_cs{ExitInsn};
@@ -504,7 +429,6 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
 
     Vulkan::SetDirectSm86EnabledOverride(true);
     SCOPE_EXIT { Vulkan::SetDirectSm86EnabledOverride(std::nullopt); };
-    ResetLowerToMaxwellInvocationCount();
 
     const Shader::Profile profile = MakeSpirv16Profile();
     const Shader::HostTranslateInfo host_info = MakeHostInfo();
@@ -520,11 +444,9 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
                                                                       host_info, 0, *analyzed);
 #ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
     REQUIRE(cold_res.compiled_direct);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
 #else
     CHECK_FALSE(cold_res.compiled_direct);
     REQUIRE(cold_res.spirv.size() >= 5);
-    ResetLowerToMaxwellInvocationCount();
 #endif
 
     const Vulkan::ComputePipelineCacheKey key{
@@ -535,9 +457,6 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
     VideoCommon::SerializePipeline(key, std::array<const GenericEnvironment*, 1>{&cold_env},
                                    cache_file, VideoCommon::ShaderWarm::WarmCacheVersion);
     REQUIRE(std::filesystem::exists(cache_file));
-#ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
-    CHECK(LowerToMaxwellInvocationCount() == 0);
-#endif
 
     std::vector<Vulkan::ComputePipelineCacheKey> loaded_keys;
     std::vector<FileEnvironment> loaded_envs;
@@ -555,9 +474,6 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
     CHECK(loaded_keys[0] == key);
     CHECK(loaded_envs[0].IsNativeProgram());
     CHECK(loaded_envs[0].HasNativeInstructions());
-#ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV
-    CHECK(LowerToMaxwellInvocationCount() == 0);
-#endif
 
     pools.ReleaseContents();
     const auto warm_res = Vulkan::CompileComputeStageWithLazyFallback(pools, loaded_envs[0], profile,
@@ -567,13 +483,12 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
     REQUIRE(warm_res.spirv.size() >= 5);
     CHECK(warm_res.spirv[0] == 0x07230203U);
     CHECK(warm_res.spirv[1] == 0x00010600U);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
 #else
     CHECK_FALSE(warm_res.compiled_direct);
     REQUIRE(warm_res.spirv.size() >= 5);
 #endif
 
-    // Warm FileEnvironment also supports lazy fallback on demand and caches it cleanly.
+    // Warm FileEnvironment also supports Tier 2 native IR fallback when direct SM86 is disabled.
     std::vector<FileEnvironment> fallback_warm_envs;
     VideoCommon::LoadPipelines(
         {}, cache_file, VideoCommon::ShaderWarm::WarmCacheVersion,
@@ -586,77 +501,12 @@ TEST_CASE("Warm FileEnvironment cache reload succeeds without lowering eligible 
     REQUIRE(fallback_warm_envs.size() == 1);
 
     Vulkan::SetDirectSm86EnabledOverride(false);
-    Shader::Ampere::SetNativeAmpereIrEnabledOverride(false);
-#ifdef _WIN32
-    _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1");
-    SCOPE_EXIT {
-        _putenv_s("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "");
-        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
-    };
-#else
-    setenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK", "1", 1);
-    SCOPE_EXIT {
-        unsetenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
-        Shader::Ampere::SetNativeAmpereIrEnabledOverride(std::nullopt);
-    };
-#endif
-    ResetLowerToMaxwellInvocationCount();
     pools.ReleaseContents();
     const auto warm_fallback = Vulkan::CompileComputeStageWithLazyFallback(
         pools, fallback_warm_envs[0], profile, host_info, 0, key.unique_hash);
     CHECK_FALSE(warm_fallback.compiled_direct);
     REQUIRE(warm_fallback.spirv.size() >= 5);
     CHECK(warm_fallback.spirv[0] == 0x07230203U);
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-    CHECK(fallback_warm_envs[0].ReadInstruction(sizeof(Shader::ProgramHeader)) != 0);
-    CHECK(LowerToMaxwellInvocationCount() == 1);
-
-    // Pre-lowered legacy v34 disk records remain directly loadable with zero lowering calls.
-    auto prelowered = std::make_shared<LoweredNativeCode>();
-    auto lowered_prog = Shader::Ampere::LowerToMaxwell(direct_cs, {});
-    REQUIRE(lowered_prog);
-    const std::array<u64, sizeof(Shader::ProgramHeader) / sizeof(u64)> zero_header{};
-    prelowered->native_program_key = Shader::Ampere::NativeProgramKey(direct_cs);
-    prelowered->native_code.assign(direct_cs.begin(), direct_cs.end());
-    prelowered->source_size = direct_cs.size() * sizeof(Instruction);
-    prelowered->texture_bound = lowered_prog.required_texture_buffer;
-    prelowered->code = VideoCommon::LayOutLoweredNativeCode(zero_header, direct_cs, lowered_prog);
-
-    const std::filesystem::path legacy_file = temp_dir / "warm_legacy_v34.bin";
-    ComputeEnvironment legacy_env{fix.compute, fix.memory,
-                                  fix.MappedBase + fix.DirectComputeOffset, 0, prelowered};
-    const std::optional<u64> legacy_analyzed = legacy_env.Analyze();
-    REQUIRE(legacy_analyzed.has_value());
-    const u64 legacy_hash = *legacy_analyzed;
-    const Vulkan::ComputePipelineCacheKey legacy_key{
-        .unique_hash = legacy_hash,
-        .shared_memory_size = 0,
-        .workgroup_size = {1, 1, 1},
-    };
-    VideoCommon::SerializePipeline(legacy_key, std::array<const GenericEnvironment*, 1>{&legacy_env},
-                                   legacy_file, VideoCommon::ShaderWarm::WarmCacheVersion);
-
-    std::vector<FileEnvironment> loaded_legacy;
-    VideoCommon::LoadPipelines(
-        {}, legacy_file, VideoCommon::ShaderWarm::WarmCacheVersion,
-        [&](std::ifstream& file, FileEnvironment env) {
-            Vulkan::ComputePipelineCacheKey read_key{};
-            file.read(reinterpret_cast<char*>(&read_key), sizeof(read_key));
-            loaded_legacy.push_back(std::move(env));
-        },
-        [](std::ifstream&, std::vector<FileEnvironment>) {});
-    REQUIRE(loaded_legacy.size() == 1);
-    CHECK(loaded_legacy[0].IsNativeProgram());
-    CHECK_FALSE(loaded_legacy[0].HasNativeInstructions());
-
-    ResetLowerToMaxwellInvocationCount();
-    pools.ReleaseContents();
-    const auto legacy_res = Vulkan::CompileComputeStageWithLazyFallback(
-        pools, loaded_legacy[0], profile, host_info, 0, legacy_hash);
-    CHECK_FALSE(legacy_res.compiled_direct);
-    REQUIRE(legacy_res.spirv.size() >= 5);
-    CHECK(legacy_res.spirv[0] == 0x07230203U);
-    CHECK(LowerToMaxwellInvocationCount() == 0);
 }
 
 TEST_CASE("DirectSm86SupportsStage gates compute vs graphics and BuildsUnoptimized matches native_key",
@@ -740,7 +590,9 @@ TEST_CASE("Failed lazy ShaderInfo entries are evicted cleanly and do not stay we
         AmpereLazyLoweringTestAccess::RegisterFromEnv(*cache, env2, cpu_addr);
     REQUIRE(info2 != nullptr);
     AmpereLazyLoweringTestAccess::SetShaderInfoSlot(*cache, 1, info2);
-    REQUIRE_THROWS(env2.EnsureLoweredNative());
+    REQUIRE_THROWS(Vulkan::CompileComputeStageWithLazyFallback(pools, env2, MakeSpirv16Profile(),
+                                                               MakeHostInfo(), 0,
+                                                               info2->unique_hash));
     REQUIRE(info2->lowered_native->HasFailedLowering());
     CHECK(AmpereLazyLoweringTestAccess::EvictFailedLazyShaders(*cache) == 1);
     CHECK(AmpereLazyLoweringTestAccess::Find(*cache, cpu_addr) == nullptr);
@@ -844,7 +696,7 @@ TEST_CASE("BuildNativeSnapshot reads viewport and texture bound without ALU poin
     CHECK(vs_snap.viewport_transform_state == 0);
 }
 
-TEST_CASE("GenericEnvironment::Serialize preserves SM86 blob after concurrent lazy lowering",
+TEST_CASE("GenericEnvironment::Serialize preserves SM86 blob",
           "[video_core][ampere-lazy-lowering]") {
     LazyLoweringTestFixture fix;
     const std::array direct_cs{ExitInsn};
@@ -856,13 +708,6 @@ TEST_CASE("GenericEnvironment::Serialize preserves SM86 blob after concurrent la
     REQUIRE(analyzed.has_value());
     const u64 expected_key = direct_env.NativeProgramKey();
     REQUIRE(expected_key != 0);
-
-    // Simulate another pipeline lazily lowering the shared LoweredNativeCode before serialization.
-    ComputeEnvironment sibling_env{fix.compute, fix.memory,
-                                   fix.MappedBase + fix.DirectComputeOffset, 0,
-                                   direct_env.LoweredNative()};
-    sibling_env.EnsureLoweredNative();
-    REQUIRE(direct_env.LoweredNative()->HasLoweredCode());
 
     const std::filesystem::path temp_dir =
         std::filesystem::temp_directory_path() / "eglantine_serialize_sm86_race_test";

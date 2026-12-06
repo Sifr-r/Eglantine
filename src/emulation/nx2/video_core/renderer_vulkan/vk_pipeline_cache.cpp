@@ -138,47 +138,12 @@ constexpr u32 CACHE_VERSION = 37;
 static_assert(CACHE_VERSION == VideoCommon::ShaderWarm::WarmCacheVersion,
               "Shader precache files use the pipeline cache version");
 
-bool AllowMaxwellFallback() noexcept {
-    const char* const value = std::getenv("EDEN_NX2_ALLOW_MAXWELL_FALLBACK");
-    return value != nullptr && value[0] == '1';
-}
-
-void EnsureEnvironmentLowered(Shader::Environment& env, bool has_generic_envs) {
-    if (has_generic_envs) {
-        static_cast<GenericEnvironment&>(env).EnsureLoweredNative();
-    } else {
-        static_cast<FileEnvironment&>(env).EnsureLoweredNative();
-    }
-}
-
-[[nodiscard]] Shader::IR::Program TranslateNativeOrFallback(
-    ShaderPools& pools, Shader::Environment& env, Shader::Environment& raw_env,
-    const Shader::HostTranslateInfo& host_info, u32 cfg_offset, bool is_vertex_a,
-    bool has_generic_envs) {
-    if (env.IsNativeProgram() && Shader::Ampere::IsNativeAmpereIrEnabled()) {
+[[nodiscard]] Shader::IR::Program TranslateStage(ShaderPools& pools, Shader::Environment& env,
+                                                 const Shader::HostTranslateInfo& host_info,
+                                                 u32 cfg_offset, bool is_vertex_a) {
+    if (env.IsNativeProgram()) {
         const auto native_code = env.NativeInstructions();
-        if (!native_code.empty()) {
-            auto native_res = Shader::Ampere::TryTranslateProgram(
-                pools.inst, pools.block, env, native_code, host_info);
-            if (native_res.program.has_value()) {
-                return std::move(*native_res.program);
-            }
-            if (!AllowMaxwellFallback()) {
-                LOG_ERROR(Render_Vulkan,
-                          "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): "
-                          "{}",
-                          static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
-                          native_res.fallback_opcode, native_res.fallback_reason);
-                throw Shader::RuntimeError(
-                    "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): {}",
-                    static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
-                    native_res.fallback_opcode, native_res.fallback_reason);
-            }
-            LOG_DEBUG(Render_Vulkan,
-                      "Native SM86 IR fallback (offset={:#x}, op={:#x}): {}",
-                      native_res.fallback_offset, native_res.fallback_opcode,
-                      native_res.fallback_reason);
-        } else if (!AllowMaxwellFallback()) {
+        if (native_code.empty()) {
             LOG_ERROR(Render_Vulkan,
                       "Native SM86 IR translation failed (stage={}): empty native instruction "
                       "stream",
@@ -187,19 +152,19 @@ void EnsureEnvironmentLowered(Shader::Environment& env, bool has_generic_envs) {
                 "Native SM86 IR translation failed (stage={}): empty native instruction stream",
                 static_cast<u32>(env.ShaderStage()));
         }
-    }
-    if (raw_env.IsNativeProgram()) {
-        if (!AllowMaxwellFallback()) {
-            LOG_ERROR(Render_Vulkan,
-                      "Native SM86 Maxwell fallback is disabled (stage={}); set "
-                      "EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
-                      static_cast<u32>(env.ShaderStage()));
-            throw Shader::RuntimeError(
-                "Native SM86 Maxwell fallback is disabled (stage={}); set "
-                "EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
-                static_cast<u32>(env.ShaderStage()));
+        auto native_res = Shader::Ampere::TryTranslateProgram(pools.inst, pools.block, env,
+                                                              native_code, host_info);
+        if (native_res.program.has_value()) {
+            return std::move(*native_res.program);
         }
-        EnsureEnvironmentLowered(raw_env, has_generic_envs);
+        LOG_ERROR(Render_Vulkan,
+                  "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): {}",
+                  static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
+                  native_res.fallback_opcode, native_res.fallback_reason);
+        throw Shader::RuntimeError(
+            "Native SM86 IR translation failed (stage={}, offset={:#x}, op={:#x}): {}",
+            static_cast<u32>(env.ShaderStage()), native_res.fallback_offset,
+            native_res.fallback_opcode, native_res.fallback_reason);
     }
     Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, cfg_offset, is_vertex_a};
     return TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
@@ -673,46 +638,38 @@ DirectSm86CompileResult CompileComputeStageImpl(
         max_shared_memory);
     if (!result.compiled_direct) {
         std::optional<Shader::IR::Program> maybe_program;
-        if (env.IsNativeProgram() && Shader::Ampere::IsNativeAmpereIrEnabled()) {
+        if (env.IsNativeProgram()) {
             const auto native_code = env.NativeInstructions();
-            if (!native_code.empty()) {
-                auto native_res = Shader::Ampere::TryTranslateProgram(
-                    pools.inst, pools.block, env, native_code, host_info);
-                if (native_res.program.has_value()) {
-                    maybe_program = std::move(*native_res.program);
-                } else if (!AllowMaxwellFallback()) {
-                    LOG_ERROR(Render_Vulkan,
-                              "Native SM86 IR compute translation failed (hash={:#016x}, "
-                              "stage={}, offset={:#x}, op={:#x}): {}",
-                              unique_hash, static_cast<u32>(env.ShaderStage()),
-                              native_res.fallback_offset, native_res.fallback_opcode,
-                              native_res.fallback_reason);
-                    throw Shader::RuntimeError(
-                        "Native SM86 IR compute translation failed (hash={:#016x}, stage={}, "
-                        "offset={:#x}, op={:#x}): {}",
-                        unique_hash, static_cast<u32>(env.ShaderStage()),
-                        native_res.fallback_offset, native_res.fallback_opcode,
-                        native_res.fallback_reason);
-                } else {
-                    LOG_DEBUG(Render_Vulkan,
-                              "Native SM86 IR compute fallback (offset={:#x}, op={:#x}): {}",
-                              native_res.fallback_offset, native_res.fallback_opcode,
-                              native_res.fallback_reason);
-                }
-            }
-        }
-        if (!maybe_program.has_value()) {
-            if (env.IsNativeProgram() && !AllowMaxwellFallback()) {
+            if (native_code.empty()) {
+                env.MarkNativeCompilationFailed();
                 LOG_ERROR(Render_Vulkan,
-                          "Native SM86 compute Maxwell fallback is disabled (hash={:#016x}, "
-                          "stage={}); set EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                          "Native SM86 IR compute translation failed (hash={:#016x}, stage={}): "
+                          "empty native instruction stream",
                           unique_hash, static_cast<u32>(env.ShaderStage()));
                 throw Shader::RuntimeError(
-                    "Native SM86 compute Maxwell fallback is disabled (hash={:#016x}, stage={}); "
-                    "set EDEN_NX2_ALLOW_MAXWELL_FALLBACK=1 to allow fallback",
+                    "Native SM86 IR compute translation failed (hash={:#016x}, stage={}): "
+                    "empty native instruction stream",
                     unique_hash, static_cast<u32>(env.ShaderStage()));
             }
-            env.EnsureLoweredNative();
+            auto native_res = Shader::Ampere::TryTranslateProgram(
+                pools.inst, pools.block, env, native_code, host_info);
+            if (!native_res.program.has_value()) {
+                env.MarkNativeCompilationFailed();
+                LOG_ERROR(Render_Vulkan,
+                          "Native SM86 IR compute translation failed (hash={:#016x}, "
+                          "stage={}, offset={:#x}, op={:#x}): {}",
+                          unique_hash, static_cast<u32>(env.ShaderStage()),
+                          native_res.fallback_offset, native_res.fallback_opcode,
+                          native_res.fallback_reason);
+                throw Shader::RuntimeError(
+                    "Native SM86 IR compute translation failed (hash={:#016x}, stage={}, "
+                    "offset={:#x}, op={:#x}): {}",
+                    unique_hash, static_cast<u32>(env.ShaderStage()),
+                    native_res.fallback_offset, native_res.fallback_opcode,
+                    native_res.fallback_reason);
+            }
+            maybe_program = std::move(*native_res.program);
+        } else {
             Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};
             maybe_program = TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
         }
@@ -3340,9 +3297,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 StageCache::Recorder recorder{env};
                 const u32 cfg_offset{
                     static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-                programs[index] = TranslateNativeOrFallback(own, recorder, env, host_info,
-                                                            cfg_offset, index == 0,
-                                                            has_generic_envs);
+                programs[index] = TranslateStage(own, recorder, host_info, cfg_offset, index == 0);
                 auto translation = std::make_shared<StageCache::Translation>();
                 translation->signature = signatures[index];
                 translation->reads = recorder.TakeReads();
@@ -3382,9 +3337,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             // programs[index] and recorded[index] came from the parallel translation above.
         } else if (cacheable) {
             StageCache::Recorder recorder{stage_env};
-            programs[index] = TranslateNativeOrFallback(pools, recorder, stage_env, host_info,
-                                                        cfg_offset, index == 0,
-                                                        has_generic_envs);
+            programs[index] =
+                TranslateStage(pools, recorder, host_info, cfg_offset, index == 0);
             auto translation = std::make_shared<StageCache::Translation>();
             translation->signature = std::move(signature);
             translation->reads = recorder.TakeReads();
@@ -3392,14 +3346,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             recorded[index] = std::move(translation);
         } else if (!uses_vertex_a || index != 1) {
             // Normal path
-            programs[index] = TranslateNativeOrFallback(pools, stage_env, stage_env, host_info,
-                                                        cfg_offset, index == 0,
-                                                        has_generic_envs);
+            programs[index] =
+                TranslateStage(pools, stage_env, host_info, cfg_offset, index == 0);
         } else {
             // VertexB path when VertexA is present.
             auto& program_va{programs[0]};
-            auto program_vb{TranslateNativeOrFallback(pools, stage_env, stage_env, host_info,
-                                                      cfg_offset, index == 0, has_generic_envs)};
+            auto program_vb{
+                TranslateStage(pools, stage_env, host_info, cfg_offset, index == 0)};
             programs[index] =
                 MergeDualVertexPrograms(program_va, program_vb, stage_env, host_info);
         }
@@ -3690,8 +3643,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                 Shader::Environment& env{*stage_envs[index]};
                 const u32 cfg_offset{
                     static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
-                program = TranslateNativeOrFallback(pools, env, env, host_info, cfg_offset,
-                                                    index == 0, has_generic_envs);
+                program = TranslateStage(pools, env, host_info, cfg_offset, index == 0);
             }
             if (mesh_emulation &&
                 (program.stage == Shader::Stage::Mesh || program.stage == Shader::Stage::Task)) {

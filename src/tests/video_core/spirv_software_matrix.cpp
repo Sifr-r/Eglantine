@@ -16,7 +16,8 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/exception.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
+#include "shader_recompiler/frontend/ampere/native_translate.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 
 namespace {
@@ -424,12 +425,48 @@ TEST_CASE("Cooperative HMMA self-test shader runs one lowering on one warp",
     }
 }
 
-TEST_CASE("Synthetic HMMA.16816.F16 lowering covers inline, compact, and guarded fallback",
+TEST_CASE("Synthetic HMMA.16816.F16 native IR translation handles unpredicated and guarded forms",
           "[video_core][tensor][ampere]") {
     using Shader::Ampere::Instruction;
-    using Shader::Ampere::LowerToMaxwellWith;
+
+    struct ComputeTensorEnv final : public Shader::Environment {
+        explicit ComputeTensorEnv(std::span<const Instruction> native_) : native_code{native_} {
+            stage = Shader::Stage::Compute;
+            is_proprietary_driver = true;
+        }
+        bool IsNativeProgram() const override { return true; }
+        std::span<const Instruction> NativeInstructions() const override { return native_code; }
+        u64 ReadInstruction(u32) override { return 0; }
+        u32 ReadCbufValue(u32, u32) override { return 0; }
+        Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
+        Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
+            return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+        }
+        bool IsTexturePixelFormatInteger(u32) override { return false; }
+        u32 ReadViewportTransformState() override { return 1; }
+        u32 TextureBoundBuffer() const override { return 0; }
+        u32 LocalMemorySize() const override { return 0; }
+        u32 SharedMemorySize() const override { return 64; }
+        std::array<u32, 3> WorkgroupSize() const override { return {64, 1, 1}; }
+        bool HasHLEMacroState() const override { return false; }
+        std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+            return std::nullopt;
+        }
+        void Dump(u64, u64) override {}
+        std::span<const Instruction> native_code;
+        bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {
+            return index == 0 && offset == 0x160;
+        }
+    };
 
     constexpr Instruction Exit{{0x0000794d, 0, 0x03800000, 0}};
+    // ULDC.64 UR4, c[0][0x160]
+    constexpr Instruction UldcPtr{{0x00007ab9U | (4U << 16), 0x160U << 6, 5U << 9, 0}};
+    // MOV R2, 0
+    constexpr Instruction MovZero{{0x00027802U, 0U, 0x00000f00U, 0}};
+    // STG.E [UR4 + R2], R8
+    constexpr Instruction StgOut{
+        {0x986U | (7U << 12) | (2U << 24), 8U, 0x0810a100U | 4U | (4U << 9), 0}};
     // Synthetic HMMA.16816.F16 (opcode 0x23c, depth=16 via 0x800 in word[2]):
     // D=R8..R9, A=R12..R15, B=R16..R17, C=R20..R21.
     constexpr Instruction HmmaUnpred{
@@ -437,37 +474,21 @@ TEST_CASE("Synthetic HMMA.16816.F16 lowering covers inline, compact, and guarded
     constexpr Instruction HmmaGuarded{
         {0x23cU | (1U << 12) | (8U << 16) | (12U << 24), 16U, 0x800U | 20U, 0}};
 
-    // Disabled tensor lowering rejects HMMA unless EDEN_NX2_TENSOR is forced.
-    if (std::getenv("EDEN_NX2_TENSOR") == nullptr) {
-        const auto disabled = LowerToMaxwellWith(std::array{HmmaUnpred, Exit}, 0, {.tensor = false});
-        CHECK_FALSE(static_cast<bool>(disabled));
+    for (const auto& code :
+         {std::array{UldcPtr, MovZero, HmmaUnpred, StgOut, Exit},
+          std::array{UldcPtr, MovZero, HmmaGuarded, StgOut, Exit}}) {
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        ComputeTensorEnv env{code};
+        Shader::HostTranslateInfo host{};
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code, host);
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        const bool has_tensor_mul_add = std::ranges::any_of(res.program->blocks, [](const auto* blk) {
+            return std::ranges::any_of(blk->Instructions(), [](const auto& inst) {
+                return inst.GetOpcode() == Shader::IR::Opcode::TensorMulAdd;
+            });
+        });
+        CHECK(has_tensor_mul_add);
     }
-
-    const auto expanded = LowerToMaxwellWith(std::array{HmmaUnpred, Exit}, 0,
-                                             {.tensor = true, .compact_tensor = false});
-    INFO(expanded.error);
-    REQUIRE(static_cast<bool>(expanded));
-    CHECK(std::ranges::none_of(expanded.instructions,
-                               [](u64 word) { return (word >> 52) == 0x5d3; }));
-    CHECK(std::ranges::any_of(expanded.instructions,
-                              [](u64 word) { return (word >> 52) == 0x598; }));
-
-    const auto compact = LowerToMaxwellWith(std::array{HmmaUnpred, Exit}, 0,
-                                            {.tensor = true, .compact_tensor = true});
-    INFO(compact.error);
-    REQUIRE(static_cast<bool>(compact));
-    REQUIRE(compact.instructions.size() == 2);
-    CHECK((compact.instructions[0] >> 52) == 0x5d3);
-    CHECK(((compact.instructions[0] >> 48) & 3) == 1);
-
-    // Predicated HMMA falls back to the inline expansion even when compact_tensor is true.
-    const auto guarded = LowerToMaxwellWith(std::array{HmmaGuarded, Exit}, 0,
-                                            {.tensor = true, .compact_tensor = true});
-    INFO(guarded.error);
-    REQUIRE(static_cast<bool>(guarded));
-    CHECK(std::ranges::none_of(guarded.instructions,
-                               [](u64 word) { return (word >> 52) == 0x5d3; }));
-    CHECK(std::ranges::any_of(guarded.instructions, [](u64 word) {
-        return (word >> 52) == 0x598 && ((word >> 16) & 15) == 1;
-    }));
 }

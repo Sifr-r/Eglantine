@@ -192,17 +192,9 @@ if(TARGET nx2_core)
         core/system_test_context.h
         input_common/tas_input.cpp
         video_core/ampere_compute_detach.cpp
-        video_core/ampere_compute_lowering.cpp
         video_core/ampere_depth_compare.cpp
         video_core/ampere_direct_spirv.cpp
-        video_core/ampere_f2i.cpp
-        video_core/ampere_geometry.cpp
-        video_core/ampere_gradient.cpp
-        video_core/ampere_i2f.cpp
         video_core/ampere_lazy_lowering.cpp
-        video_core/ampere_ldc.cpp
-        video_core/ampere_logged_numeric.cpp
-        video_core/ampere_lowering.cpp
         video_core/ampere_native_alu_float.cpp
         video_core/ampere_native_alu_int.cpp
         video_core/ampere_native_cfg.cpp
@@ -212,8 +204,6 @@ if(TARGET nx2_core)
         video_core/ampere_native_texture.cpp
         video_core/ampere_native_warp_gfx.cpp
         video_core/ampere_program.cpp
-        video_core/ampere_returns.cpp
-        video_core/ampere_vote.cpp
         video_core/astc.cpp
         video_core/buffer_dependency_trace.cpp
         video_core/buffer_download_policy.cpp

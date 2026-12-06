@@ -274,12 +274,10 @@ enum class Reg : u64 {
 static_assert(static_cast<int>(Reg::RZ) == 255);
 
 constexpr size_t NUM_USER_REGS = 255;
-// Native lowering keeps shadowed guest registers and borrowed scratch registers in two more banks
-// of 256 (R256-R767). Only native register copies (a MOV form Maxwell code never uses) reach them.
-constexpr size_t NUM_REGS = 768;
-
 constexpr size_t UNIFORM_REG_BASE = 256;
 constexpr size_t NUM_UNIFORM_REGS = 63;
+// R0..R254 (user registers), RZ (255), and UR0..UR62 (uniform registers 256..318).
+constexpr size_t NUM_REGS = UNIFORM_REG_BASE + NUM_UNIFORM_REGS;
 
 [[nodiscard]] constexpr Reg UniformReg(u32 index) noexcept {
     return index >= NUM_UNIFORM_REGS ? Reg::RZ : static_cast<Reg>(UNIFORM_REG_BASE + index);

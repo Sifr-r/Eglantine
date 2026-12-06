@@ -22,6 +22,7 @@
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/reg.h"
 #include "shader_recompiler/program_header.h"
+#include "video_core/mkw_wave_workaround.h"
 
 namespace Shader::Ampere::Translate {
 namespace {
@@ -96,6 +97,16 @@ IR::Condition MakeGuardCondition(u32 guard_bits) noexcept {
     return IR::Condition{static_cast<IR::Pred>(id), neg};
 }
 
+void EmitMkwZeroDepthFallback(IR::IREmitter& ir) {
+    // At this point R8=(water-ground)*20, R9=water and R4=saturate(R8).
+    // Both R8 and R9 zero identifies the entirely empty pair, including neither
+    // real shallows (equal nonzero heights) nor dry ground (negative depth).
+    const IR::U32 both{ir.BitwiseOr(ir.GetReg(IR::Reg::R8), ir.GetReg(IR::Reg::R9))};
+    const IR::U1 empty{ir.IEqual(both, ir.Imm32(0U))};
+    const IR::U32 patched{ir.Select(empty, ir.Imm32(0x3f800000U), ir.GetReg(IR::Reg::R4))};
+    ir.SetReg(IR::Reg::R4, patched);
+}
+
 // ============================================================================
 // Fast Linear Structured Pass (acyclic + natural loops)
 // ============================================================================
@@ -109,6 +120,7 @@ struct CFContext {
     Stage stage;
     std::span<const Instruction> code;
     std::vector<u32> loop_tail_by_header;
+    bool apply_mkw_zero_depth_fallback{VideoCommon::ShouldApplyMkwZeroDepthFallback(code)};
     IR::AbstractSyntaxList syntax_list;
     std::string fallback_reason;
     u32 fallback_offset{};
@@ -397,6 +409,12 @@ struct CFContext {
                 }
 
                 return Fail(idx, opcode, "unstructured BRA target outside scope", true);
+            }
+
+            if (apply_mkw_zero_depth_fallback &&
+                idx == VideoCommon::MKW_ZERO_DEPTH_FALLBACK_INSN_INDEX) {
+                IR::IREmitter mkw_ir{*cur_block};
+                EmitMkwZeroDepthFallback(mkw_ir);
             }
 
             const u32 guard_bits = insn.Bits(12, 4);
@@ -1796,6 +1814,10 @@ private:
                 opcode == 0x95cU || opcode == 0x95bU) {
                 continue;
             }
+            if (apply_mkw_zero_depth_fallback &&
+                idx == VideoCommon::MKW_ZERO_DEPTH_FALLBACK_INSN_INDEX) {
+                EmitMkwZeroDepthFallback(ir);
+            }
             const u32 guard_bits = insn.Bits(12, 4);
             if (guard_bits == 15U) {
                 continue;
@@ -2200,6 +2222,7 @@ private:
     Stage stage;
     std::span<const Instruction> code;
     IR::AbstractSyntaxList& syntax_list;
+    bool apply_mkw_zero_depth_fallback{VideoCommon::ShouldApplyMkwZeroDepthFallback(code)};
     bool uses_demote_to_helper{};
     const Flow::Block dummy_flow_block{};
     bool ok{false};

@@ -28,7 +28,7 @@
 #include "common/polyfill_thread.h"
 #include "common/unique_function.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
@@ -38,53 +38,22 @@ class Memorymanager;
 
 namespace VideoCommon {
 
-/// The shader hash of lowered native code (frame dump "shaders", pipeline cache keys).
+/// The shader hash of native/lowered code (frame dump "shaders", pipeline cache keys).
 u64 NativeShaderHash(std::span<const u64> code);
 
-/// Resets the counter of Shader::Ampere::LowerToMaxwell invocations (for tests).
-void ResetLowerToMaxwellInvocationCount() noexcept;
-
-/// Returns the number of Shader::Ampere::LowerToMaxwell invocations since startup or reset.
-[[nodiscard]] u64 LowerToMaxwellInvocationCount() noexcept;
-
-/// The code an environment holds for a lowered native program: `header` (the shader header,
-/// zero for compute), the instructions with a Maxwell scheduling word before every fourth word,
-/// a zero word and the native address map. Applies the per-program workarounds to `lowered`
-/// first. The runtime and the shader precache builder must lay programs out the same way.
-std::vector<u64> LayOutLoweredNativeCode(std::span<const u64> header,
-                                         std::span<const Shader::Ampere::Instruction> native,
-                                         Shader::Ampere::LoweredProgram& lowered);
-
-/// A native (Switch 2) program captured during shader discovery and lowered lazily to Maxwell
-/// code on demand. The shader cache keeps it so environments built for pipelines reuse both
-/// the captured SM86 program and at most one lazy LowerToMaxwell translation.
+/// A native (Switch 2) program captured during shader discovery. The shader cache keeps it so
+/// environments built for pipelines reuse the captured SM86 program.
 struct LoweredNativeCode {
-    struct LazyLoweringState {
-        std::mutex mutex;
-        std::atomic<bool> attempted{false};
-        bool succeeded{false};
-        std::vector<u64> code;
-        size_t source_size{};
-        u32 texture_bound = ~0U;
-        std::exception_ptr error;
-    };
-
     u64 diagnostic_key{};
     /// Shader::Ampere::NativeProgramKey of the captured program (shader dump file names).
     u64 native_program_key{};
-    /// Shader header, lowered instructions with Maxwell scheduling words, then the native
-    /// address map (populated when eagerly lowered, e.g. in tests).
-    std::vector<u64> code;
     /// Original captured SM86 instructions kept for direct SPIR-V compilation / snapshots.
     std::vector<Shader::Ampere::Instruction> native_code;
     /// Bytes of the native program that were read, header included.
     size_t source_size{};
-    /// Constant buffer holding the texture handles if the program requires one, otherwise ~0U
-    /// (the engine's register value is used).
-    u32 texture_bound = ~0U;
-    /// Deterministic hash computed from captured SM86 code and lowering options before lowering.
+    /// Deterministic hash computed from captured SM86 code and options.
     u64 native_hash{};
-    /// Capture context used if Shader::Ampere::LowerToMaxwell must run lazily on fallback.
+    /// Capture context for native translation and serialization.
     std::array<u64, sizeof(Shader::ProgramHeader) / sizeof(u64)> header{};
     GPUVAddr program_base{};
     u32 source_header_size{};
@@ -92,37 +61,14 @@ struct LoweredNativeCode {
     bool native_tensor{};
     bool native_compact_tensor{};
     bool has_native_context{};
-    std::shared_ptr<LazyLoweringState> lazy;
-
-    [[nodiscard]] bool HasLoweredCode() const noexcept {
-        if (!code.empty()) {
-            return true;
-        }
-        return lazy && lazy->attempted.load(std::memory_order_acquire) && lazy->succeeded;
-    }
+    mutable std::atomic<bool> failed_compilation{false};
 
     [[nodiscard]] bool HasFailedLowering() const noexcept {
-        if (!code.empty()) {
-            return false;
-        }
-        return lazy && lazy->attempted.load(std::memory_order_acquire) && !lazy->succeeded;
+        return failed_compilation.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] std::span<const u64> LoweredWords() const noexcept {
-        if (!code.empty()) {
-            return code;
-        }
-        if (lazy && lazy->attempted.load(std::memory_order_acquire) && lazy->succeeded) {
-            return lazy->code;
-        }
-        return {};
-    }
-
-    [[nodiscard]] u32 EffectiveTextureBound() const noexcept {
-        if (lazy && lazy->attempted.load(std::memory_order_acquire) && lazy->succeeded) {
-            return lazy->texture_bound;
-        }
-        return texture_bound;
+    void MarkCompilationFailed() const noexcept {
+        failed_compilation.store(true, std::memory_order_release);
     }
 };
 
@@ -224,11 +170,11 @@ public:
         return lowered_native ? lowered_native->native_program_key : 0;
     }
 
-    [[nodiscard]] bool HasLoweredNativeCode() const noexcept;
-
-    /// Ensures native SM86 instructions have been lowered to Maxwell code (no-op if already lowered
-    /// or non-native). Thread-safe across environments sharing the same LoweredNativeCode.
-    void EnsureLoweredNative();
+    void MarkNativeCompilationFailed() const noexcept {
+        if (lowered_native) {
+            lowered_native->MarkCompilationFailed();
+        }
+    }
 
     [[nodiscard]] bool CanBeSerialized() const noexcept;
 
@@ -260,14 +206,11 @@ protected:
     void TryPreprobeTextureFromPool(GPUVAddr tic_addr, u32 tic_limit, bool via_header_index,
                                     u32 cbuf_index, u32 cbuf_offset);
 
-    /// Adopts an already captured native program, or captures it lazily without running
-    /// Shader::Ampere::LowerToMaxwell.
+    /// Adopts an already captured native program, or captures it lazily.
     void InitializeNativeCode(std::shared_ptr<const LoweredNativeCode> lowered,
                               u32 source_header_size = 128, bool geometry = false);
     [[nodiscard]] std::shared_ptr<const LoweredNativeCode> CaptureNativeCode(
         u32 source_header_size, bool geometry = false);
-    std::shared_ptr<const LoweredNativeCode> LowerNativeCode(u32 source_header_size,
-                                                              bool geometry = false);
     size_t native_source_size{};
     /// Lower matrix multiplies too (KeplerCompute::EmulatesNativeTensorPrograms).
     bool native_tensor{};
@@ -508,8 +451,11 @@ public:
         return lowered_native ? lowered_native->native_program_key : 0;
     }
 
-    /// Lazily lowers captured SM86 instructions serialized on disk when Maxwell fallback is needed.
-    void EnsureLoweredNative();
+    void MarkNativeCompilationFailed() const noexcept {
+        if (lowered_native) {
+            lowered_native->MarkCompilationFailed();
+        }
+    }
 
     /// Builds an immutable native shader snapshot from serialized SM86 code and recorded metadata.
     [[nodiscard]] NativeShaderSnapshot BuildNativeSnapshot() const;

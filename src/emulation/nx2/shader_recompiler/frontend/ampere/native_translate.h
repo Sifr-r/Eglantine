@@ -26,13 +26,6 @@ struct NativeTranslateResult {
     u32 fallback_opcode{};
 };
 
-/// Returns true when direct C++ SM86 -> Shader::IR translation is active (EDEN_NX2_NATIVE_IR,
-/// enabled by default; set EDEN_NX2_NATIVE_IR=0 to disable).
-[[nodiscard]] bool IsNativeAmpereIrEnabled() noexcept;
-
-/// Overrides IsNativeAmpereIrEnabled() for tests; pass std::nullopt to restore default/env.
-void SetNativeAmpereIrEnabledOverride(std::optional<bool> enabled) noexcept;
-
 struct NativeIrFallbackEntry {
     Stage stage{};
     u32 opcode{};
@@ -45,9 +38,8 @@ void ResetNativeIrStats() noexcept;
 [[nodiscard]] u64 NativeIrFallbackCount() noexcept;
 [[nodiscard]] std::vector<NativeIrFallbackEntry> NativeIrFallbackHistogram();
 
-/// Translates native 128-bit SM86 instructions directly into an optimized Shader::IR::Program
-/// without lowering through Maxwell SASS. Returns program = std::nullopt on unsupported opcodes
-/// or unstructured control flow so the caller can fall back to LowerToMaxwell.
+/// Translates native 128-bit SM86 instructions directly into an optimized Shader::IR::Program.
+/// Returns program = std::nullopt on unsupported opcodes or unstructured control flow.
 [[nodiscard]] NativeTranslateResult TryTranslateProgram(ObjectPool<IR::Inst>& inst_pool,
                                                         ObjectPool<IR::Block>& block_pool,
                                                         Environment& env,

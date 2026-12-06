@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -14,32 +13,11 @@
 
 namespace Shader::Ampere {
 namespace {
-std::atomic<s8> g_native_ir_override{-1};
 std::atomic<u64> g_native_ir_success_count{0};
 std::atomic<u64> g_native_ir_fallback_count{0};
 std::mutex g_fallback_histogram_mutex;
 std::map<std::tuple<Stage, u32, std::string>, u64> g_fallback_histogram;
 } // namespace
-
-bool IsNativeAmpereIrEnabled() noexcept {
-    const s8 ov = g_native_ir_override.load(std::memory_order_relaxed);
-    if (ov >= 0) {
-        return ov != 0;
-    }
-    static const bool env_default = [] {
-        const char* const value = std::getenv("EDEN_NX2_NATIVE_IR");
-        return value == nullptr || value[0] != '0';
-    }();
-    return env_default;
-}
-
-void SetNativeAmpereIrEnabledOverride(std::optional<bool> enabled) noexcept {
-    if (!enabled.has_value()) {
-        g_native_ir_override.store(-1, std::memory_order_relaxed);
-    } else {
-        g_native_ir_override.store(*enabled ? 1 : 0, std::memory_order_relaxed);
-    }
-}
 
 void ResetNativeIrStats() noexcept {
     g_native_ir_success_count.store(0, std::memory_order_relaxed);

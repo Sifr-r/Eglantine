@@ -5,7 +5,7 @@
 
 # Retire Ampere-to-Maxwell Lowering Fallback in the Switch 2 (`nx2`) Core
 
-> **Status:** Proposed plan (2026-12-06).
+> **Status:** Complete (Phases 0–6 implemented and verified, 2026-12-06).
 >
 > **Scope:** Strictly `nx2` ([`src/emulation/nx2/`](../src/emulation/nx2/), [`rust/crates/ampere_spirv/`](../rust/crates/ampere_spirv/), and `nx2` Catch2 suites in [`src/tests/`](../src/tests/)). The frozen `nx1` core ([`src/emulation/nx1/`](../src/emulation/nx1/)) is untouched. Any edits in [`src/emulation/nx_shared/`](../src/emulation/nx_shared/) must remain behavior-neutral for `nx1` or be guarded behind `EGLANTINE_CORE_NX2`.
 
@@ -70,7 +70,7 @@ After retirement, native SM86 compilation in `nx2` has two clean tiers:
 
 ## 5. Phased Execution Plan
 
-### Phase 0 — Fallback Telemetry & Header Decoupling
+### Phase 0 — Fallback Telemetry & Header Decoupling (Complete)
 *Goal: Measure exact real-title fallbacks before writing translators, and break header coupling to `lower_to_maxwell.h`.*
 
 1. **Decouple shared SM86 types:**
@@ -85,7 +85,7 @@ After retirement, native SM86 compilation in `nx2` has two clean tiers:
 
 ---
 
-### Phase 1 — Native SM86 CFG & Structurizer
+### Phase 1 — Native SM86 CFG & Structurizer (Complete)
 *Goal: Eliminate all control-flow, subroutine (`CALL`/`RET`), and jump-table (`BRX`) fallbacks.*
 
 1. **Add `Ampere::Flow::CFG`** under `src/emulation/nx2/shader_recompiler/frontend/ampere/translate/`:
@@ -104,7 +104,7 @@ After retirement, native SM86 compilation in `nx2` has two clean tiers:
 
 ---
 
-### Phase 2 — Native IR Texture & Surface Parity
+### Phase 2 — Native IR Texture & Surface Parity (Complete)
 *Goal: Unblock ~90–95% of all graphics shader fallbacks.*
 
 1. **Modularize `translate/`:** Split [`translator.cpp`](../src/emulation/nx2/shader_recompiler/frontend/ampere/translate/translator.cpp) into focused translation units (`translate_texture.cpp`, `translate_alu_int.cpp`, `translate_alu_float.cpp`, `translate_mem_tensor.cpp`, `translate_warp_pred.cpp`, `translate_graphics.cpp`) for parallel development and testing.
@@ -118,7 +118,7 @@ After retirement, native SM86 compilation in `nx2` has two clean tiers:
 
 ---
 
-### Phase 3 — Full SM86 Instruction Parity
+### Phase 3 — Full SM86 Instruction Parity (Complete)
 *Goal: Close the remaining opcode tail observed in Phase 0 telemetry and achieve full parity with `lower_*.h`.*
 
 Parallelizable by instruction domain:
@@ -133,7 +133,7 @@ Parallelizable by instruction domain:
 
 ---
 
-### Phase 4 — Vulkan-Only Native Guard, Differential Testing & Benchmarking
+### Phase 4 — Vulkan-Only Native Guard, Differential Testing & Benchmarking (Complete)
 *Goal: Enforce Vulkan-only native SM86, eliminate all remaining callers, and prove accuracy + speed gains.*
 
 1. **Enforce Vulkan-only native SM86 in `nx2`:** Guard/reject native SM86 cleanly in [`gl_shader_cache.cpp`](../src/emulation/nx2/video_core/renderer_opengl/gl_shader_cache.cpp) and prefer/force Vulkan for Switch 2 titles in core/frontend init.
@@ -146,7 +146,7 @@ Parallelizable by instruction domain:
 
 ---
 
-### Phase 5 — Soft Deprecation Gate
+### Phase 5 — Soft Deprecation Gate (Complete)
 *Goal: Catch any unseen edge-case shaders before deleting lowering code.*
 
 1. Disable `LowerToMaxwell` fallback by default in [`vk_pipeline_cache.cpp`](../src/emulation/nx2/video_core/renderer_vulkan/vk_pipeline_cache.cpp#L149-L172) and [`CompileComputeStageImpl`](../src/emulation/nx2/video_core/renderer_vulkan/vk_pipeline_cache.cpp#L640-L662), logging `(program_key, offset, opcode, reason)` as an error on failure.
@@ -155,7 +155,7 @@ Parallelizable by instruction domain:
 
 ---
 
-### Phase 6 — Hard Retirement & Speed/Memory Cleanup
+### Phase 6 — Hard Retirement & Speed/Memory Cleanup (Complete)
 *Goal: Delete the legacy lowering pipeline and harvest the structural speedups.*
 
 1. **Remove Maxwell lowering files from `nx2_shader_recompiler`:**
@@ -188,3 +188,13 @@ cargo test --manifest-path rust/Cargo.toml --locked --offline
 # Live MCP profiling for BuildPhase::Translate and frame-time spikes
 ./build/bin/eglantine --core-worker nx2 --mcp --mcp-allow-writes -c <ini> -g <title>
 ```
+
+### Final Verification Results (Phase 6)
+
+- `cmake --build d:\Eglantine\build --target eglantine tests tests-nx2 --parallel`: passed (exit 0).
+- `tests-nx2.exe "[ampere]"`: **30 test cases / 67,354 assertions passed**.
+- `tests-nx2.exe "[draw_skip_policy],[buffer-download-policy],[compute],[shader-precache]"`: **10 test cases / 217 assertions passed** (`[compute]` and `[shader-precache]` had 0 matching tags in `tests-nx2`).
+- `tests.exe "[platform-profile],[buffer-download-policy],[config_persistence]"`: **9 test cases / 304 assertions passed**.
+- `cargo test --manifest-path d:\Eglantine\rust\Cargo.toml --locked --offline`: **26 tests passed** (`eglantine_library`: 6, `eglantine_ampere_spirv`: 1, `spirv_tests`: 19).
+- `python -I d:\Eglantine\tools\ci\test_check_release_paths.py`: **7 tests passed** (0.848s).
+- `git -C d:\Eglantine grep -n "LowerToMaxwell\|lower_to_maxwell\|EnsureLoweredNative" -- src/`: zero code references (1 historical comment in `nx_shared` Maxwell `internal_stage_buffer_entry_read.cpp`).

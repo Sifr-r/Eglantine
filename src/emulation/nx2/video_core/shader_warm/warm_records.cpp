@@ -7,8 +7,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
-#include "shader_recompiler/frontend/ampere/program_override.h"
 #include "video_core/shader_environment.h"
 #include "video_core/shader_warm/warm_records.h"
 

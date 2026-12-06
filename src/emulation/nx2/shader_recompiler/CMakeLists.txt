@@ -13,11 +13,8 @@ nx_add_shader_recompiler_library(nx2_shader_recompiler "${CMAKE_CURRENT_SOURCE_D
     RUST_AMP_SPIRV
     EXTRA_SOURCES
         frontend/ampere/instruction.h
-        frontend/ampere/lower_to_maxwell.h
         frontend/ampere/native_translate.h
-        frontend/ampere/program_address_map.h
         frontend/ampere/program_capture.h
-        frontend/ampere/program_override.h
         frontend/ampere/translate/control_flow.cpp
         frontend/ampere/translate/control_flow.h
         frontend/ampere/translate/native_translate.cpp

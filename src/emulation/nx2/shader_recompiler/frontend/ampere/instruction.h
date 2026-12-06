@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 
 #include "common/common_types.h"
 
@@ -33,5 +34,17 @@ inline s64 DecodeBranchRelative(const Instruction& insn, bool mask_low_two_bits 
 }
 
 } // namespace detail
+
+inline u64 NativeProgramKey(std::span<const Instruction> source) {
+    u64 hash = 14695981039346656037ULL;
+    for (const auto& instruction : source) {
+        for (u32 word : instruction.words) {
+            for (u32 byte = 0; byte < 4; ++byte) {
+                hash = (hash ^ ((word >> (byte * 8)) & 255)) * 1099511628211ULL;
+            }
+        }
+    }
+    return hash;
+}
 
 } // namespace Shader::Ampere

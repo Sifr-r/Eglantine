@@ -75,16 +75,12 @@ void ShaderCache::RefreshDebugRejections(bool unrejected) {
                 continue;
             }
             const auto& native = *info->lowered_native;
-            const u64 lowered_hash =
-                native.HasLoweredCode() ? NativeShaderHash(native.LoweredWords()) : 0;
             if (native.HasFailedLowering() || VideoCore::Nx2Debug::IsRejected(info->unique_hash) ||
                 VideoCore::Nx2Debug::IsRejected(native.native_program_key) ||
-                VideoCore::Nx2Debug::IsRejected(native.native_hash) ||
-                (lowered_hash != 0 && VideoCore::Nx2Debug::IsRejected(lowered_hash))) {
+                VideoCore::Nx2Debug::IsRejected(native.native_hash)) {
                 ranges.emplace_back(entry->addr_start, entry->addr_end);
                 for (const u64 h :
-                     {info->unique_hash, native.native_program_key, native.native_hash,
-                      lowered_hash}) {
+                     {info->unique_hash, native.native_program_key, native.native_hash}) {
                     if (h != 0) {
                         dropped_hashes.push_back(h);
                     }
@@ -308,7 +304,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
             const u64 resolved_inv_serial = invalidation_serial.load(std::memory_order_acquire);
             try {
                 // Native programs capture SM86 instructions once while the environment is built;
-                // ShaderInfo retains that snapshot and lazily runs LowerToMaxwell only on fallback.
+                // ShaderInfo retains the immutable native SM86 snapshot for direct/IR compilation.
                 RethrowIfRejected(*cpu_shader_addr);
                 GraphicsEnvironment env{*maxwell3d, *gpu_memory, program, native ? shader_addr : base_addr, start_address};
                 shader_info = MakeShaderInfo(env, *cpu_shader_addr);

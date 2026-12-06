@@ -12,8 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
-#include "shader_recompiler/frontend/ampere/program_override.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "video_core/shader_environment.h"
 
 #ifdef EGLANTINE_ENABLE_RUST_AMP_SPIRV

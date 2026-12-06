@@ -34,10 +34,14 @@ void TranslatorVisitor::MOV_reg(u64 insn) {
     // destination / source bank of 256 registers.
     if (env.IsNativeProgram() && ((insn >> 39) & 15) == 0 && ((insn >> 44) & 15) == 10) {
         const u32 destination_bank = (insn >> 8) & 3, source_bank = (insn >> 10) & 3;
-        if (destination_bank > 2 || source_bank > 2)
+        const size_t dst_index = static_cast<size_t>((insn & 255) + destination_bank * 256);
+        const size_t src_index =
+            static_cast<size_t>(((insn >> 20) & 255) + source_bank * 256);
+        if (destination_bank > 2 || source_bank > 2 || dst_index >= IR::NUM_REGS ||
+            src_index >= IR::NUM_REGS)
             throw NotImplementedException("Invalid native register copy bank");
-        const auto destination = static_cast<IR::Reg>((insn & 255) + destination_bank * 256);
-        const auto source = static_cast<IR::Reg>(((insn >> 20) & 255) + source_bank * 256);
+        const auto destination = static_cast<IR::Reg>(dst_index);
+        const auto source = static_cast<IR::Reg>(src_index);
         X(destination, X(source));
         return;
     }

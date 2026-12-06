@@ -28,8 +28,8 @@
 
 #include "common/cityhash.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
-#include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
@@ -197,15 +197,6 @@ TEST_CASE("Shader precache builds the game's SPIR-V", "[.warm_identity]") {
         }
         ++pairs;
         auto& warm_env = it->second;
-        try {
-            if (game_env.HasNativeInstructions()) {
-                game_env.EnsureLoweredNative();
-            }
-            if (warm_env.HasNativeInstructions()) {
-                warm_env.EnsureLoweredNative();
-            }
-        } catch (const std::exception&) {
-        }
         std::string fields;
         const auto note = [&](const char* name, auto a, auto b) {
             if (a != b) {
