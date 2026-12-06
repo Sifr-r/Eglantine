@@ -12,6 +12,82 @@
 #include "input_common/main.h"
 #include "sdl_config.h"
 
+namespace {
+
+template <typename ReadFn, typename Buttons, typename Analogs, typename Motions>
+void ReadControlGroup(ReadFn&& read_setting, const std::string& prefix,
+                      const std::array<int, Settings::NativeButton::NumButtons>& default_buttons,
+                      const std::array<std::array<int, 4>, Settings::NativeAnalog::NumAnalogs>&
+                          default_analogs,
+                      const std::array<int, 2>& default_stick_mod,
+                      const std::array<int, Settings::NativeMotion::NumMotions>& default_motions,
+                      Buttons& buttons, Analogs& analogs, Motions* motions) {
+    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
+        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
+        auto& val = buttons[i];
+        val = read_setting(std::string(prefix).append(Settings::NativeButton::mapping[i]),
+                           default_param);
+        if (val.empty()) {
+            val = default_param;
+        }
+    }
+    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
+        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
+            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
+            default_analogs[i][3], default_stick_mod[i], 0.5f);
+        auto& val = analogs[i];
+        val = read_setting(std::string(prefix).append(Settings::NativeAnalog::mapping[i]),
+                           default_param);
+        if (val.empty()) {
+            val = default_param;
+        }
+    }
+    if (motions) {
+        for (int i = 0; i < Settings::NativeMotion::NumMotions; ++i) {
+            const std::string default_param =
+                InputCommon::GenerateKeyboardParam(default_motions[i]);
+            auto& val = (*motions)[i];
+            val = read_setting(std::string(prefix).append(Settings::NativeMotion::mapping[i]),
+                               default_param);
+            if (val.empty()) {
+                val = default_param;
+            }
+        }
+    }
+}
+
+template <typename WriteFn, typename Buttons, typename Analogs, typename Motions>
+void SaveControlGroup(WriteFn&& write_setting, const std::string& prefix,
+                      const std::array<int, Settings::NativeButton::NumButtons>& default_buttons,
+                      const std::array<std::array<int, 4>, Settings::NativeAnalog::NumAnalogs>&
+                          default_analogs,
+                      const std::array<int, 2>& default_stick_mod,
+                      const std::array<int, Settings::NativeMotion::NumMotions>& default_motions,
+                      const Buttons& buttons, const Analogs& analogs, const Motions* motions) {
+    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
+        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
+        write_setting(std::string(prefix).append(Settings::NativeButton::mapping[i]), buttons[i],
+                      std::make_optional(default_param));
+    }
+    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
+        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
+            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
+            default_analogs[i][3], default_stick_mod[i], 0.5f);
+        write_setting(std::string(prefix).append(Settings::NativeAnalog::mapping[i]), analogs[i],
+                      std::make_optional(default_param));
+    }
+    if (motions) {
+        for (int i = 0; i < Settings::NativeMotion::NumMotions; ++i) {
+            const std::string default_param =
+                InputCommon::GenerateKeyboardParam(default_motions[i]);
+            write_setting(std::string(prefix).append(Settings::NativeMotion::mapping[i]),
+                          (*motions)[i], std::make_optional(default_param));
+        }
+    }
+}
+
+} // namespace
+
 const std::array<int, Settings::NativeButton::NumButtons> SdlConfig::default_buttons = {
     SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_T,
     SDL_SCANCODE_G, SDL_SCANCODE_F, SDL_SCANCODE_H, SDL_SCANCODE_Q, SDL_SCANCODE_W,
@@ -116,63 +192,22 @@ void SdlConfig::ReadSdlPlayerValues(const std::size_t player_index) {
         }
     }
 
-    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
-        auto& player_buttons = player.buttons[i];
-
-        player_buttons = ReadStringSetting(
-            std::string(player_prefix).append(Settings::NativeButton::mapping[i]), default_param);
-        if (player_buttons.empty()) {
-            player_buttons = default_param;
-        }
-    }
-
-    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
-        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
-            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
-            default_analogs[i][3], default_stick_mod[i], 0.5f);
-        auto& player_analogs = player.analogs[i];
-
-        player_analogs = ReadStringSetting(
-            std::string(player_prefix).append(Settings::NativeAnalog::mapping[i]), default_param);
-        if (player_analogs.empty()) {
-            player_analogs = default_param;
-        }
-    }
-
-    for (int i = 0; i < Settings::NativeMotion::NumMotions; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_motions[i]);
-        auto& player_motions = player.motions[i];
-
-        player_motions = ReadStringSetting(
-            std::string(player_prefix).append(Settings::NativeMotion::mapping[i]), default_param);
-        if (player_motions.empty()) {
-            player_motions = default_param;
-        }
-    }
+    ReadControlGroup(
+        [this](const std::string& key, const std::string& def) {
+            return ReadStringSetting(key, def);
+        },
+        player_prefix, default_buttons, default_analogs, default_stick_mod, default_motions,
+        player.buttons, player.analogs, &player.motions);
 }
 
 void SdlConfig::ReadDebugControlValues() {
-    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
-        auto& debug_pad_buttons = Settings::values.debug_pad_buttons[i];
-        debug_pad_buttons = ReadStringSetting(
-            std::string("debug_pad_").append(Settings::NativeButton::mapping[i]), default_param);
-        if (debug_pad_buttons.empty()) {
-            debug_pad_buttons = default_param;
-        }
-    }
-    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
-        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
-            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
-            default_analogs[i][3], default_stick_mod[i], 0.5f);
-        auto& debug_pad_analogs = Settings::values.debug_pad_analogs[i];
-        debug_pad_analogs = ReadStringSetting(
-            std::string("debug_pad_").append(Settings::NativeAnalog::mapping[i]), default_param);
-        if (debug_pad_analogs.empty()) {
-            debug_pad_analogs = default_param;
-        }
-    }
+    ReadControlGroup(
+        [this](const std::string& key, const std::string& def) {
+            return ReadStringSetting(key, def);
+        },
+        "debug_pad_", default_buttons, default_analogs, default_stick_mod, default_motions,
+        Settings::values.debug_pad_buttons, Settings::values.debug_pad_analogs,
+        static_cast<decltype(Settings::values.players.GetValue()[0].motions)*>(nullptr));
 }
 
 void SdlConfig::ReadHidbusValues() {
@@ -222,40 +257,20 @@ void SdlConfig::SaveSdlPlayerValues(const std::size_t player_index) {
         return;
     }
 
-    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
-        WriteStringSetting(std::string(player_prefix).append(Settings::NativeButton::mapping[i]),
-                           player.buttons[i], std::make_optional(default_param));
-    }
-    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
-        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
-            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
-            default_analogs[i][3], default_stick_mod[i], 0.5f);
-        WriteStringSetting(std::string(player_prefix).append(Settings::NativeAnalog::mapping[i]),
-                           player.analogs[i], std::make_optional(default_param));
-    }
-    for (int i = 0; i < Settings::NativeMotion::NumMotions; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_motions[i]);
-        WriteStringSetting(std::string(player_prefix).append(Settings::NativeMotion::mapping[i]),
-                           player.motions[i], std::make_optional(default_param));
-    }
+    SaveControlGroup(
+        [this](const std::string& key, const std::string& val,
+               const std::optional<std::string>& def) { WriteStringSetting(key, val, def); },
+        player_prefix, default_buttons, default_analogs, default_stick_mod, default_motions,
+        player.buttons, player.analogs, &player.motions);
 }
 
 void SdlConfig::SaveDebugControlValues() {
-    for (int i = 0; i < Settings::NativeButton::NumButtons; ++i) {
-        const std::string default_param = InputCommon::GenerateKeyboardParam(default_buttons[i]);
-        WriteStringSetting(std::string("debug_pad_").append(Settings::NativeButton::mapping[i]),
-                           Settings::values.debug_pad_buttons[i],
-                           std::make_optional(default_param));
-    }
-    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; ++i) {
-        const std::string default_param = InputCommon::GenerateAnalogParamFromKeys(
-            default_analogs[i][0], default_analogs[i][1], default_analogs[i][2],
-            default_analogs[i][3], default_stick_mod[i], 0.5f);
-        WriteStringSetting(std::string("debug_pad_").append(Settings::NativeAnalog::mapping[i]),
-                           Settings::values.debug_pad_analogs[i],
-                           std::make_optional(default_param));
-    }
+    SaveControlGroup(
+        [this](const std::string& key, const std::string& val,
+               const std::optional<std::string>& def) { WriteStringSetting(key, val, def); },
+        "debug_pad_", default_buttons, default_analogs, default_stick_mod, default_motions,
+        Settings::values.debug_pad_buttons, Settings::values.debug_pad_analogs,
+        static_cast<const decltype(Settings::values.players.GetValue()[0].motions)*>(nullptr));
 }
 
 void SdlConfig::SaveHidbusValues() {

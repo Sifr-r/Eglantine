@@ -9,6 +9,7 @@
 #include <ranges>
 
 #include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/renderer/command/effect/effect_command_helpers.h"
 #include "audio_core/renderer/command/effect/reverb.h"
 
 namespace AudioCore::Renderer {
@@ -463,17 +464,10 @@ static void ApplyReverbEffect(const ReverbInfo::ParameterVersion2& params, Rever
 
 void ReverbCommand::Dump([[maybe_unused]] const AudioRenderer::CommandListProcessor& processor,
                          std::string& string) {
-    string += fmt::format(
-        "ReverbCommand\n\tenabled {} long_size_pre_delay_supported {}\n\tinputs: ", effect_enabled,
-        long_size_pre_delay_supported);
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+    DumpChannelEffect(
+        fmt::format("ReverbCommand\n\tenabled {} long_size_pre_delay_supported {}\n\tinputs: ",
+                    effect_enabled, long_size_pre_delay_supported),
+        inputs, outputs, MaxChannels, string);
 }
 
 void ReverbCommand::Process(const AudioRenderer::CommandListProcessor& processor) {
@@ -489,27 +483,17 @@ void ReverbCommand::Process(const AudioRenderer::CommandListProcessor& processor
     std::array<std::span<const s32>, MaxChannels> input_buffers{};
     std::array<std::span<s32>, MaxChannels> output_buffers{};
 
-    for (u32 i = 0; i < parameter.channel_count; i++) {
-        if (inputs[i] < 0 || outputs[i] < 0 ||
-            static_cast<size_t>(inputs[i] + 1) * processor.sample_count >
-                processor.mix_buffers.size() ||
-            static_cast<size_t>(outputs[i] + 1) * processor.sample_count >
-                processor.mix_buffers.size()) {
-            return;
-        }
-        input_buffers[i] = processor.mix_buffers.subspan(inputs[i] * processor.sample_count,
-                                                         processor.sample_count);
-        output_buffers[i] = processor.mix_buffers.subspan(outputs[i] * processor.sample_count,
-                                                          processor.sample_count);
+    if (!ExtractChannelMixBuffers(processor, parameter.channel_count, inputs, outputs,
+                                  input_buffers, output_buffers)) {
+        return;
     }
 
-    if (effect_enabled) {
-        if (parameter.state == ReverbInfo::ParameterState::Updating) {
-            UpdateReverbEffectParameter(parameter, *state_);
-        } else if (parameter.state == ReverbInfo::ParameterState::Initialized) {
+    DispatchEffectState(
+        effect_enabled, parameter.state,
+        [&]() { UpdateReverbEffectParameter(parameter, *state_); },
+        [&]() {
             InitializeReverbEffect(parameter, *state_, workbuffer, long_size_pre_delay_supported);
-        }
-    }
+        });
     ApplyReverbEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,
                       processor.sample_count);
 }

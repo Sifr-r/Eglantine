@@ -67,6 +67,11 @@ public:
     void RunDma(DmaTrigger trigger);
 
 private:
+    template <typename T>
+    [[nodiscard]] T Read(std::uint32_t addr);
+    template <typename T>
+    void Write(std::uint32_t addr, T val);
+
     [[nodiscard]] std::uint16_t ReadIoU16(std::uint32_t addr) const;
     void WriteIoU8(std::uint32_t addr, std::uint8_t val);
     void WriteIoU16(std::uint32_t addr, std::uint16_t val);

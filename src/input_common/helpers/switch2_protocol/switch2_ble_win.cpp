@@ -53,6 +53,52 @@ constexpr std::chrono::milliseconds GattOpTimeout{10000};
 constexpr std::chrono::milliseconds VibrationOpTimeout{1000};
 constexpr std::chrono::milliseconds PairCommandTimeout{3000};
 
+template <typename Fn>
+bool TryWinrt(std::string_view context, Fn&& fn, bool warn = false) {
+    try {
+        std::forward<Fn>(fn)();
+        return true;
+    } catch (const winrt::hresult_error& err) {
+        if (warn) {
+            LOG_WARNING(Input, "{} failed: 0x{:08X}", context,
+                        static_cast<u32>(err.code().value));
+        } else {
+            LOG_DEBUG(Input, "{} failed: 0x{:08X}", context,
+                      static_cast<u32>(err.code().value));
+        }
+    } catch (...) {
+        if (warn) {
+            LOG_WARNING(Input, "{} failed with an unknown error", context);
+        } else {
+            LOG_DEBUG(Input, "{} failed with an unknown error", context);
+        }
+    }
+    return false;
+}
+
+template <typename Resource>
+void SafeClose(const Resource& resource, std::string_view context) {
+    if (resource) {
+        TryWinrt(context, [&resource] { resource.Close(); });
+    }
+}
+
+template <typename Owner, typename Method>
+auto MakeSafeWinrtHandler(std::weak_ptr<Owner> weak_owner, std::string_view context,
+                          Method&& method) {
+    return [weak_owner = std::move(weak_owner), context,
+            method = std::forward<Method>(method)](const auto& sender, const auto& args) {
+        TryWinrt(
+            context,
+            [&] {
+                if (auto owner = weak_owner.lock()) {
+                    method(owner, sender, args);
+                }
+            },
+            true);
+    };
+}
+
 class WinrtApartmentGuard final {
 public:
     WinrtApartmentGuard() noexcept {
@@ -104,14 +150,7 @@ auto AwaitAsync(const AsyncOp& op, std::chrono::milliseconds timeout) {
     std::unique_lock lock(state->mutex);
     if (!state->cv.wait_for(lock, timeout, [&state] { return state->done; })) {
         lock.unlock();
-        try {
-            op.Cancel();
-        } catch (const winrt::hresult_error& err) {
-            LOG_DEBUG(Input, "Cancelling a timed-out WinRT operation failed: 0x{:08X}",
-                      static_cast<u32>(err.code().value));
-        } catch (...) {
-            LOG_DEBUG(Input, "Cancelling a timed-out WinRT operation failed with an unknown error");
-        }
+        TryWinrt("Cancelling a timed-out WinRT operation", [&op] { op.Cancel(); });
         throw winrt::hresult_error(HrTimeout);
     }
 
@@ -209,78 +248,64 @@ public:
     WinBleTransport& operator=(const WinBleTransport&) = delete;
 
     bool Connect(u64 host_mac, bool is_pairing_mode) {
-        try {
-            auto device = AwaitAsync(wdb::BluetoothLEDevice::FromBluetoothAddressAsync(m_bluetooth_addr),
-                                     std::chrono::milliseconds{15000});
-            if (!device) {
-                LOG_WARNING(Input, "BluetoothLEDevice::FromBluetoothAddressAsync returned null for {}",
-                            m_address);
-                return false;
-            }
+        bool connected = false;
+        const bool ok = TryWinrt(
+            fmt::format("BLE connection for {}", m_address),
+            [&] {
+                auto device =
+                    AwaitAsync(wdb::BluetoothLEDevice::FromBluetoothAddressAsync(m_bluetooth_addr),
+                               std::chrono::milliseconds{15000});
+                if (!device) {
+                    LOG_WARNING(
+                        Input, "BluetoothLEDevice::FromBluetoothAddressAsync returned null for {}",
+                        m_address);
+                    return;
+                }
 
-            std::weak_ptr<WinBleTransport> self_weak = weak_from_this();
-            const winrt::event_token conn_token = device.ConnectionStatusChanged(
-                [self_weak](const wdb::BluetoothLEDevice& sender, const wf::IInspectable&) {
-                    try {
-                        if (auto self = self_weak.lock()) {
-                            self->OnConnectionStatusChanged(sender);
-                        }
-                    } catch (const winrt::hresult_error& err) {
-                        LOG_WARNING(Input, "ConnectionStatusChanged handler error: 0x{:08X}",
-                                    static_cast<u32>(err.code().value));
-                    } catch (...) {
-                        LOG_WARNING(Input, "ConnectionStatusChanged handler unknown error");
-                    }
-                });
+                const winrt::event_token conn_token = device.ConnectionStatusChanged(
+                    MakeSafeWinrtHandler(weak_from_this(), "ConnectionStatusChanged handler",
+                                         [](const auto& self, const wdb::BluetoothLEDevice& sender,
+                                            const wf::IInspectable&) {
+                                             self->OnConnectionStatusChanged(sender);
+                                         }));
 
-            {
-                std::lock_guard lock(m_device_mutex);
-                m_device = device;
-                m_conn_status_token = conn_token;
-            }
+                {
+                    std::lock_guard lock(m_device_mutex);
+                    m_device = device;
+                    m_conn_status_token = conn_token;
+                }
 
-            if (IsScannerStopped()) {
-                Disconnect();
-                return false;
-            }
+                if (IsScannerStopped() || !ApplyPreferredConnectionParametersOrContinue(device) ||
+                    !DiscoverGattCharacteristics(device) || IsScannerStopped() ||
+                    m_disconnect_requested.load(std::memory_order_acquire)) {
+                    Disconnect();
+                    return;
+                }
 
-            ApplyPreferredConnectionParameters(device);
+                m_connected.store(true, std::memory_order_release);
 
-            if (!DiscoverGattCharacteristics(device) || IsScannerStopped()) {
-                Disconnect();
-                return false;
-            }
+                if (!SubscribeNotifications() || IsScannerStopped()) {
+                    Disconnect();
+                    return;
+                }
 
-            if (m_disconnect_requested.load(std::memory_order_acquire)) {
-                Disconnect();
-                return false;
-            }
+                if (is_pairing_mode && !PerformPairingHandshake(host_mac)) {
+                    LOG_WARNING(Input, "Switch 2 BLE pairing handshake failed for {}", m_address);
+                    Disconnect();
+                    return;
+                }
 
-            m_connected.store(true, std::memory_order_release);
+                LOG_INFO(Input, "Connected Switch 2 BLE controller {} ({})",
+                         ProductName(m_product_id), m_address);
+                connected = true;
+            },
+            true);
 
-            if (!SubscribeNotifications() || IsScannerStopped()) {
-                Disconnect();
-                return false;
-            }
-
-            if (is_pairing_mode && !PerformPairingHandshake(host_mac)) {
-                LOG_WARNING(Input, "Switch 2 BLE pairing handshake failed for {}", m_address);
-                Disconnect();
-                return false;
-            }
-
-            LOG_INFO(Input, "Connected Switch 2 BLE controller {} ({})", ProductName(m_product_id),
-                     m_address);
-            return true;
-        } catch (const winrt::hresult_error& err) {
-            LOG_WARNING(Input, "BLE connection failed for {}: 0x{:08X}", m_address,
-                        static_cast<u32>(err.code().value));
-        } catch (...) {
-            LOG_WARNING(Input, "BLE connection failed for {} with unknown error", m_address);
+        if (!ok) {
+            Disconnect();
+            return false;
         }
-
-        Disconnect();
-        return false;
+        return connected;
     }
 
     [[nodiscard]] bool IsConnected() const override {
@@ -324,66 +349,61 @@ public:
             return false;
         }
 
-        try {
-            {
-                std::lock_guard resp_lock(m_response_mutex);
-                m_pending_response.reset();
-                m_awaiting_response = true;
-            }
+        bool success = false;
+        const bool ok = TryWinrt(
+            fmt::format("BLE WriteCommand for {}", m_address),
+            [&] {
+                {
+                    std::lock_guard resp_lock(m_response_mutex);
+                    m_pending_response.reset();
+                    m_awaiting_response = true;
+                }
 
-            const auto buffer = BytesToBuffer(packet);
-            const auto props = write_char.CharacteristicProperties();
-            const bool supports_write_with_response =
-                (props & wdbg::GattCharacteristicProperties::Write) !=
-                wdbg::GattCharacteristicProperties::None;
-            const auto write_option = supports_write_with_response
-                                          ? wdbg::GattWriteOption::WriteWithResponse
-                                          : wdbg::GattWriteOption::WriteWithoutResponse;
+                const auto buffer = BytesToBuffer(packet);
+                const auto props = write_char.CharacteristicProperties();
+                const bool supports_write_with_response =
+                    (props & wdbg::GattCharacteristicProperties::Write) !=
+                    wdbg::GattCharacteristicProperties::None;
+                const auto write_option = supports_write_with_response
+                                              ? wdbg::GattWriteOption::WriteWithResponse
+                                              : wdbg::GattWriteOption::WriteWithoutResponse;
 
-            const auto write_result =
-                AwaitAsync(write_char.WriteValueWithResultAsync(buffer, write_option),
-                           clamped_timeout);
-            if (write_result.Status() != wdbg::GattCommunicationStatus::Success) {
-                std::lock_guard resp_lock(m_response_mutex);
+                const auto write_result =
+                    AwaitAsync(write_char.WriteValueWithResultAsync(buffer, write_option),
+                               clamped_timeout);
+                if (write_result.Status() != wdbg::GattCommunicationStatus::Success) {
+                    std::lock_guard resp_lock(m_response_mutex);
+                    m_awaiting_response = false;
+                    m_pending_response.reset();
+                    LOG_WARNING(Input, "BLE WriteCommand failed for {} (status={})", m_address,
+                                static_cast<u32>(write_result.Status()));
+                    return;
+                }
+
+                std::unique_lock resp_lock(m_response_mutex);
+                const bool received = m_response_cv.wait_for(resp_lock, clamped_timeout, [this] {
+                    return m_pending_response.has_value() || !IsConnected();
+                });
+
                 m_awaiting_response = false;
+                if (!received || !m_pending_response.has_value()) {
+                    m_pending_response.reset();
+                    return;
+                }
+
+                out_response = std::move(*m_pending_response);
                 m_pending_response.reset();
-                LOG_WARNING(Input, "BLE WriteCommand failed for {} (status={})", m_address,
-                            static_cast<u32>(write_result.Status()));
-                return false;
-            }
+                success = true;
+            },
+            true);
 
-            std::unique_lock resp_lock(m_response_mutex);
-            const bool received = m_response_cv.wait_for(resp_lock, clamped_timeout, [this] {
-                return m_pending_response.has_value() || !IsConnected();
-            });
-
+        if (!ok) {
+            std::lock_guard resp_lock(m_response_mutex);
             m_awaiting_response = false;
-            if (!received || !m_pending_response.has_value()) {
-                m_pending_response.reset();
-                return false;
-            }
-
-            out_response = std::move(*m_pending_response);
             m_pending_response.reset();
-            return true;
-        } catch (const winrt::hresult_error& err) {
-            {
-                std::lock_guard resp_lock(m_response_mutex);
-                m_awaiting_response = false;
-                m_pending_response.reset();
-            }
-            LOG_WARNING(Input, "BLE WriteCommand exception for {}: 0x{:08X}", m_address,
-                        static_cast<u32>(err.code().value));
-            return false;
-        } catch (...) {
-            {
-                std::lock_guard resp_lock(m_response_mutex);
-                m_awaiting_response = false;
-                m_pending_response.reset();
-            }
-            LOG_WARNING(Input, "BLE WriteCommand unknown exception for {}", m_address);
             return false;
         }
+        return success;
     }
 
     bool WriteVibration(std::span<const u8> report) override {
@@ -402,20 +422,19 @@ public:
             return false;
         }
 
-        try {
-            const auto buffer = BytesToBuffer(report);
-            const auto write_result = AwaitAsync(
-                vib_char.WriteValueWithResultAsync(buffer, wdbg::GattWriteOption::WriteWithoutResponse),
-                VibrationOpTimeout);
-            return write_result.Status() == wdbg::GattCommunicationStatus::Success;
-        } catch (const winrt::hresult_error& err) {
-            LOG_WARNING(Input, "BLE WriteVibration exception for {}: 0x{:08X}", m_address,
-                        static_cast<u32>(err.code().value));
-            return false;
-        } catch (...) {
-            LOG_WARNING(Input, "BLE WriteVibration unknown exception for {}", m_address);
-            return false;
-        }
+        bool success = false;
+        TryWinrt(
+            fmt::format("BLE WriteVibration for {}", m_address),
+            [&] {
+                const auto buffer = BytesToBuffer(report);
+                const auto write_result = AwaitAsync(
+                    vib_char.WriteValueWithResultAsync(
+                        buffer, wdbg::GattWriteOption::WriteWithoutResponse),
+                    VibrationOpTimeout);
+                success = write_result.Status() == wdbg::GattCommunicationStatus::Success;
+            },
+            true);
+        return success;
     }
 
     void SetInputCallback(std::function<void(std::span<const u8>)> callback) override {
@@ -471,63 +490,22 @@ public:
         }
 
         if (device && conn_token.value != 0) {
-            try {
-                device.ConnectionStatusChanged(conn_token);
-            } catch (const winrt::hresult_error& err) {
-                LOG_DEBUG(Input, "Removing the connection status handler of {} failed: 0x{:08X}",
-                          m_address, static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_DEBUG(Input, "Removing the connection status handler of {} failed with an "
-                                 "unknown error", m_address);
-            }
+            TryWinrt(fmt::format("Removing the connection status handler of {}", m_address),
+                     [&] { device.ConnectionStatusChanged(conn_token); });
         }
         if (cmd_resp_char && cmd_resp_token.value != 0) {
-            try {
-                cmd_resp_char.ValueChanged(cmd_resp_token);
-            } catch (const winrt::hresult_error& err) {
-                LOG_DEBUG(Input, "Removing the command response handler of {} failed: 0x{:08X}",
-                          m_address, static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_DEBUG(Input, "Removing the command response handler of {} failed with an "
-                                 "unknown error", m_address);
-            }
+            TryWinrt(fmt::format("Removing the command response handler of {}", m_address),
+                     [&] { cmd_resp_char.ValueChanged(cmd_resp_token); });
         }
         if (input_char && input_token.value != 0) {
-            try {
-                input_char.ValueChanged(input_token);
-            } catch (const winrt::hresult_error& err) {
-                LOG_DEBUG(Input, "Removing the input report handler of {} failed: 0x{:08X}",
-                          m_address, static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_DEBUG(Input, "Removing the input report handler of {} failed with an unknown "
-                                 "error", m_address);
-            }
+            TryWinrt(fmt::format("Removing the input report handler of {}", m_address),
+                     [&] { input_char.ValueChanged(input_token); });
         }
 
         for (auto& service : services) {
-            if (service) {
-                try {
-                    service.Close();
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Closing a GATT service of {} failed: 0x{:08X}", m_address,
-                              static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Closing a GATT service of {} failed with an unknown error",
-                              m_address);
-                }
-            }
+            SafeClose(service, fmt::format("Closing a GATT service of {}", m_address));
         }
-        if (device) {
-            try {
-                device.Close();
-            } catch (const winrt::hresult_error& err) {
-                LOG_DEBUG(Input, "Closing the BLE device {} failed: 0x{:08X}", m_address,
-                          static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_DEBUG(Input, "Closing the BLE device {} failed with an unknown error",
-                          m_address);
-            }
-        }
+        SafeClose(device, fmt::format("Closing the BLE device {}", m_address));
 
         if (auto scanner_state = m_scanner_state.lock()) {
             scanner_state->ReleaseAddress(m_bluetooth_addr);
@@ -560,20 +538,20 @@ private:
         return true;
     }
 
-    void ApplyPreferredConnectionParameters(const wdb::BluetoothLEDevice& device) {
-        try {
-            if (auto device6 = device.try_as<wdb::IBluetoothLEDevice6>()) {
-                const auto params =
-                    wdb::BluetoothLEPreferredConnectionParameters::ThroughputOptimized();
-                device6.RequestPreferredConnectionParameters(params);
-                LOG_INFO(Input, "Applied ThroughputOptimized connection parameters for {}", m_address);
-            }
-        } catch (const winrt::hresult_error& err) {
-            LOG_WARNING(Input, "ThroughputOptimized unavailable/failed for {}: 0x{:08X}",
-                        m_address, static_cast<u32>(err.code().value));
-        } catch (...) {
-            LOG_WARNING(Input, "ThroughputOptimized failed for {}", m_address);
-        }
+    bool ApplyPreferredConnectionParametersOrContinue(const wdb::BluetoothLEDevice& device) {
+        TryWinrt(
+            fmt::format("ThroughputOptimized connection parameters for {}", m_address),
+            [&] {
+                if (auto device6 = device.try_as<wdb::IBluetoothLEDevice6>()) {
+                    const auto params =
+                        wdb::BluetoothLEPreferredConnectionParameters::ThroughputOptimized();
+                    device6.RequestPreferredConnectionParameters(params);
+                    LOG_INFO(Input, "Applied ThroughputOptimized connection parameters for {}",
+                             m_address);
+                }
+            },
+            true);
+        return true;
     }
 
     bool DiscoverGattCharacteristics(const wdb::BluetoothLEDevice& device) {
@@ -601,15 +579,8 @@ private:
                 AwaitAsync(service.GetCharacteristicsAsync(wdb::BluetoothCacheMode::Uncached),
                            GattOpTimeout);
             if (chars_result.Status() != wdbg::GattCommunicationStatus::Success) {
-                try {
-                    service.Close();
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Closing an unreadable GATT service of {} failed: 0x{:08X}",
-                              m_address, static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Closing an unreadable GATT service of {} failed with an "
-                                     "unknown error", m_address);
-                }
+                SafeClose(service,
+                          fmt::format("Closing an unreadable GATT service of {}", m_address));
                 continue;
             }
 
@@ -634,29 +605,13 @@ private:
             if (service_used) {
                 discovered_services.push_back(service);
             } else {
-                try {
-                    service.Close();
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Closing an unused GATT service of {} failed: 0x{:08X}",
-                              m_address, static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Closing an unused GATT service of {} failed with an unknown "
-                                     "error", m_address);
-                }
+                SafeClose(service, fmt::format("Closing an unused GATT service of {}", m_address));
             }
         }
 
         if (!found_cmd_write || !found_cmd_resp || !found_input) {
             for (auto& service : discovered_services) {
-                try {
-                    service.Close();
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Closing a GATT service of {} failed: 0x{:08X}", m_address,
-                              static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Closing a GATT service of {} failed with an unknown error",
-                              m_address);
-                }
+                SafeClose(service, fmt::format("Closing a GATT service of {}", m_address));
             }
             LOG_WARNING(Input, "Missing required Switch 2 GATT characteristics on {}", m_address);
             return false;
@@ -679,23 +634,26 @@ private:
             if (!IsConnected() || IsScannerStopped()) {
                 return false;
             }
-            try {
-                const auto status = AwaitAsync(
-                    ch.WriteClientCharacteristicConfigurationDescriptorAsync(
-                        wdbg::GattClientCharacteristicConfigurationDescriptorValue::Notify),
-                    GattOpTimeout);
-                if (status == wdbg::GattCommunicationStatus::Success) {
-                    return true;
-                }
-                LOG_WARNING(Input, "Enable {} CCCD failed on {} (attempt {}/{}, status={})", label,
-                            m_address, attempt + 1, max_attempts, static_cast<u32>(status));
-            } catch (const winrt::hresult_error& err) {
-                LOG_WARNING(Input, "Enable {} CCCD exception on {} (attempt {}/{}): 0x{:08X}",
-                            label, m_address, attempt + 1, max_attempts,
-                            static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_WARNING(Input, "Enable {} CCCD unknown exception on {} (attempt {}/{})", label,
-                            m_address, attempt + 1, max_attempts);
+            bool enabled = false;
+            TryWinrt(
+                fmt::format("Enable {} CCCD on {} (attempt {}/{})", label, m_address, attempt + 1,
+                            max_attempts),
+                [&] {
+                    const auto status = AwaitAsync(
+                        ch.WriteClientCharacteristicConfigurationDescriptorAsync(
+                            wdbg::GattClientCharacteristicConfigurationDescriptorValue::Notify),
+                        GattOpTimeout);
+                    if (status == wdbg::GattCommunicationStatus::Success) {
+                        enabled = true;
+                        return;
+                    }
+                    LOG_WARNING(Input, "Enable {} CCCD failed on {} (attempt {}/{}, status={})",
+                                label, m_address, attempt + 1, max_attempts,
+                                static_cast<u32>(status));
+                },
+                true);
+            if (enabled) {
+                return true;
             }
 
             if (attempt + 1 < max_attempts) {
@@ -717,22 +675,10 @@ private:
             return false;
         }
 
-        std::weak_ptr<WinBleTransport> self_weak = weak_from_this();
-
-        const winrt::event_token cmd_token = cmd_resp_char.ValueChanged(
-            [self_weak](const wdbg::GattCharacteristic&,
-                        const wdbg::GattValueChangedEventArgs& args) {
-                try {
-                    if (auto self = self_weak.lock()) {
-                        self->OnCommandResponse(args);
-                    }
-                } catch (const winrt::hresult_error& err) {
-                    LOG_WARNING(Input, "CommandResponse ValueChanged error: 0x{:08X}",
-                                static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_WARNING(Input, "CommandResponse ValueChanged unknown error");
-                }
-            });
+        const winrt::event_token cmd_token = cmd_resp_char.ValueChanged(MakeSafeWinrtHandler(
+            weak_from_this(), "CommandResponse ValueChanged",
+            [](const auto& self, const wdbg::GattCharacteristic&,
+               const wdbg::GattValueChangedEventArgs& args) { self->OnCommandResponse(args); }));
 
         {
             std::lock_guard lock(m_device_mutex);
@@ -743,20 +689,10 @@ private:
             return false;
         }
 
-        const winrt::event_token input_token = input_char.ValueChanged(
-            [self_weak](const wdbg::GattCharacteristic&,
-                        const wdbg::GattValueChangedEventArgs& args) {
-                try {
-                    if (auto self = self_weak.lock()) {
-                        self->OnInputReport(args);
-                    }
-                } catch (const winrt::hresult_error& err) {
-                    LOG_WARNING(Input, "InputReport ValueChanged error: 0x{:08X}",
-                                static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_WARNING(Input, "InputReport ValueChanged unknown error");
-                }
-            });
+        const winrt::event_token input_token = input_char.ValueChanged(MakeSafeWinrtHandler(
+            weak_from_this(), "InputReport ValueChanged",
+            [](const auto& self, const wdbg::GattCharacteristic&,
+               const wdbg::GattValueChangedEventArgs& args) { self->OnInputReport(args); }));
 
         {
             std::lock_guard lock(m_device_mutex);
@@ -973,160 +909,118 @@ private:
 
         if (watcher) {
             if (received_token.value != 0) {
-                try {
-                    watcher.Received(received_token);
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher handler failed: "
-                                     "0x{:08X}", static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher handler failed with an "
-                                     "unknown error");
-                }
+                TryWinrt("Removing the advertisement watcher handler",
+                         [&] { watcher.Received(received_token); });
             }
             if (stopped_token.value != 0) {
-                try {
-                    watcher.Stopped(stopped_token);
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher stopped handler failed: "
-                                     "0x{:08X}", static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher stopped handler failed "
-                                     "with an unknown error");
-                }
+                TryWinrt("Removing the advertisement watcher stopped handler",
+                         [&] { watcher.Stopped(stopped_token); });
             }
-            try {
-                watcher.Stop();
-            } catch (const winrt::hresult_error& err) {
-                LOG_DEBUG(Input, "Stopping the BLE advertisement watcher failed: 0x{:08X}",
-                          static_cast<u32>(err.code().value));
-            } catch (...) {
-                LOG_DEBUG(Input, "Stopping the BLE advertisement watcher failed with an unknown "
-                                 "error");
-            }
+            TryWinrt("Stopping the BLE advertisement watcher", [&] { watcher.Stop(); });
         }
     }
 
     bool InitializeWatcher() {
-        try {
-            const auto adapter = AwaitAsync(wdb::BluetoothAdapter::GetDefaultAsync(), GattOpTimeout);
-            if (!adapter) {
-                LOG_WARNING(Input,
-                            "No default Bluetooth adapter available; Switch 2 BLE scan disabled");
-                return false;
-            }
-
-            const u64 adapter_mac = adapter.BluetoothAddress();
-            m_state->host_mac.store(adapter_mac, std::memory_order_release);
-            LOG_INFO(Input, "Switch 2 BLE scanner using host adapter {}",
-                     FormatBluetoothAddress(adapter_mac));
-
-            wdba::BluetoothLEAdvertisementWatcher watcher;
-            watcher.ScanningMode(wdba::BluetoothLEScanningMode::Active);
-
-            std::weak_ptr<ScannerState> state_weak = m_state;
-            const winrt::event_token recv_token = watcher.Received(
-                [state_weak](const wdba::BluetoothLEAdvertisementWatcher&,
-                             const wdba::BluetoothLEAdvertisementReceivedEventArgs& args) {
-                    try {
-                        if (auto state = state_weak.lock()) {
-                            HandleAdvertisement(state, args);
-                        }
-                    } catch (const winrt::hresult_error& err) {
-                        LOG_WARNING(Input, "BLE Advertisement Received error: 0x{:08X}",
-                                    static_cast<u32>(err.code().value));
-                    } catch (...) {
-                        LOG_WARNING(Input, "BLE Advertisement Received unknown error");
-                    }
-                });
-
-            const winrt::event_token stop_token = watcher.Stopped(
-                [](const wdba::BluetoothLEAdvertisementWatcher&,
-                   const wdba::BluetoothLEAdvertisementWatcherStoppedEventArgs& args) {
-                    try {
-                        const auto err = args.Error();
-                        if (err != wdb::BluetoothError::Success) {
-                            LOG_WARNING(Input, "BLE advertisement watcher stopped (error={})",
-                                        static_cast<u32>(err));
-                        }
-                    } catch (const winrt::hresult_error& err) {
-                        LOG_DEBUG(Input, "Reading the BLE watcher stop error failed: 0x{:08X}",
-                                  static_cast<u32>(err.code().value));
-                    } catch (...) {
-                        LOG_DEBUG(Input, "Reading the BLE watcher stop error failed with an "
-                                         "unknown error");
-                    }
-                });
-
-            auto revoke_tokens = [&watcher, recv_token, stop_token]() {
-                try {
-                    watcher.Received(recv_token);
-                    watcher.Stopped(stop_token);
-                } catch (const winrt::hresult_error& err) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher handlers failed: "
-                                     "0x{:08X}", static_cast<u32>(err.code().value));
-                } catch (...) {
-                    LOG_DEBUG(Input, "Removing the advertisement watcher handlers failed with an "
-                                     "unknown error");
+        bool initialized = false;
+        TryWinrt(
+            "Initializing Switch 2 BLE watcher",
+            [&] {
+                const auto adapter =
+                    AwaitAsync(wdb::BluetoothAdapter::GetDefaultAsync(), GattOpTimeout);
+                if (!adapter) {
+                    LOG_WARNING(
+                        Input,
+                        "No default Bluetooth adapter available; Switch 2 BLE scan disabled");
+                    return;
                 }
-            };
 
-            {
-                std::lock_guard lock(m_watcher_mutex);
-                if (!m_state->running.load(std::memory_order_acquire)) {
-                    revoke_tokens();
-                    return false;
-                }
-                try {
-                    watcher.Start();
-                } catch (...) {
-                    revoke_tokens();
-                    throw;
-                }
-                m_watcher = watcher;
-                m_received_token = recv_token;
-                m_stopped_token = stop_token;
-            }
+                const u64 adapter_mac = adapter.BluetoothAddress();
+                m_state->host_mac.store(adapter_mac, std::memory_order_release);
+                LOG_INFO(Input, "Switch 2 BLE scanner using host adapter {}",
+                         FormatBluetoothAddress(adapter_mac));
 
-            if (const char* handoff_env = std::getenv("EGLANTINE_SWITCH2_BLE_HANDOFF");
-                handoff_env != nullptr && handoff_env[0] != '\0') {
-                for (const auto& entry : ParseBleHandoffList(handoff_env)) {
-                    bool inserted = false;
-                    {
-                        std::lock_guard addr_lock(m_state->addresses_mutex);
-                        inserted = m_state->active_addresses.insert(entry.bluetooth_addr).second;
-                    }
-                    if (!inserted) {
-                        continue;
-                    }
-                    LOG_INFO(Input, "Queuing Switch 2 BLE handoff for {} ({})",
-                             ProductName(entry.product_id),
-                             FormatBluetoothAddress(entry.bluetooth_addr));
-                    {
-                        std::lock_guard queue_lock(m_state->queue_mutex);
-                        m_state->pending_queue.push_back(PendingDevice{
-                            .bluetooth_addr = entry.bluetooth_addr,
-                            .adv =
-                                BleAdvertisementInfo{
-                                    .vendor_id = NintendoVendorId,
-                                    .product_id = entry.product_id,
-                                    .reconnect_mac = adapter_mac,
-                                    .is_pairing_mode = false,
-                                },
+                wdba::BluetoothLEAdvertisementWatcher watcher;
+                watcher.ScanningMode(wdba::BluetoothLEScanningMode::Active);
+
+                const winrt::event_token recv_token = watcher.Received(MakeSafeWinrtHandler(
+                    std::weak_ptr<ScannerState>{m_state}, "BLE Advertisement Received",
+                    [](const auto& state, const wdba::BluetoothLEAdvertisementWatcher&,
+                       const wdba::BluetoothLEAdvertisementReceivedEventArgs& args) {
+                        HandleAdvertisement(state, args);
+                    }));
+
+                const winrt::event_token stop_token = watcher.Stopped(
+                    [](const wdba::BluetoothLEAdvertisementWatcher&,
+                       const wdba::BluetoothLEAdvertisementWatcherStoppedEventArgs& args) {
+                        TryWinrt("Reading the BLE watcher stop error", [&args] {
+                            const auto err = args.Error();
+                            if (err != wdb::BluetoothError::Success) {
+                                LOG_WARNING(Input, "BLE advertisement watcher stopped (error={})",
+                                            static_cast<u32>(err));
+                            }
                         });
-                    }
-                    m_state->queue_cv.notify_one();
-                }
-            }
+                    });
 
-            return true;
-        } catch (const winrt::hresult_error& err) {
-            LOG_WARNING(Input, "Failed to initialize Switch 2 BLE watcher: 0x{:08X}",
-                        static_cast<u32>(err.code().value));
-            return false;
-        } catch (...) {
-            LOG_WARNING(Input, "Failed to initialize Switch 2 BLE watcher with unknown error");
-            return false;
-        }
+                auto revoke_tokens = [&watcher, recv_token, stop_token]() {
+                    TryWinrt("Removing the advertisement watcher handlers", [&] {
+                        watcher.Received(recv_token);
+                        watcher.Stopped(stop_token);
+                    });
+                };
+
+                {
+                    std::lock_guard lock(m_watcher_mutex);
+                    if (!m_state->running.load(std::memory_order_acquire)) {
+                        revoke_tokens();
+                        return;
+                    }
+                    try {
+                        watcher.Start();
+                    } catch (...) {
+                        revoke_tokens();
+                        throw;
+                    }
+                    m_watcher = watcher;
+                    m_received_token = recv_token;
+                    m_stopped_token = stop_token;
+                }
+
+                if (const char* handoff_env = std::getenv("EGLANTINE_SWITCH2_BLE_HANDOFF");
+                    handoff_env != nullptr && handoff_env[0] != '\0') {
+                    for (const auto& entry : ParseBleHandoffList(handoff_env)) {
+                        bool inserted = false;
+                        {
+                            std::lock_guard addr_lock(m_state->addresses_mutex);
+                            inserted =
+                                m_state->active_addresses.insert(entry.bluetooth_addr).second;
+                        }
+                        if (!inserted) {
+                            continue;
+                        }
+                        LOG_INFO(Input, "Queuing Switch 2 BLE handoff for {} ({})",
+                                 ProductName(entry.product_id),
+                                 FormatBluetoothAddress(entry.bluetooth_addr));
+                        {
+                            std::lock_guard queue_lock(m_state->queue_mutex);
+                            m_state->pending_queue.push_back(PendingDevice{
+                                .bluetooth_addr = entry.bluetooth_addr,
+                                .adv =
+                                    BleAdvertisementInfo{
+                                        .vendor_id = NintendoVendorId,
+                                        .product_id = entry.product_id,
+                                        .reconnect_mac = adapter_mac,
+                                        .is_pairing_mode = false,
+                                    },
+                            });
+                        }
+                        m_state->queue_cv.notify_one();
+                    }
+                }
+
+                initialized = true;
+            },
+            true);
+        return initialized;
     }
 
     static void HandleAdvertisement(const std::shared_ptr<ScannerState>& state,

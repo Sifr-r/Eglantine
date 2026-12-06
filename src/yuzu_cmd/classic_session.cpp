@@ -25,7 +25,6 @@
 #include "emulation/classic/battery_save.h"
 #include "emulation/classic/cartridge.h"
 #include "emulation/classic/runtime.h"
-#include "yuzu_cmd/emu_window/embedded_window.h"
 #include "yuzu_cmd/gpui_session.h"
 
 namespace DesktopClassic {
@@ -34,13 +33,11 @@ namespace {
 namespace Classic = Emulation::Classic;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-using enum Gpui::SessionState;
 
 constexpr int AudioRate = Classic::Runtime::AudioRate;
 constexpr int MaxQueuedAudio = AudioRate * 2 * static_cast<int>(sizeof(std::int16_t)) / 10;
 constexpr std::size_t MaxCartridgeSize = 64 * 1024 * 1024;
 constexpr std::size_t MaxStateFileSize = 4 * 1024 * 1024;
-constexpr unsigned MaxFrameDimension = 1024;
 constexpr auto BatterySaveInterval = 3s;
 constexpr std::uint8_t MaxSaveSlots = 9;
 constexpr int FastForwardMultiplier = 4;
@@ -74,34 +71,21 @@ bool ReadStateFile(const std::filesystem::path& path, std::vector<std::uint8_t>&
     return true;
 }
 
-using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
-using Renderer = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>;
-using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
 using AudioStream = std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)>;
-using Gamepad = std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)>;
-
-struct ButtonMapping {
-    SDL_Scancode key;
-    SDL_GamepadButton button;
-};
 
 // Runtime bit order is A, B, Select, Start, Right, Left, Up, Down, R, L.
-constexpr std::array ButtonMappings{
-    ButtonMapping{SDL_SCANCODE_X, SDL_GAMEPAD_BUTTON_EAST},
-    ButtonMapping{SDL_SCANCODE_Z, SDL_GAMEPAD_BUTTON_SOUTH},
-    ButtonMapping{SDL_SCANCODE_BACKSPACE, SDL_GAMEPAD_BUTTON_BACK},
-    ButtonMapping{SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START},
-    ButtonMapping{SDL_SCANCODE_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
-    ButtonMapping{SDL_SCANCODE_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
-    ButtonMapping{SDL_SCANCODE_UP, SDL_GAMEPAD_BUTTON_DPAD_UP},
-    ButtonMapping{SDL_SCANCODE_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
-    ButtonMapping{SDL_SCANCODE_S, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
-    ButtonMapping{SDL_SCANCODE_A, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
-};
-
-std::string SdlError(std::string_view context) {
-    return std::string{context} + ": " + SDL_GetError();
-}
+constexpr std::array<GpuiHost::ButtonBinding, 10> ButtonMappings{{
+    {SDL_SCANCODE_X, SDL_GAMEPAD_BUTTON_EAST, 1u << 0},
+    {SDL_SCANCODE_Z, SDL_GAMEPAD_BUTTON_SOUTH, 1u << 1},
+    {SDL_SCANCODE_BACKSPACE, SDL_GAMEPAD_BUTTON_BACK, 1u << 2},
+    {SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START, 1u << 3},
+    {SDL_SCANCODE_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 1u << 4},
+    {SDL_SCANCODE_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 1u << 5},
+    {SDL_SCANCODE_UP, SDL_GAMEPAD_BUTTON_DPAD_UP, 1u << 6},
+    {SDL_SCANCODE_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1u << 7},
+    {SDL_SCANCODE_S, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 1u << 8},
+    {SDL_SCANCODE_A, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 1u << 9},
+}};
 
 std::string_view SystemName(Classic::ClassicCartridge cartridge) {
     switch (cartridge) {
@@ -129,97 +113,53 @@ std::string Digest(std::span<const std::uint8_t> bytes) {
 
 struct Session::State {
     std::unique_ptr<Classic::Runtime> runtime;
-    Window window{nullptr, SDL_DestroyWindow};
-    Renderer renderer{nullptr, SDL_DestroyRenderer};
-    Texture texture{nullptr, SDL_DestroyTexture};
+    GpuiHost::HostedSdlSession host;
+    GpuiHost::Sdl2dPresenter presenter;
     AudioStream audio{nullptr, SDL_DestroyAudioStream};
-    std::vector<std::pair<SDL_JoystickID, Gamepad>> gamepads;
     std::filesystem::path save_path;
     std::filesystem::path state_dir;
     std::string rom_hash;
     std::vector<std::uint8_t> persisted_save;
     std::vector<std::uint8_t> final_save;
-    Gpui::Session* gpui{};
-    std::optional<GpuiEmbed::ParentConfig> embedded_parent;
-    SDL_Scancode home_key{};
-    SDL_GamepadButton home_button{};
-    unsigned texture_width{};
-    unsigned texture_height{};
-    Clock::duration frame_period{};
-    Clock::time_point next_frame{};
     Clock::time_point next_save{};
     std::uint8_t active_slot{1};
     bool color_correction{};
     bool interframe_blending{};
     bool fast_forward{};
-    bool key_home{};
-    bool home_announced{};
-    bool paused{};
-    bool stopping{};
     bool save_error_reported{};
-    bool fatal_error_reported{};
 
     ~State();
     bool InitSdl(const LaunchOptions& options, std::string& error);
-    bool CreateTexture();
-    void AddGamepad(SDL_JoystickID id);
-    [[nodiscard]] bool HasFocus() const;
     [[nodiscard]] std::uint32_t Keys() const;
     [[nodiscard]] std::filesystem::path SlotPath(std::uint8_t slot) const;
     bool SaveSlot(std::uint8_t slot, std::string& error) const;
     bool LoadSlot(std::uint8_t slot, std::string& error);
     bool ApplyCheats(const std::vector<std::string>& codes, std::string& error);
-    void UpdateHome();
     void ReportError(std::string_view error);
     bool PersistSave(const std::vector<std::uint8_t>& current_save);
     bool FinishRuntime();
     bool Render();
     bool QueueAudio();
     void HandleRequests();
-    void RequestStop();
 };
 
-Session::State::~State() {
-    if (embedded_parent && window) {
-        GpuiEmbed::Detach(window.get());
-    }
-}
+Session::State::~State() = default;
 
 bool Session::State::InitSdl(const LaunchOptions& options, std::string& error) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
-        error = SdlError("Could not initialize classic gameplay");
+        error = GpuiHost::FormatSdlError("Could not initialize classic gameplay");
         return false;
-    }
-    if (gpui) {
-        embedded_parent = GpuiEmbed::ReadParentFromEnv();
     }
     const auto title = Common::FS::PathToUTF8String(options.cartridge.stem());
     const std::string window_title = title.empty() ? "Eglantine" : "Eglantine — " + title;
-    const int width = embedded_parent ? std::max(1, embedded_parent->viewport.width)
-                                      : static_cast<int>(runtime->Width() * 3);
-    const int height = embedded_parent ? std::max(1, embedded_parent->viewport.height)
-                                       : static_cast<int>(runtime->Height() * 3);
-    window.reset(SDL_CreateWindow(window_title.c_str(), width, height,
-                                  GpuiEmbed::CreateFlags(embedded_parent.has_value())));
-    if (!window) {
-        error = SdlError("Could not create the classic game window");
+    if (!host.Window().Create(window_title, static_cast<int>(runtime->Width() * 3),
+                               static_cast<int>(runtime->Height() * 3), options.fullscreen,
+                               host.Bridge().Gpui() != nullptr, "classic", error)) {
         return false;
     }
-    if (embedded_parent) {
-        if (!GpuiEmbed::Attach(window.get(), *embedded_parent)) {
-            LOG_WARNING(Frontend,
-                        "Failed to attach classic embedded window; falling back to standalone window");
-            embedded_parent.reset();
-            SDL_ShowWindow(window.get());
-        }
-    }
-    if (!embedded_parent && options.fullscreen && !SDL_SetWindowFullscreen(window.get(), true)) {
-        error = SdlError("Could not create the classic game window");
-        return false;
-    }
-    renderer.reset(SDL_CreateRenderer(window.get(), nullptr));
-    if (!renderer || !CreateTexture()) {
-        error = SdlError("Could not create the classic game renderer");
+    if (!presenter.Init(host.Window().Get(), SDL_PIXELFORMAT_RGBA32, runtime->Width(),
+                        runtime->Height(), true, error)) {
+        error = GpuiHost::FormatSdlError("Could not create the classic game renderer");
         return false;
     }
 
@@ -227,101 +167,25 @@ bool Session::State::InitSdl(const LaunchOptions& options, std::string& error) {
     audio.reset(SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr));
     if (!audio || !SDL_SetAudioStreamGain(audio.get(), options.volume) ||
         !SDL_ResumeAudioStreamDevice(audio.get())) {
-        error = SdlError("Could not open classic gameplay audio");
+        error = GpuiHost::FormatSdlError("Could not open classic gameplay audio");
         return false;
     }
 
-    int count{};
-    using GamepadIds = std::unique_ptr<SDL_JoystickID, decltype(&SDL_free)>;
-    const GamepadIds ids{SDL_GetGamepads(&count), SDL_free};
-    if (ids) {
-        for (int index = 0; index < count; ++index) {
-            AddGamepad(ids.get()[index]);
-        }
-    }
+    host.OpenConnectedGamepads("classic");
     return true;
-}
-
-bool Session::State::CreateTexture() {
-    const auto width = runtime->Width();
-    const auto height = runtime->Height();
-    if (width == 0 || height == 0 || width > MaxFrameDimension || height > MaxFrameDimension) {
-        return SDL_SetError("The classic runtime returned an invalid frame size");
-    }
-    if (!SDL_SetRenderLogicalPresentation(renderer.get(), static_cast<int>(width),
-                                          static_cast<int>(height),
-                                          SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
-        return false;
-    }
-    texture.reset(SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
-                                    static_cast<int>(width), static_cast<int>(height)));
-    if (!texture || !SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_NEAREST)) {
-        return false;
-    }
-    texture_width = width;
-    texture_height = height;
-    return true;
-}
-
-void Session::State::AddGamepad(SDL_JoystickID id) {
-    if (std::ranges::any_of(gamepads, [id](const auto& pad) { return pad.first == id; })) {
-        return;
-    }
-    if (Gamepad pad{SDL_OpenGamepad(id), SDL_CloseGamepad}; pad) {
-        gamepads.emplace_back(id, std::move(pad));
-    } else {
-        LOG_WARNING(Frontend, "Could not open classic gamepad {}: {}", id, SDL_GetError());
-    }
-}
-
-bool Session::State::HasFocus() const {
-    if (embedded_parent) {
-        return GpuiEmbed::HasFocus(window.get());
-    }
-    return (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
 
 std::uint32_t Session::State::Keys() const {
-    if (!HasFocus()) {
+    if (!host.Window().HasFocus()) {
         return 0;
     }
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    std::uint32_t result{};
-    for (std::size_t index = 0; index < ButtonMappings.size(); ++index) {
-        const auto& [key, button] = ButtonMappings[index];
-        if ((!gpui || key != home_key) && keys[key]) {
-            result |= std::uint32_t{1} << index;
-        }
-        if ((!gpui || button != home_button) &&
-            std::ranges::any_of(gamepads, [button](const auto& pad) {
-                return SDL_GetGamepadButton(pad.second.get(), button);
-            })) {
-            result |= std::uint32_t{1} << index;
-        }
-    }
-    return result;
-}
-
-void Session::State::UpdateHome() {
-    if (!gpui) {
-        return;
-    }
-    const bool held = key_home || std::ranges::any_of(gamepads, [this](const auto& pad) {
-        return SDL_GetGamepadButton(pad.second.get(), home_button);
-    });
-    if (held && !home_announced && !paused && !stopping && HasFocus()) {
-        home_announced = true;
-        gpui->SendEvent("home_requested");
-    } else if (!held && std::exchange(home_announced, false)) {
-        gpui->SendEvent("home_released");
-    }
+    return GpuiHost::PollButtonMask(ButtonMappings, SDL_GetKeyboardState(nullptr), host.Gamepads(),
+                                    host.Bridge().Gpui() != nullptr, host.Bridge().HomeKey(),
+                                    host.Bridge().HomeButton());
 }
 
 void Session::State::ReportError(std::string_view error) {
-    LOG_ERROR(Frontend, "{}", error);
-    if (gpui) {
-        gpui->Error(error);
-    }
+    host.Bridge().ReportError(error);
 }
 
 bool Session::State::PersistSave(const std::vector<std::uint8_t>& current_save) {
@@ -349,23 +213,8 @@ bool Session::State::FinishRuntime() {
 }
 
 bool Session::State::Render() {
-    if ((SDL_GetWindowFlags(window.get()) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0) {
-        return true;
-    }
-    if ((runtime->Width() != texture_width || runtime->Height() != texture_height) &&
-        !CreateTexture()) {
-        return false;
-    }
-    const auto pixels = runtime->Video();
-    if (pixels.size() < static_cast<std::size_t>(texture_width) * texture_height) {
-        return SDL_SetError("The classic runtime returned an incomplete video frame");
-    }
-    return SDL_UpdateTexture(texture.get(), nullptr, pixels.data(),
-                             static_cast<int>(texture_width * sizeof(std::uint32_t))) &&
-           SDL_SetRenderDrawColor(renderer.get(), 0, 0, 0, 255) &&
-           SDL_RenderClear(renderer.get()) &&
-           SDL_RenderTexture(renderer.get(), texture.get(), nullptr, nullptr) &&
-           SDL_RenderPresent(renderer.get());
+    return presenter.Present(runtime->Video(), runtime->Width(), runtime->Height(),
+                             host.Window().IsHiddenOrMinimized());
 }
 
 bool Session::State::QueueAudio() {
@@ -426,124 +275,91 @@ bool Session::State::ApplyCheats(const std::vector<std::string>& codes, std::str
 }
 
 void Session::State::HandleRequests() {
-    if (!gpui) {
-        return;
-    }
-    std::vector<Gpui::Request> requests;
-    if (!gpui->Poll(requests)) {
-        RequestStop();
-        return;
-    }
-    for (const auto& request : requests) {
-        std::string error;
-        if (stopping && request.command != Gpui::Command::Stop) {
-            error = "The game is stopping";
-        } else {
-            switch (request.command) {
-            case Gpui::Command::Pause:
-                if (!paused) {
-                    const bool hidden = embedded_parent
-                                            ? GpuiEmbed::SetVisible(window.get(), false)
-                                            : SDL_HideWindow(window.get());
-                    if (!hidden) {
-                        error = SdlError("Could not hide the paused game window");
-                        break;
-                    }
-                    paused = true;
-                    key_home = false;
-                    if (!SDL_ClearAudioStream(audio.get())) {
-                        ReportError(SdlError("Could not clear paused classic audio"));
-                    }
-                    gpui->SetState(Paused);
-                    PersistSave(runtime->Save());
+    host.Bridge().PollCommands({
+        .on_pause =
+            [this](std::string& error) {
+                if (!host.Window().SetVisible(false)) {
+                    error = GpuiHost::FormatSdlError("Could not hide the paused game window");
+                    return false;
                 }
-                break;
-            case Gpui::Command::Resume:
-                if (paused) {
-                    const bool shown = embedded_parent
-                                           ? GpuiEmbed::SetVisible(window.get(), true)
-                                           : (SDL_ShowWindow(window.get()) &&
-                                              SDL_RaiseWindow(window.get()));
-                    if (!shown) {
-                        error = SdlError("Could not restore the game window");
-                        break;
-                    }
-                    paused = false;
-                    next_frame = Clock::now();
-                    gpui->SetState(Running);
+                if (!SDL_ClearAudioStream(audio.get())) {
+                    ReportError(GpuiHost::FormatSdlError("Could not clear paused classic audio"));
                 }
-                break;
-            case Gpui::Command::Stop:
-                RequestStop();
-                break;
-            case Gpui::Command::SetViewport:
-                if (embedded_parent) {
-                    const GpuiEmbed::Viewport viewport{.x = request.viewport_x,
-                                                       .y = request.viewport_y,
-                                                       .width = request.viewport_width,
-                                                       .height = request.viewport_height};
-                    if (!GpuiEmbed::Resize(window.get(), viewport)) {
+                PersistSave(runtime->Save());
+                return true;
+            },
+        .on_resume =
+            [this](std::string& error) {
+                if (!host.Window().SetVisible(true)) {
+                    error = GpuiHost::FormatSdlError("Could not restore the game window");
+                    return false;
+                }
+                host.Pacer().Reset();
+                return true;
+            },
+        .on_set_viewport =
+            [this](const GpuiIpc::Viewport& viewport, std::string& error) {
+                if (host.Window().IsEmbedded()) {
+                    if (!host.Window().Resize(viewport)) {
                         error = "Could not resize the classic game viewport";
+                        return false;
+                    }
+                    (void)Render();
+                }
+                return true;
+            },
+        .on_extra =
+            [this](const Gpui::Request& request, std::string& error) {
+                switch (request.command) {
+                case Gpui::Command::SaveState:
+                    active_slot = request.slot;
+                    SaveSlot(request.slot, error);
+                    break;
+                case Gpui::Command::LoadState:
+                    active_slot = request.slot;
+                    if (LoadSlot(request.slot, error)) {
+                        (void)Render();
+                    }
+                    break;
+                case Gpui::Command::SetFastForward:
+                    fast_forward = request.enabled;
+                    break;
+                case Gpui::Command::RewindStep:
+                    if (runtime->RewindFrame(error)) {
+                        (void)Render();
+                    }
+                    break;
+                case Gpui::Command::SetVideoOptions:
+                    if (!runtime->SupportsGbaFeatures()) {
+                        error = "Video options are only supported for GBA sessions";
                         break;
                     }
-                    embedded_parent->viewport = viewport;
+                    color_correction = request.color_correction;
+                    interframe_blending = request.interframe_blending;
+                    runtime->SetVideoOptions(color_correction, interframe_blending);
                     (void)Render();
-                }
-                break;
-            case Gpui::Command::SaveState:
-                active_slot = request.slot;
-                SaveSlot(request.slot, error);
-                break;
-            case Gpui::Command::LoadState:
-                active_slot = request.slot;
-                if (LoadSlot(request.slot, error)) {
+                    break;
+                case Gpui::Command::SetCheats:
+                    ApplyCheats(request.codes, error);
+                    break;
+                case Gpui::Command::Reset:
+                    runtime->Reset();
                     (void)Render();
-                }
-                break;
-            case Gpui::Command::SetFastForward:
-                fast_forward = request.enabled;
-                break;
-            case Gpui::Command::RewindStep:
-                if (runtime->RewindFrame(error)) {
-                    (void)Render();
-                }
-                break;
-            case Gpui::Command::SetVideoOptions:
-                if (!runtime->SupportsGbaFeatures()) {
-                    error = "Video options are only supported for GBA sessions";
+                    break;
+                case Gpui::Command::SwkbdSubmit:
+                case Gpui::Command::SwkbdCancel:
+                    error = "Software keyboard is not supported in classic sessions";
+                    break;
+                case Gpui::Command::TasRecordToggle:
+                case Gpui::Command::TasPlayToggle:
+                case Gpui::Command::TasReset:
+                    error = "TAS is not supported in classic sessions";
+                    break;
+                default:
                     break;
                 }
-                color_correction = request.color_correction;
-                interframe_blending = request.interframe_blending;
-                runtime->SetVideoOptions(color_correction, interframe_blending);
-                (void)Render();
-                break;
-            case Gpui::Command::SetCheats:
-                ApplyCheats(request.codes, error);
-                break;
-            case Gpui::Command::Reset:
-                runtime->Reset();
-                (void)Render();
-                break;
-            case Gpui::Command::SwkbdSubmit:
-            case Gpui::Command::SwkbdCancel:
-                error = "Software keyboard is not supported in classic sessions";
-                break;
-            case Gpui::Command::TasRecordToggle:
-            case Gpui::Command::TasPlayToggle:
-            case Gpui::Command::TasReset:
-                error = "TAS is not supported in classic sessions";
-                break;
-            }
-        }
-        gpui->Reply(request.id, error);
-    }
-}
-
-void Session::State::RequestStop() {
-    if (!std::exchange(stopping, true) && gpui) {
-        gpui->SetState(Stopping);
-    }
+            },
+    });
 }
 
 Session::Session(std::unique_ptr<State> state_) : state{std::move(state_)} {}
@@ -627,50 +443,41 @@ std::unique_ptr<Session> Session::Open(const LaunchOptions& options, std::string
     const double frame_rate = state->runtime->FrameRate();
     if (!std::isfinite(frame_rate) || frame_rate < 1.0 || frame_rate > 240.0 ||
         state->runtime->Width() == 0 || state->runtime->Height() == 0 ||
-        state->runtime->Width() > MaxFrameDimension || state->runtime->Height() > MaxFrameDimension) {
+        state->runtime->Width() > GpuiHost::Sdl2dPresenter::MaxFrameDimension ||
+        state->runtime->Height() > GpuiHost::Sdl2dPresenter::MaxFrameDimension) {
         error = "The classic runtime returned an unsupported frame size or rate";
         return nullptr;
     }
-    state->frame_period = std::chrono::duration_cast<Clock::duration>(
-        std::chrono::duration<double>(1.0 / frame_rate));
-    state->gpui = options.gpui;
-    state->home_key = options.home_key;
-    state->home_button = options.home_button;
+    state->host.ConfigureGpui(options.gpui, options.home_key, options.home_button, true);
     if (!state->InitSdl(options, error)) {
         return nullptr;
     }
-    state->next_frame = Clock::now();
-    state->next_save = state->next_frame + BatterySaveInterval;
-    if (state->gpui) {
-        state->gpui->SetState(Running);
-    }
+    state->host.Pacer().Configure(frame_rate);
+    state->next_save = Clock::now() + BatterySaveInterval;
+    state->host.Bridge().MarkRunning();
     return std::unique_ptr<Session>{new Session(std::move(state))};
 }
 
 SDL_AppResult Session::Iterate() {
     state->HandleRequests();
-    if (state->stopping) {
+    if (state->host.Bridge().IsStopping()) {
         return state->FinishRuntime() ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
-    state->UpdateHome();
+    state->host.UpdateHome();
     const auto now = Clock::now();
-    if (state->paused || now < state->next_frame) {
+    if (state->host.Bridge().IsPaused() || !state->host.Pacer().ShouldRunFrame(now)) {
         return SDL_APP_CONTINUE;
     }
-    state->next_frame += state->frame_period;
-    // Discard large timing slips instead of running a backlog of frames after a stalled window.
-    if (now > state->next_frame + state->frame_period * 2) {
-        state->next_frame = now + state->frame_period;
-    }
-    const bool* sdl_keys = state->HasFocus() ? SDL_GetKeyboardState(nullptr) : nullptr;
+    const bool* sdl_keys = state->host.Window().HasFocus() ? SDL_GetKeyboardState(nullptr) : nullptr;
     const bool rewind_held = sdl_keys && sdl_keys[SDL_SCANCODE_F8] &&
                              state->runtime->SupportsGbaFeatures();
     if (rewind_held) {
         std::string rewind_err;
         if (state->runtime->RewindFrame(rewind_err)) {
             if (!state->Render()) {
-                state->fatal_error_reported = true;
-                state->ReportError(SdlError("Could not present the rewound classic game frame"));
+                state->host.Bridge().SetFatalErrorReported(true);
+                state->ReportError(
+                    GpuiHost::FormatSdlError("Could not present the rewound classic game frame"));
                 return SDL_APP_FAILURE;
             }
         }
@@ -683,15 +490,15 @@ SDL_AppResult Session::Iterate() {
         state->runtime->RunFrame(input_keys);
         if (step == 0 || SDL_GetAudioStreamQueued(state->audio.get()) <= MaxQueuedAudio) {
             if (!state->QueueAudio()) {
-                state->fatal_error_reported = true;
-                state->ReportError(SdlError("Could not queue classic game audio"));
+                state->host.Bridge().SetFatalErrorReported(true);
+                state->ReportError(GpuiHost::FormatSdlError("Could not queue classic game audio"));
                 return SDL_APP_FAILURE;
             }
         }
     }
     if (!state->Render()) {
-        state->fatal_error_reported = true;
-        state->ReportError(SdlError("Could not present the classic game frame"));
+        state->host.Bridge().SetFatalErrorReported(true);
+        state->ReportError(GpuiHost::FormatSdlError("Could not present the classic game frame"));
         return SDL_APP_FAILURE;
     }
     if (now >= state->next_save) {
@@ -702,103 +509,66 @@ SDL_AppResult Session::Iterate() {
 }
 
 SDL_AppResult Session::Event(const SDL_Event& event) {
-    const SDL_WindowID window_id = SDL_GetWindowID(state->window.get());
-    switch (event.type) {
-    case SDL_EVENT_QUIT:
-        state->RequestStop();
-        break;
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (event.window.windowID == window_id) {
-            state->RequestStop();
-        }
-        break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST:
-        if (event.window.windowID == window_id) {
-            state->key_home = false;
-        }
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (event.button.windowID == window_id && state->embedded_parent) {
-            GpuiEmbed::Focus(state->window.get());
-        }
-        break;
-    case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP:
-        if (event.key.windowID == window_id && !event.key.repeat) {
-            if (state->gpui && event.key.scancode == state->home_key) {
-                state->key_home = event.key.down;
-            } else if (!state->gpui && event.key.scancode == SDL_SCANCODE_ESCAPE && event.key.down) {
-                state->RequestStop();
-            } else if (event.key.down && state->runtime && state->runtime->SupportsGbaFeatures()) {
-                std::string action_err;
-                switch (event.key.scancode) {
-                case SDL_SCANCODE_F1:
-                    if (!state->SaveSlot(state->active_slot, action_err)) {
-                        LOG_WARNING(Frontend, "GBA save state failed: {}", action_err);
-                    }
-                    break;
-                case SDL_SCANCODE_F2:
-                    if (!state->LoadSlot(state->active_slot, action_err)) {
-                        LOG_WARNING(Frontend, "GBA load state failed: {}", action_err);
-                    }
-                    break;
-                case SDL_SCANCODE_F3:
-                    state->active_slot = (state->active_slot % MaxSaveSlots) + 1;
-                    break;
-                case SDL_SCANCODE_F5:
-                    state->color_correction = !state->color_correction;
-                    state->runtime->SetVideoOptions(state->color_correction,
-                                                    state->interframe_blending);
-                    break;
-                case SDL_SCANCODE_F6:
-                    state->interframe_blending = !state->interframe_blending;
-                    state->runtime->SetVideoOptions(state->color_correction,
-                                                    state->interframe_blending);
-                    break;
-                case SDL_SCANCODE_F7:
-                    state->fast_forward = !state->fast_forward;
-                    break;
-                case SDL_SCANCODE_F9:
-                    state->runtime->Reset();
-                    break;
-                default:
-                    break;
-                }
+    state->host.HandleCommonEvent(event, "classic");
+    const SDL_WindowID window_id = state->host.Window().Id();
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == window_id && !event.key.repeat &&
+        (!state->host.Bridge().Gpui() || event.key.scancode != state->host.Bridge().HomeKey()) &&
+        (state->host.Bridge().Gpui() || event.key.scancode != SDL_SCANCODE_ESCAPE) &&
+        state->runtime && state->runtime->SupportsGbaFeatures()) {
+        std::string action_err;
+        switch (event.key.scancode) {
+        case SDL_SCANCODE_F1:
+            if (!state->SaveSlot(state->active_slot, action_err)) {
+                LOG_WARNING(Frontend, "GBA save state failed: {}", action_err);
             }
+            break;
+        case SDL_SCANCODE_F2:
+            if (!state->LoadSlot(state->active_slot, action_err)) {
+                LOG_WARNING(Frontend, "GBA load state failed: {}", action_err);
+            }
+            break;
+        case SDL_SCANCODE_F3:
+            state->active_slot = (state->active_slot % MaxSaveSlots) + 1;
+            break;
+        case SDL_SCANCODE_F5:
+            state->color_correction = !state->color_correction;
+            state->runtime->SetVideoOptions(state->color_correction, state->interframe_blending);
+            break;
+        case SDL_SCANCODE_F6:
+            state->interframe_blending = !state->interframe_blending;
+            state->runtime->SetVideoOptions(state->color_correction, state->interframe_blending);
+            break;
+        case SDL_SCANCODE_F7:
+            state->fast_forward = !state->fast_forward;
+            break;
+        case SDL_SCANCODE_F9:
+            state->runtime->Reset();
+            break;
+        default:
+            break;
         }
-        break;
-    case SDL_EVENT_GAMEPAD_ADDED:
-        state->AddGamepad(event.gdevice.which);
-        break;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        std::erase_if(state->gamepads, [&event](const auto& pad) { return pad.first == event.gdevice.which; });
-        break;
-    case SDL_EVENT_RENDER_DEVICE_RESET:
-        if (event.render.windowID == window_id && !state->CreateTexture()) {
-            state->fatal_error_reported = true;
-            state->ReportError(SdlError("Could not restore the classic game renderer"));
-            return SDL_APP_FAILURE;
-        }
-        break;
-    default:
-        break;
+    } else if (event.type == SDL_EVENT_RENDER_DEVICE_RESET && event.render.windowID == window_id &&
+               !state->presenter.RecreateTexture(state->runtime->Width(),
+                                                 state->runtime->Height())) {
+        state->host.Bridge().SetFatalErrorReported(true);
+        state->ReportError(GpuiHost::FormatSdlError("Could not restore the classic game renderer"));
+        return SDL_APP_FAILURE;
     }
-    state->UpdateHome();
-    if (state->stopping) {
+    state->host.UpdateHome();
+    if (state->host.Bridge().IsStopping()) {
         return state->FinishRuntime() ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
     }
     return SDL_APP_CONTINUE;
 }
 
 void Session::Finish(SDL_AppResult result) {
-    state->RequestStop();
-    if (result == SDL_APP_FAILURE && !state->fatal_error_reported && !state->save_error_reported) {
+    state->host.Bridge().RequestStop();
+    if (result == SDL_APP_FAILURE && !state->host.Bridge().FatalErrorReported() &&
+        !state->save_error_reported) {
         state->ReportError("The classic gameplay host failed");
     }
     state->FinishRuntime();
-    if (state->gpui) {
-        state->gpui->SetState(Stopped);
-    }
+    state->host.Bridge().MarkStopped();
 }
 
 } // namespace DesktopClassic

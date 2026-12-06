@@ -24,6 +24,11 @@
 #include "frontend_common/game_list_discovery.h"
 #include "frontend_common/game_list_metadata.h"
 #include "yuzu_cmd/gpui_session.h"
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+#include "emulation/ctr/loader.h"
+#include "emulation/ds/cartridge.h"
+#include "yuzu_cmd/handheld_session.h"
+#endif
 
 namespace Gpui {
 namespace {
@@ -88,6 +93,90 @@ void ReportClassicGame(Session& session, const FileSys::VfsFile& file,
     }
 }
 
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+void ReportHandheldGame(Session& session, const FileSys::VfsFile& file,
+                        const std::filesystem::path& path, std::string_view name,
+                        std::string_view extension) {
+    DesktopHandheld::SystemKind kind{};
+    if (!DesktopHandheld::ClassifyHandheldExtension(extension, kind)) {
+        return;
+    }
+
+    const std::uint64_t file_size = static_cast<std::uint64_t>(file.GetSize());
+    const std::string stem = Common::FS::PathToUTF8String(path.stem());
+
+    if (kind == DesktopHandheld::SystemKind::Ds) {
+        constexpr std::size_t MinDsHeaderBytes = 0x40u;
+        constexpr std::size_t FullDsHeaderBytes = 0x200u;
+        if (file_size < MinDsHeaderBytes || file_size > Emulation::Ds::MaxRomBytes) {
+            return;
+        }
+        std::array<std::uint8_t, FullDsHeaderBytes> header{};
+        const std::size_t bytes_read = file.Read(header.data(), header.size());
+        if (bytes_read < MinDsHeaderBytes) {
+            return;
+        }
+        const auto parsed = Emulation::Ds::ProbeRomHeader(
+            std::span<const std::uint8_t>{header.data(), bytes_read}, file_size);
+        if (!parsed) {
+            return;
+        }
+        const std::string& display_title = !stem.empty() ? stem : parsed->title;
+        const GameInfo info{
+            .product_code = parsed->game_code,
+            .internal_title = parsed->title,
+            .hardware = "Nintendo DS",
+            .file_size = file_size,
+        };
+        session.Game(name, display_title, "NDS", std::nullopt, {}, "ds", info);
+        return;
+    }
+
+    constexpr std::size_t CtrProbeBytes = 0x400u;
+    if (file_size < 32ULL) {
+        return;
+    }
+    std::array<std::uint8_t, CtrProbeBytes> header{};
+    const std::size_t bytes_read = file.Read(header.data(), header.size());
+    if (bytes_read < 32u) {
+        return;
+    }
+    const auto meta = Emulation::Ctr::ProbeImageMetadata(
+        std::span<const std::uint8_t>{header.data(), bytes_read}, file_size,
+        [&file](std::uint64_t offset, std::span<std::uint8_t> dst) {
+            return file.Read(dst.data(), dst.size(), static_cast<std::size_t>(offset));
+        });
+
+    std::string_view format_label;
+    if (extension == "3dsx") {
+        if (meta.format != Emulation::Ctr::ImageFormat::ThreeDsx) {
+            return;
+        }
+        format_label = "3DSX";
+    } else if (extension == "3ds" || extension == "cci") {
+        if (meta.format != Emulation::Ctr::ImageFormat::Ncsd) {
+            return;
+        }
+        format_label = "3DS";
+    } else if (extension == "cxi" || extension == "app") {
+        if (meta.format != Emulation::Ctr::ImageFormat::Ncch) {
+            return;
+        }
+        format_label = "CXI";
+    } else {
+        return;
+    }
+
+    const std::string& display_title = !stem.empty() ? stem : meta.internal_title;
+    const GameInfo info{
+        .internal_title = meta.internal_title,
+        .hardware = "Nintendo 3DS",
+        .file_size = file_size,
+    };
+    session.Game(name, display_title, format_label, meta.program_id, {}, "nintendo-3ds", info);
+}
+#endif
+
 } // namespace
 
 bool ScanLibrary(Session& session, Core::System& system, const std::filesystem::path& directory,
@@ -104,6 +193,11 @@ bool ScanLibrary(Session& session, Core::System& system, const std::filesystem::
         root, deep,
         [&](const auto& path) {
             const auto extension = LowercaseExtension(path);
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+            if (DesktopHandheld::IsHandheldExtension(extension)) {
+                return true;
+            }
+#endif
             return Emulation::Classic::IsClassicCartridgeExtension(extension) ||
                    IsExternalNintendoGameCandidate(extension) ||
                    std::ranges::find(extensions, extension) != extensions.end();
@@ -140,6 +234,12 @@ bool ScanLibrary(Session& session, Core::System& system, const std::filesystem::
             ReportClassicGame(session, *file, path, name, extension);
             continue;
         }
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+        if (DesktopHandheld::IsHandheldExtension(extension)) {
+            ReportHandheldGame(session, *file, path, name, extension);
+            continue;
+        }
+#endif
         const auto loader = Loader::GetLoader(system, file);
         if (!loader) {
             continue;

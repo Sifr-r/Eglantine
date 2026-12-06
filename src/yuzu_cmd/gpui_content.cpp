@@ -81,16 +81,7 @@ std::string InstallPackage(Core::System& system, FileSys::VfsFilesystem& vfs,
         return "The cartridge image could not be opened.";
     }
     const FileSys::XCI xci{std::move(file)};
-    using enum FileSys::InstallResult;
-    switch (cache->InstallEntry(xci, true)) {
-    case Success:
-    case OverwriteExisting:
-        return {};
-    case ErrorBaseInstall:
-        return ReportInstall(ContentManager::InstallResult::BaseInstallAttempted);
-    default:
-        return ReportInstall(ContentManager::InstallResult::Failure);
-    }
+    return ReportInstall(ContentManager::MapInstallResult(cache->InstallEntry(xci, true), true));
 }
 
 std::string VerifyInstalled(Core::System& system, bool firmware_only) {

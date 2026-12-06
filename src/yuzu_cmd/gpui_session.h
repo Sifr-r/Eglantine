@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include "gpui_ipc/gpui_pipe.h"
+
 namespace Gpui {
 
 struct GameInfo {
@@ -24,7 +26,7 @@ struct GameInfo {
     std::span<const std::string> languages;
 };
 
-enum class SessionState { Starting, Running, Paused, Stopping, Stopped };
+using SessionState = GpuiIpc::SessionState;
 enum class Command {
     Pause,
     Resume,
@@ -113,13 +115,11 @@ public:
     [[nodiscard]] bool IsConnected() const;
 
 private:
-    struct Pipes;
-    explicit Session(std::unique_ptr<Pipes> pipes);
+    explicit Session(std::unique_ptr<GpuiIpc::PipeTransport> pipes);
     void Write(std::string message);
     void Parse(std::string_view line, std::vector<Request>& requests);
 
-    std::unique_ptr<Pipes> pipes;
-    std::string pending;
+    std::unique_ptr<GpuiIpc::PipeTransport> pipes;
     SessionState state{SessionState::Starting};
     bool connected{true};
 };

@@ -31,7 +31,7 @@ inline StepOutcome LowerUldc(LoweringState& s) {
         return s.Fail("native uniform constant load mode");
     }
     if (s.opcode == 0xab9 && width == 4) {
-        s.Emit(0x4c98000000000000ULL | s.predicate | target | (u64{15} << 39) | s.Cbuf());
+        s.EmitMovC(target, s.Cbuf());
     } else {
         s.Emit(0xef90000000000000ULL | s.predicate | target | (u64{index_target} << 8) |
                (u64{s.insn.Bits(38, 16)} << 20) | (u64{s.Bank()} << 36) | (u64{width} << 48));
@@ -85,8 +85,7 @@ inline StepOutcome LowerAtoms(LoweringState& s) {
         }
         u32 address = s.insn.Bits(24, 8);
         if (stride && address != 255) {
-            s.Emit(0x3848000000000000ULL | s.predicate | 251 | (u64{address} << 8) |
-                   (u64{stride + 1} << 20));
+            s.EmitShlImm(251, address, stride + 1);
             address = 251;
         }
         s.MovImm(250, 1);
@@ -114,8 +113,7 @@ inline StepOutcome LowerAtomsCas(LoweringState& s) {
     }
     u32 address = s.insn.Bits(24, 8);
     if (stride && address != 255) {
-        s.Emit(0x3848000000000000ULL | s.predicate | 252 | (u64{address} << 8) |
-               (u64{stride + 1} << 20));
+        s.EmitShlImm(252, address, stride + 1);
         address = 252;
     }
     s.MovPred(250, s.insn.Bits(32, 8));
@@ -124,12 +122,10 @@ inline StepOutcome LowerAtomsCas(LoweringState& s) {
     s.Emit(0xee40000000000000ULL | s.predicate | (spin ? 252 : s.dest) | (u64{address} << 8) |
            (u64{250} << 20) | (u64{offset >> 2} << 30));
     if (spin && s.dest != 255) {
-        s.Emit(0x5c40000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{250} << 20) |
-               (u64{2} << 41) | (u64{7} << 48));
+        s.EmitLop(252, 252, 250, (u64{2} << 41) | (u64{7} << 48));
         s.Emit(0x3820000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{1} << 20) |
                (u64{7} << 39));
-        s.Emit(0x0400000000000000ULL | s.predicate | s.dest | (u64{252} << 8) | (u64{1} << 20) |
-               (u64{2} << 53));
+        s.EmitLop32I(s.DestReg(), 252, 1, 2);
     }
     return StepOutcome::Continue;
 }
@@ -170,13 +166,11 @@ inline StepOutcome LowerSharedMem(LoweringState& s) {
     }
     u32 address = s.insn.Bits(24, 8);
     if (stride && address != 255) {
-        s.Emit(0x3848000000000000ULL | s.predicate | 250 | (u64{address} << 8) |
-               (u64{stride + 1} << 20));
+        s.EmitShlImm(250, address, stride + 1);
         address = 250;
     }
     if (base_register != 255) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{address} << 8) |
-               (u64{base_register} << 20));
+        s.EmitIAdd(250, address, base_register);
         address = 250;
     }
     const bool store = s.opcode != 0x984;
@@ -202,10 +196,8 @@ inline StepOutcome ResolveGlobalUniformAddress(LoweringState& s, u32 uniform_add
     if (s.insn.Bits(90, 1) && ((address & 1) || address >= max_pair_reg)) {
         return s.Fail(pair_err);
     }
-    s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{uniform_address} << 8) |
-           (u64{address} << 20) | (u64{1} << 47));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 251 | (u64{uniform_address + 1} << 8) |
-           (u64{s.insn.Bits(90, 1) ? address + 1 : 255} << 20) | (u64{1} << 43));
+    s.EmitIAdd(250, uniform_address, address, u64{1} << 47);
+    s.EmitIAdd(251, uniform_address + 1, s.insn.Bits(90, 1) ? address + 1 : 255, u64{1} << 43);
     address = 250;
     return StepOutcome::Continue;
 }
@@ -305,23 +297,20 @@ inline StepOutcome LowerMovm(LoweringState& s) {
         return s.Fail("native matrix move mode");
     }
     s.Emit(0xf0c8000000000000ULL | s.predicate | 246);
-    s.Emit(0x0400000000000000ULL | s.predicate | 249 | (u64{246} << 8) | (u64{3} << 20));
-    s.Emit(0x3848000000000000ULL | s.predicate | 249 | (u64{249} << 8) | (u64{3} << 20));
-    s.Emit(0x3828000000000000ULL | s.predicate | 247 | (u64{246} << 8) | (u64{3} << 20));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 249 | (u64{249} << 8) | (u64{247} << 20));
-    s.Emit(0xef10000000000000ULL | s.predicate | 247 | (u64{source} << 8) | (u64{249} << 20) |
-           (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-    s.Emit(0x1c00000000000000ULL | s.predicate | 249 | (u64{249} << 8) | (u64{4} << 20));
-    s.Emit(0xef10000000000000ULL | s.predicate | 248 | (u64{source} << 8) | (u64{249} << 20) |
-           (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-    s.Emit(0x3828000000000000ULL | s.predicate | 249 | (u64{246} << 8) | (u64{2} << 20));
-    s.Emit(0x0400000000000000ULL | s.predicate | 249 | (u64{249} << 8) | (u64{1} << 20));
-    s.Emit(0x3848000000000000ULL | s.predicate | 249 | (u64{249} << 8) | (u64{4} << 20));
+    s.EmitLop32I(249, 246, 3);
+    s.EmitShlImm(249, 249, 3);
+    s.EmitShrImm(247, 246, 3);
+    s.EmitIAdd(249, 249, 247);
+    s.EmitShfl(247, source, 249, 31, u64{1} << 29);
+    s.EmitIAdd32I(249, 249, 4);
+    s.EmitShfl(248, source, 249, 31, u64{1} << 29);
+    s.EmitShrImm(249, 246, 2);
+    s.EmitLop32I(249, 249, 1);
+    s.EmitShlImm(249, 249, 4);
     s.Emit(0x5c28000000000000ULL | s.predicate | 247 | (u64{247} << 8) | (u64{249} << 20));
-    s.Emit(0x0400000000000000ULL | s.predicate | 247 | (u64{247} << 8) | (u64{0xffff} << 20));
+    s.EmitLop32I(247, 247, 0xffff);
     s.Emit(0x5c28000000000000ULL | s.predicate | 248 | (u64{248} << 8) | (u64{249} << 20));
-    s.Emit(0x5c18000000000000ULL | s.predicate | s.dest | (u64{248} << 8) | (u64{247} << 20) |
-           (u64{16} << 39));
+    s.EmitIscadd(s.DestReg(), 248, 247, 16);
     return StepOutcome::Continue;
 }
 
@@ -377,17 +366,11 @@ inline StepOutcome LowerHmma(LoweringState& s) {
     if (sums < 4) return s.Fail("native matrix multiply registers");
     sums -= 4;
     for (u32 k = 0; k < 4; ++k) s.Emit(NativeRegisterCopy(2, sums + k, 0, sums + k));
-    const auto add = [&](u32 target, u32 lhs, u32 rhs) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | target | (u64{lhs} << 8) | (u64{rhs} << 20));
-    };
+    const auto add = [&](u32 target, u32 lhs, u32 rhs) { s.EmitIAdd(target, lhs, rhs); };
     const auto shuffle = [&](u32 target, u32 source, u32 lane) {
-        s.Emit(0xef10000000000000ULL | s.predicate | target | (u64{source} << 8) |
-               (u64{lane} << 20) | (u64{1} << 29) | (u64{0x1f} << 34) | (u64{7} << 48));
+        s.EmitShfl(target, source, lane, 0x1f, u64{1} << 29);
     };
-    const auto round_half = [&](u32 reg) {
-        s.Emit(0x5ca8000000000000ULL | s.predicate | reg | (u64{1} << 8) | (u64{2} << 10) |
-               (u64{reg} << 20));
-    };
+    const auto round_half = [&](u32 reg) { s.EmitF2F(reg, reg, 1, 2); };
     const auto fma = [&](u32 target, u32 lhs, u32 rhs) {
         s.Emit(0x5980000000000000ULL | s.predicate | target | (u64{lhs} << 8) |
                (u64{rhs} << 20) | (u64{target} << 39));
@@ -398,9 +381,9 @@ inline StepOutcome LowerHmma(LoweringState& s) {
         }
     }
     s.Emit(0xf0c8000000000000ULL | s.predicate | 250);
-    s.Emit(0x0400000000000000ULL | s.predicate | 251 | (u64{250} << 8) | (u64{0x1c} << 20));
-    s.Emit(0x0400000000000000ULL | s.predicate | 252 | (u64{250} << 8) | (u64{3} << 20));
-    s.Emit(0x3848000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{3} << 20));
+    s.EmitLop32I(251, 250, 0x1c);
+    s.EmitLop32I(252, 250, 3);
+    s.EmitShlImm(252, 252, 3);
     for (u32 pair = 0; pair < depth / 2; ++pair) {
         s.MovImm(253, pair & 3);
         add(254, 252, 253);
@@ -428,8 +411,7 @@ inline StepOutcome LowerHmma(LoweringState& s) {
         }
     }
     for (u32 row = 0; row < 2; ++row) {
-        s.Emit(0x5c18000000000000ULL | s.predicate | (s.dest + row) |
-               (u64{sums + row * 2 + 1} << 8) | (u64{sums + row * 2} << 20) | (u64{16} << 39));
+        s.EmitIscadd(s.DestReg() + row, sums + row * 2 + 1, sums + row * 2, 16);
     }
     for (u32 k = 0; k < 4; ++k) s.Emit(NativeRegisterCopy(0, sums + k, 2, sums + k));
     return StepOutcome::Continue;
@@ -448,49 +430,42 @@ inline StepOutcome LowerLdsm(LoweringState& s) {
     if (uniform_offset) {
         const u32 uniform_offset_reg = s.UniformRegister(s.insn.Bits(32, 8));
         if (uniform_offset_reg == ~0U) return s.Fail("native matrix load uniform offset");
-        s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{address} << 8) |
-               (u64{uniform_offset_reg} << 20));
+        s.EmitIAdd(254, address, uniform_offset_reg);
         address = 254;
     } else if (address != 255 && address >= s.dest && address < s.dest + count) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{address} << 8) | (u64{255} << 20));
+        s.EmitIAdd(254, address, 255);
         address = 254;
     }
     if (transpose) {
         s.Emit(0xf0c8000000000000ULL | s.predicate | 246);
-        s.Emit(0x0400000000000000ULL | s.predicate | 247 | (u64{246} << 8) | (u64{3} << 20));
-        s.Emit(0x3848000000000000ULL | s.predicate | 247 | (u64{247} << 8) | (u64{1} << 20));
-        s.Emit(0x3828000000000000ULL | s.predicate | 248 | (u64{246} << 8) | (u64{2} << 20));
-        s.Emit(0x3848000000000000ULL | s.predicate | 248 | (u64{248} << 8) | (u64{1} << 20));
+        s.EmitLop32I(247, 246, 3);
+        s.EmitShlImm(247, 247, 1);
+        s.EmitShrImm(248, 246, 2);
+        s.EmitShlImm(248, 248, 1);
         for (u32 matrix = 0; matrix < count; ++matrix) {
             for (u32 half = 0; half < 2; ++half) {
-                s.Emit(0x1c00000000000000ULL | s.predicate | 249 | (u64{247} << 8) |
-                       (u64{matrix * 8 + half} << 20));
-                s.Emit(0xef10000000000000ULL | s.predicate | 250 | (u64{address} << 8) |
-                       (u64{249} << 20) | (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-                s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) |
-                       (u64{248} << 20));
+                s.EmitIAdd32I(249, 247, matrix * 8 + half);
+                s.EmitShfl(250, address, 249, 31, u64{1} << 29);
+                s.EmitIAdd(250, 250, 248);
                 s.Emit(0xef48000000000000ULL | s.predicate | (251 + half) | (u64{250} << 8) |
                        (offset << 20) | (u64{2} << 48));
             }
-            s.Emit(0x5c18000000000000ULL | s.predicate | (s.dest + matrix) | (u64{252} << 8) |
-                   (u64{251} << 20) | (u64{16} << 39));
+            s.EmitIscadd(s.DestReg() + matrix, 252, 251, 16);
         }
         return StepOutcome::Continue;
     }
     s.Emit(0xf0c8000000000000ULL | s.predicate | 250);
-    s.Emit(0x3828000000000000ULL | s.predicate | 251 | (u64{250} << 8) | (u64{2} << 20));
-    s.Emit(0x0400000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{3} << 20));
-    s.Emit(0x3848000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{2} << 20));
+    s.EmitShrImm(251, 250, 2);
+    s.EmitLop32I(250, 250, 3);
+    s.EmitShlImm(250, 250, 2);
     for (u32 matrix = 0; matrix < count; ++matrix) {
         u32 lane = 251;
         if (matrix) {
-            s.Emit(0x1c00000000000000ULL | s.predicate | 252 | (u64{251} << 8) |
-                   (u64{matrix * 8} << 20));
+            s.EmitIAdd32I(252, 251, matrix * 8);
             lane = 252;
         }
-        s.Emit(0xef10000000000000ULL | s.predicate | 253 | (u64{address} << 8) | (u64{lane} << 20) |
-               (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-        s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{250} << 20));
+        s.EmitShfl(253, address, lane, 31, u64{1} << 29);
+        s.EmitIAdd(253, 253, 250);
         s.Emit(0xef48000000000000ULL | s.predicate | (s.dest + matrix) | (u64{253} << 8) |
                (offset << 20) | (u64{4} << 48));
     }

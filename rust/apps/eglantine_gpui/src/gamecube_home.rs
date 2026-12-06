@@ -6,20 +6,20 @@ use std::{ops::Range, time::Duration};
 use eglantine_gpui::{library::LibraryEntry, theme::ThemeComponent};
 use eglantine_library::LibraryLayout;
 use gpui::{
-    Animation, AnimationExt, Context, Div, FontWeight, Hsla, MouseButton, Stateful, Window,
+    Animation, AnimationExt, Context, Div, FontWeight, Hsla, Stateful, Window,
     bounce, div, ease_in_out, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb,
     uniform_list,
 };
 
+use super::console_views::{ItemClickMode, ListRowSpec, ToolbarSpec, local_time_label};
 use super::rounded_image::{inner_radius, rounded_cover_img};
-use super::switch_home::{lerp_rgb, local_time_label};
+use super::switch_home::lerp_rgb;
 use super::{Shell, Target, column, row};
 
 impl Shell {
     pub(super) fn gamecube_view(&self, window: &Window, cx: &Context<Self>) -> Div {
         let theme = &self.appearance.package().theme.style;
         let shell_style = self.console_component(ThemeComponent::Shell);
-        let toolbar_style = self.console_component(ThemeComponent::Toolbar);
         let fg = shell_style.foreground.unwrap_or(theme.foreground).0;
         let layout = self.console_layout().unwrap_or(LibraryLayout::SplitPreview);
         let count = self.library_indices.len();
@@ -29,72 +29,26 @@ impl Shell {
         let grid = layout == LibraryLayout::Grid;
         let columns = if grid { self.library_columns() } else { 1 };
 
-        let search_label = if self.search.is_empty() && !self.searching {
-            "Search GameCube".to_owned()
-        } else {
-            format!("{}{}", self.search, if self.searching { "▏" } else { "" })
-        };
-
-        let mut tools = row()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .children(
-                [
-                    (Target::Back, "Home"),
-                    (Target::AddFolder, "Add games"),
-                    (Target::OpenGame, "Open file"),
-                    (Target::Refresh, "Rescan"),
-                ]
-                .into_iter()
-                .map(|(target, label)| {
-                    self.console_button(target, label, ThemeComponent::Toolbar, false, cx)
-                }),
-            )
-            .child(self.console_button(
-                Target::Search,
-                search_label,
-                ThemeComponent::Toolbar,
-                self.searching,
-                cx,
-            ))
-            .child(self.console_button(
-                Target::SortGames,
-                if self.alphabetical { "Title A–Z" } else { "Recently played" },
-                ThemeComponent::Toolbar,
-                false,
-                cx,
-            ))
-            .when(self.alphabetical && count > 0, |tools| {
-                tools.child(self.console_button(
-                    Target::Alphabet,
-                    "A–Z index",
-                    ThemeComponent::Toolbar,
-                    false,
-                    cx,
-                ))
-            })
-            .child(
-                div()
-                    .ml_auto()
-                    .px_3()
-                    .py_1()
-                    .rounded_full()
-                    .bg(Hsla::from(rgb(0x6b5ce7)).opacity(0.22))
-                    .border_1()
-                    .border_color(Hsla::from(rgb(0x9b8cff)).opacity(0.42))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(fg))
-                    .child(format!("{count} {}", if count == 1 { "disc" } else { "discs" })),
-            );
-
-        if let Some(bg) = toolbar_style.background {
-            tools = tools.bg(rgb(bg.0)).rounded(px(8.0)).p_1();
-        }
-        if let Some(text) = toolbar_style.foreground {
-            tools = tools.text_color(rgb(text.0));
-        }
+        let tools = self.console_toolbar(
+            ToolbarSpec {
+                search_placeholder: "Search GameCube",
+                singular_noun: "disc",
+                plural_noun: "discs",
+                count_bg: rgb(0x6b5ce7),
+                count_bg_alpha: Some(0.22),
+                count_border: 0x9b8cff,
+                count_border_alpha: Some(0.42),
+                count_fg: fg,
+                include_cover_button: false,
+                solid_bg: true,
+                bg_opacity: 1.0,
+                border_color: None,
+                radius: 8.0,
+                uniform_pad: true,
+            },
+            None,
+            cx,
+        );
 
         let part = if grid {
             ThemeComponent::LibraryTile
@@ -664,9 +618,7 @@ impl Shell {
         let style = self.console_component(ThemeComponent::LibraryList);
         let theme = &self.appearance.package().theme.style;
         let selected = self.selected == index;
-        let hovered = self.hovered_game == Some(index);
         let game = &self.entries()[index];
-        let subtitle = game.info.summary_line(game.console);
         let bg = if selected {
             style.selected_background.or(style.background).map_or(0x2f285e, |c| c.0)
         } else {
@@ -697,74 +649,37 @@ impl Shell {
                 .into_any_element()
         };
 
-        row()
-            .id(("gc-row", index))
-            .w_full()
-            .gap_3()
-            .items_center()
-            .px_3()
-            .min_h(px(54.0 + f32::from(style.padding.unwrap_or(0))))
-            .rounded(px(radius))
-            .border_2()
-            .border_color(if selected {
-                rgb(focus).into()
-            } else if hovered {
-                Hsla::from(rgb(focus)).opacity(0.45)
-            } else {
-                gpui::transparent_black()
-            })
-            .bg(rgb(bg))
-            .text_color(rgb(style.foreground.unwrap_or(theme.foreground).0))
-            .cursor_pointer()
-            .hover(|view| view.opacity(0.92))
-            .child(thumb)
-            .child(
-                column()
-                    .min_w_0()
-                    .flex_1()
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(game.title.clone()))
-                    .when_some(subtitle, |col, summary| {
-                        col.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme.muted.0))
-                                .truncate()
-                                .child(summary),
-                        )
-                    }),
-            )
-            .when_some(game.info.format.clone(), |row, fmt| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .bg(Hsla::from(rgb(focus)).opacity(0.16))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(fmt),
-                )
-            })
-            .on_hover(cx.listener(move |shell, is_hovered: &bool, _, cx| {
-                let next = if *is_hovered { Some(index) } else { None };
-                if *is_hovered && shell.hovered_game != next {
-                    shell.hovered_game = next;
-                    cx.notify();
-                } else if !*is_hovered && shell.hovered_game == Some(index) {
-                    shell.hovered_game = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                shell.select_game(index, event.click_count() >= 2, false, window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |shell, _, window, cx| {
-                    shell.select_game(index, true, false, window, cx);
-                }),
-            )
+        let trailing = game.info.format.clone().map(|fmt| {
+            div()
+                .flex_none()
+                .px_2()
+                .py(px(2.0))
+                .rounded(px(5.0))
+                .bg(Hsla::from(rgb(focus)).opacity(0.16))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(fmt)
+                .into_any_element()
+        });
+
+        self.styled_list_row(
+            ListRowSpec {
+                id_prefix: "gc-row",
+                index,
+                min_h: 54.0 + f32::from(style.padding.unwrap_or(0)),
+                radius,
+                bg,
+                fg: style.foreground.unwrap_or(theme.foreground).0,
+                subtitle_color: theme.muted.0,
+                focus,
+                hover_border: true,
+                hover_opacity: 0.92,
+                click_mode: ItemClickMode::OpenOnDoubleOrRight,
+            },
+            Some(thumb),
+            trailing,
+            cx,
+        )
     }
 
     fn gamecube_tile(&self, index: usize, columns: usize, cx: &Context<Self>) -> Stateful<Div> {

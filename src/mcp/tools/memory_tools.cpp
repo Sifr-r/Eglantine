@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -20,6 +21,7 @@
 
 #include <fmt/format.h>
 
+#include "common/hex_util.h"
 #include "core/arm/debug.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_page_table.h"
@@ -28,114 +30,12 @@
 #include "mcp/context.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
 
 namespace {
-
-/// Value types the typed read, write, search, watch and scan tools accept.
-enum class ValueType { U8, U16, U32, U64, S8, S16, S32, S64, F32, F64 };
-
-/// Type names as used in tool arguments, in ValueType order (indexed by the enum value).
-constexpr std::array<std::pair<std::string_view, ValueType>, 10> kTypes{{
-    {"u8", ValueType::U8},   {"u16", ValueType::U16}, {"u32", ValueType::U32},
-    {"u64", ValueType::U64}, {"s8", ValueType::S8},   {"s16", ValueType::S16},
-    {"s32", ValueType::S32}, {"s64", ValueType::S64}, {"f32", ValueType::F32},
-    {"f64", ValueType::F64},
-}};
-
-/// The type names as a JSON array, for schema "enum" lists.
-json TypeEnum() {
-    json names = json::array();
-    for (const auto& [name, type] : kTypes) {
-        names.push_back(name);
-    }
-    return names;
-}
-
-/// ValueType for a type name; unknown names give U32.
-ValueType ParseType(const std::string& name) {
-    for (const auto& [n, type] : kTypes) {
-        if (n == name) {
-            return type;
-        }
-    }
-    return ValueType::U32;
-}
-
-/// Size of a value of `type` in bytes (1, 2, 4 or 8).
-size_t TypeSize(ValueType type) {
-    switch (type) {
-    case ValueType::U8:
-    case ValueType::S8:
-        return 1;
-    case ValueType::U16:
-    case ValueType::S16:
-        return 2;
-    case ValueType::U32:
-    case ValueType::S32:
-    case ValueType::F32:
-        return 4;
-    default:
-        return 8;
-    }
-}
-
-/// True for the f32 and f64 value types.
-bool IsFloat(ValueType type) {
-    return type == ValueType::F32 || type == ValueType::F64;
-}
-
-/// Raw little-endian bits of a value of `type` read from bytes.
-u64 LoadBits(const u8* p, ValueType type) {
-    u64 bits = 0;
-    std::memcpy(&bits, p, TypeSize(type));
-    return bits;
-}
-
-/// Numeric value for comparisons and display.
-double AsDouble(u64 bits, ValueType type) {
-    switch (type) {
-    case ValueType::U8: return static_cast<double>(static_cast<u8>(bits));
-    case ValueType::U16: return static_cast<double>(static_cast<u16>(bits));
-    case ValueType::U32: return static_cast<double>(static_cast<u32>(bits));
-    case ValueType::U64: return static_cast<double>(bits);
-    case ValueType::S8: return static_cast<double>(static_cast<s8>(bits));
-    case ValueType::S16: return static_cast<double>(static_cast<s16>(bits));
-    case ValueType::S32: return static_cast<double>(static_cast<s32>(bits));
-    case ValueType::S64: return static_cast<double>(static_cast<s64>(bits));
-    case ValueType::F32: return static_cast<double>(std::bit_cast<f32>(static_cast<u32>(bits)));
-    case ValueType::F64: return std::bit_cast<f64>(bits);
-    }
-    return 0.0;
-}
-
-/// JSON number for a value: u64 stays unsigned, floats become doubles, other integers are signed
-/// (sign-extended for signed types).
-json ValueJson(u64 bits, ValueType type) {
-    switch (type) {
-    case ValueType::U64: return bits;
-    case ValueType::S64: return static_cast<s64>(bits);
-    case ValueType::F32:
-    case ValueType::F64: return AsDouble(bits, type);
-    default: return static_cast<s64>(AsDouble(bits, type));
-    }
-}
-
-/// Bits of `value` (a JSON number) stored as `type`.
-u64 ToBits(const json& value, ValueType type) {
-    switch (type) {
-    case ValueType::F32: return std::bit_cast<u32>(value.get<f32>());
-    case ValueType::F64: return std::bit_cast<u64>(value.get<f64>());
-    case ValueType::U64: return value.get<u64>();
-    default: {
-        const s64 v = value.get<s64>();
-        const size_t bytes = TypeSize(type);
-        return bytes == 8 ? static_cast<u64>(v) : static_cast<u64>(v) & ((u64{1} << (bytes * 8)) - 1);
-    }
-    }
-}
 
 std::string Hex(u64 v) {
     return fmt::format("{:#x}", v);
@@ -168,28 +68,12 @@ std::optional<std::vector<u8>> ParseHexBytes(std::string text) {
     if (text.starts_with("0x")) {
         text = text.substr(2);
     }
-    if (text.size() % 2 != 0) {
+    if (text.size() % 2 != 0 ||
+        !std::all_of(text.begin(), text.end(),
+                     [](unsigned char c) { return std::isxdigit(c) != 0; })) {
         return std::nullopt;
     }
-    std::vector<u8> out;
-    for (size_t i = 0; i < text.size(); i += 2) {
-        try {
-            out.push_back(static_cast<u8>(std::stoul(text.substr(i, 2), nullptr, 16)));
-        } catch (...) {
-            return std::nullopt;
-        }
-    }
-    return out;
-}
-
-/// Lowercase hex string of the bytes, two digits each, no separators.
-std::string ToHex(std::span<const u8> bytes) {
-    std::string out;
-    out.reserve(bytes.size() * 2);
-    for (const u8 b : bytes) {
-        out += fmt::format("{:02x}", b);
-    }
-    return out;
+    return Common::HexStringToVector(text, false);
 }
 
 /// A contiguous mapped range of guest virtual memory.
@@ -263,8 +147,8 @@ ToolResult ReadMemory(ToolContext& ctx, const json& args) {
     size_t length = args.value("length", size_t{0});
     std::optional<ValueType> type;
     if (format != "hex" && format != "ascii") {
-        type = ParseType(format);
-        length = TypeSize(*type) * count;
+        type = ParseValueType(format);
+        length = ValueTypeSize(*type) * count;
     } else if (length == 0) {
         length = 64;
     }
@@ -280,7 +164,7 @@ ToolResult ReadMemory(ToolContext& ctx, const json& args) {
     memory.ReadBlock(*address, bytes.data(), length);
     json out{{"address", Hex(*address)}, {"length", length}};
     if (format == "hex") {
-        out["hex"] = ToHex(bytes);
+        out["hex"] = Common::HexToString(bytes, false);
     } else if (format == "ascii") {
         std::string text;
         for (const u8 b : bytes) {
@@ -290,7 +174,8 @@ ToolResult ReadMemory(ToolContext& ctx, const json& args) {
     } else {
         json values = json::array();
         for (size_t i = 0; i < count; ++i) {
-            values.push_back(ValueJson(LoadBits(bytes.data() + i * TypeSize(*type), *type), *type));
+            values.push_back(
+                ValueJson(LoadValueBits(bytes.data() + i * ValueTypeSize(*type), *type), *type));
         }
         out["type"] = format;
         out["values"] = std::move(values);
@@ -314,9 +199,9 @@ ToolResult WriteMemory(ToolContext& ctx, const json& args) {
         }
         bytes = std::move(*parsed);
     } else if (args.contains("value") && args.contains("type")) {
-        const ValueType type = ParseType(args["type"].get<std::string>());
-        const u64 bits = ToBits(args["value"], type);
-        bytes.resize(TypeSize(type));
+        const ValueType type = ParseValueType(args["type"].get<std::string>());
+        const u64 bits = ValueToBits(args["value"], type);
+        bytes.resize(ValueTypeSize(type));
         std::memcpy(bytes.data(), &bits, bytes.size());
     } else {
         return ToolResult::Error("pass hex, or value + type");
@@ -331,11 +216,13 @@ ToolResult WriteMemory(ToolContext& ctx, const json& args) {
     Core::InvalidateInstructionCacheRange(Process(ctx), *address, bytes.size());
     if (ctx.timeline) {
         ctx.timeline->Push(EventKind::Watch, 0, "mcp",
-                           fmt::format("write {} {} -> {}", Hex(*address), ToHex(before),
-                                       ToHex(bytes)));
+                           fmt::format("write {} {} -> {}", Hex(*address),
+                                       Common::HexToString(before, false),
+                                       Common::HexToString(bytes, false)));
     }
-    return ToolResult::Structured(
-        json{{"address", Hex(*address)}, {"before", ToHex(before)}, {"after", ToHex(bytes)}});
+    return ToolResult::Structured(json{{"address", Hex(*address)},
+                                       {"before", Common::HexToString(before, false)},
+                                       {"after", Common::HexToString(bytes, false)}});
 }
 
 // ---- search -------------------------------------------------------------------------------
@@ -399,9 +286,9 @@ ToolResult SearchMemory(ToolContext& ctx, const json& args) {
             mask.push_back(true);
         }
     } else if (args.contains("value") && args.contains("type")) {
-        const ValueType type = ParseType(args["type"].get<std::string>());
-        const u64 bits = ToBits(args["value"], type);
-        pattern.resize(TypeSize(type));
+        const ValueType type = ParseValueType(args["type"].get<std::string>());
+        const u64 bits = ValueToBits(args["value"], type);
+        pattern.resize(ValueTypeSize(type));
         std::memcpy(pattern.data(), &bits, pattern.size());
         mask.assign(pattern.size(), true);
     } else {
@@ -615,13 +502,13 @@ private:
             }
             auto& memory = system.ApplicationMemory();
             for (auto& w : watches) {
-                const size_t size = TypeSize(w.type);
+                const size_t size = ValueTypeSize(w.type);
                 u8 buf[8]{};
                 if (!memory.IsValidVirtualAddressRange(w.address, size) ||
                     !memory.ReadBlockUnsafe(w.address, buf, size)) {
                     continue;
                 }
-                const u64 bits = LoadBits(buf, w.type);
+                const u64 bits = LoadValueBits(buf, w.type);
                 if (w.last && *w.last != bits) {
                     ++w.changes;
                     w.last_change_frame = frame;
@@ -629,7 +516,7 @@ private:
                         timeline->Push(EventKind::Watch, 0,
                                        w.label.empty() ? Hex(w.address) : w.label,
                                        fmt::format("{} {}: {} -> {}", Hex(w.address),
-                                                   kTypes[static_cast<size_t>(w.type)].first,
+                                                   kValueTypes[static_cast<size_t>(w.type)].first,
                                                    ValueJson(*w.last, w.type).dump(),
                                                    ValueJson(bits, w.type).dump()));
                     }
@@ -655,8 +542,8 @@ ToolResult WatchAdd(ToolContext& ctx, const json& args) {
     if (!address) {
         return ToolResult::Error("bad address");
     }
-    const ValueType type = ParseType(args.value("type", "u32"));
-    if (!ctx.system->ApplicationMemory().IsValidVirtualAddressRange(*address, TypeSize(type))) {
+    const ValueType type = ParseValueType(args.value("type", "u32"));
+    if (!ctx.system->ApplicationMemory().IsValidVirtualAddressRange(*address, ValueTypeSize(type))) {
         return ToolResult::Error("address not mapped");
     }
     std::string error;
@@ -678,7 +565,7 @@ ToolResult WatchList(ToolContext&, const json&) {
     for (const auto& w : WatchSampler::Get().List()) {
         json entry{{"id", w.id},
                    {"address", Hex(w.address)},
-                   {"type", kTypes[static_cast<size_t>(w.type)].first},
+                   {"type", kValueTypes[static_cast<size_t>(w.type)].first},
                    {"label", w.label},
                    {"changes", w.changes},
                    {"last_change_frame", w.last_change_frame}};
@@ -746,12 +633,12 @@ ToolResult ScanStart(ToolContext& ctx, const json& args) {
     }
     auto& scan = Scan();
     std::scoped_lock lock{scan.mutex};
-    scan.type = ParseType(args.value("type", "u32"));
+    scan.type = ParseValueType(args.value("type", "u32"));
     scan.addresses.clear();
     scan.values.clear();
     scan.round = 1;
     scan.truncated = false;
-    const size_t size = TypeSize(scan.type);
+    const size_t size = ValueTypeSize(scan.type);
     const double target = args.at("value").get<double>();
     const double tolerance = args.value("tolerance", 0.0);
     const auto regions = SearchRegions(*process, args.value("region", "data"));
@@ -760,9 +647,10 @@ ToolResult ScanStart(ToolContext& ctx, const json& args) {
                  [&](u64 base, const u8* data, size_t len) {
                      scanned += len;
                      for (size_t i = 0; i + size <= len; i += size) {
-                         const u64 bits = LoadBits(data + i, scan.type);
-                         const double v = AsDouble(bits, scan.type);
-                         if (IsFloat(scan.type) ? std::abs(v - target) <= tolerance : v == target) {
+                         const u64 bits = LoadValueBits(data + i, scan.type);
+                         const double v = ValueAsDouble(bits, scan.type);
+                         if (IsFloatValueType(scan.type) ? std::abs(v - target) <= tolerance
+                                                         : v == target) {
                              scan.addresses.push_back(base + i);
                              scan.values.push_back(bits);
                              if (scan.addresses.size() >= kMaxCandidates) {
@@ -797,16 +685,16 @@ ToolResult ScanNext(ToolContext& ctx, const json& args) {
     }
     const double value = args.value("value", 0.0);
     auto& memory = ctx.system->ApplicationMemory();
-    const size_t size = TypeSize(scan.type);
+    const size_t size = ValueTypeSize(scan.type);
     size_t kept = 0;
     for (size_t i = 0; i < scan.addresses.size(); ++i) {
         u8 buf[8]{};
         if (!memory.ReadBlockUnsafe(scan.addresses[i], buf, size)) {
             continue;
         }
-        const u64 bits = LoadBits(buf, scan.type);
-        if (Compare(filter, AsDouble(bits, scan.type), AsDouble(scan.values[i], scan.type),
-                    value)) {
+        const u64 bits = LoadValueBits(buf, scan.type);
+        if (Compare(filter, ValueAsDouble(bits, scan.type),
+                    ValueAsDouble(scan.values[i], scan.type), value)) {
             scan.addresses[kept] = scan.addresses[i];
             scan.values[kept] = bits;
             ++kept;
@@ -834,17 +722,17 @@ ToolResult ScanResults(ToolContext& ctx, const json& args) {
     std::scoped_lock lock{scan.mutex};
     const size_t limit = std::min(args.value("limit", size_t{100}), scan.addresses.size());
     auto& memory = ctx.system->ApplicationMemory();
-    const size_t size = TypeSize(scan.type);
+    const size_t size = ValueTypeSize(scan.type);
     json list = json::array();
     for (size_t i = 0; i < limit; ++i) {
         u8 buf[8]{};
         memory.ReadBlockUnsafe(scan.addresses[i], buf, size);
         list.push_back({{"address", Hex(scan.addresses[i])},
-                        {"value", ValueJson(LoadBits(buf, scan.type), scan.type)},
+                        {"value", ValueJson(LoadValueBits(buf, scan.type), scan.type)},
                         {"previous", ValueJson(scan.values[i], scan.type)}});
     }
     return ToolResult::Structured(json{{"candidates", scan.addresses.size()},
-                                       {"type", kTypes[static_cast<size_t>(scan.type)].first},
+                                       {"type", kValueTypes[static_cast<size_t>(scan.type)].first},
                                        {"round", scan.round},
                                        {"results", std::move(list)}});
 }
@@ -863,152 +751,91 @@ void StopMemoryWork() {
 
 /// Registers the memory read/write, search, watch and value scan tools.
 void RegisterMemoryTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "read_memory",
-        .title = "Read guest memory",
-        .description = "Read the application's memory at a virtual address: as hex (length bytes, "
-                       "default 64), ascii, or count values of a type (u8..u64, s8..s64, f32, "
-                       "f64). Max 64 KiB. Fails if the range isn't fully mapped (see memory_map).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"address", AddressSchema("Virtual address")},
-                           {"length", {{"type", "integer"}, {"minimum", 1}, {"maximum", 65536}}},
-                           {"format", {{"type", "string"},
-                                       {"enum", [] {
-                                            json e = TypeEnum();
-                                            e.push_back("hex");
-                                            e.push_back("ascii");
-                                            return e;
-                                        }()}}},
-                           {"count", {{"type", "integer"}, {"minimum", 1}, {"maximum", 8192}}}}},
-                         {"required", {"address"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = ReadMemory,
-    });
-    registry.Add(Tool{
-        .name = "write_memory",
-        .title = "Write guest memory",
-        .description = "Write bytes (hex) or one typed value to the application's memory. Code "
-                       "writes invalidate the JIT cache for the range. Logged to the timeline with "
-                       "the previous bytes.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"address", AddressSchema("Virtual address")},
-                           {"hex", {{"type", "string"}, {"maxLength", 8192}}},
-                           {"type", {{"type", "string"}, {"enum", TypeEnum()}}},
-                           {"value", {{"type", "number"}}}}},
-                         {"required", {"address"}},
-                         {"additionalProperties", false}},
-        .annotations = {.destructive = true},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = WriteMemory,
-    });
-    registry.Add(Tool{
-        .name = "search_memory",
-        .title = "Search guest memory",
-        .description = "Find a byte pattern (hex with ?? wildcards, e.g. \"DE AD ?? EF\"), an "
-                       "ascii string, or a typed value in the application's memory. Returns up to "
-                       "max_results addresses (default 50).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"hex", {{"type", "string"}}},
-                           {"ascii", {{"type", "string"}}},
-                           {"type", {{"type", "string"}, {"enum", TypeEnum()}}},
-                           {"value", {{"type", "number"}}},
-                           {"region", RegionSchema()},
-                           {"align", {{"type", "integer"}, {"minimum", 1}, {"maximum", 4096}}},
-                           {"max_results", {{"type", "integer"}, {"minimum", 1}, {"maximum", 10000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = SearchMemory,
-    });
-    registry.Add(Tool{
-        .name = "watch_add",
-        .title = "Watch an address",
-        .description = "Watch a value; it is sampled every presented frame and each change becomes "
-                       "a 'watch' timeline event (old -> new, with the frame). Use with act or "
-                       "wait_for {kinds:[\"watch\"]} to see what an input changed.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"address", AddressSchema("Virtual address")},
-                           {"type", {{"type", "string"}, {"enum", TypeEnum()}}},
-                           {"label", {{"type", "string"}, {"maxLength", 100}}}}},
-                         {"required", {"address"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = WatchAdd,
-    });
-    registry.Add(Tool{
-        .name = "watch_list",
-        .title = "List watches",
-        .description = "Current watches with their last value and how often they changed.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = WatchList,
-    });
-    registry.Add(Tool{
-        .name = "watch_remove",
-        .title = "Remove watches",
-        .description = "Remove one watch by id, or all with all:true.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"id", {{"type", "integer"}, {"minimum", 1}}}, {"all", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .handler = WatchRemove,
-    });
-    registry.Add(Tool{
-        .name = "scan_start",
-        .title = "Start a value scan",
-        .description = "Cheat-Engine-style search for an unknown address: scan memory for every "
-                       "location holding value (as type, default u32; floats match within "
-                       "tolerance). Then change the value in game and narrow with scan_next until "
-                       "a few candidates remain.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"value", {{"type", "number"}}},
-                           {"type", {{"type", "string"}, {"enum", TypeEnum()}}},
-                           {"tolerance", {{"type", "number"}, {"minimum", 0}}},
-                           {"region", RegionSchema()}}},
-                         {"required", {"value"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ScanStart,
-    });
-    registry.Add(Tool{
-        .name = "scan_next",
-        .title = "Narrow a value scan",
-        .description = "Keep only candidates whose current value passes filter: equals / "
-                       "not_equals / greater / less (with value), or changed / unchanged / "
-                       "increased / decreased (vs the previous round). Lists them once <= 20.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"filter", {{"type", "string"},
-                                       {"enum", {"equals", "not_equals", "greater", "less",
-                                                 "changed", "unchanged", "increased",
-                                                 "decreased"}}}},
-                           {"value", {{"type", "number"}}}}},
-                         {"required", {"filter"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ScanNext,
-    });
-    registry.Add(Tool{
-        .name = "scan_results",
-        .title = "Value scan results",
-        .description = "The current scan candidates with their current and previous values.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ScanResults,
-    });
+    json read_formats = ValueTypeEnum();
+    read_formats.push_back("hex");
+    read_formats.push_back("ascii");
+
+    registry.Add(MakeTool(
+        "read_memory", "Read guest memory",
+        "Read the application's memory at a virtual address: as hex (length bytes, "
+        "default 64), ascii, or count values of a type (u8..u64, s8..s64, f32, "
+        "f64). Max 64 KiB. Fails if the range isn't fully mapped (see memory_map).",
+        ObjSchema({{"address", AddressSchema("Virtual address")},
+                   {"length", IntProp({}, 1, 65536)},
+                   {"format", EnumProp(std::move(read_formats))},
+                   {"count", IntProp({}, 1, 8192)}},
+                  {"address"}),
+        Flags::kReadOnlyGame, ReadMemory));
+    registry.Add(MakeTool(
+        "write_memory", "Write guest memory",
+        "Write bytes (hex) or one typed value to the application's memory. Code "
+        "writes invalidate the JIT cache for the range. Logged to the timeline with "
+        "the previous bytes.",
+        ObjSchema({{"address", AddressSchema("Virtual address")},
+                   {"hex", StrProp({}, std::nullopt, 8192)},
+                   {"type", EnumProp(ValueTypeEnum())},
+                   {"value", NumProp()}},
+                  {"address"}),
+        Flags::kWriteGame.Destructive(), WriteMemory));
+    registry.Add(MakeTool(
+        "search_memory", "Search guest memory",
+        "Find a byte pattern (hex with ?? wildcards, e.g. \"DE AD ?? EF\"), an "
+        "ascii string, or a typed value in the application's memory. Returns up to "
+        "max_results addresses (default 50).",
+        ObjSchema({{"hex", StrProp()},
+                   {"ascii", StrProp()},
+                   {"type", EnumProp(ValueTypeEnum())},
+                   {"value", NumProp()},
+                   {"region", RegionSchema()},
+                   {"align", IntProp({}, 1, 4096)},
+                   {"max_results", IntProp({}, 1, 10000)}}),
+        Flags::kReadOnlyOnce.Game(), SearchMemory));
+    registry.Add(MakeTool(
+        "watch_add", "Watch an address",
+        "Watch a value; it is sampled every presented frame and each change becomes "
+        "a 'watch' timeline event (old -> new, with the frame). Use with act or "
+        "wait_for {kinds:[\"watch\"]} to see what an input changed.",
+        ObjSchema({{"address", AddressSchema("Virtual address")},
+                   {"type", EnumProp(ValueTypeEnum())},
+                   {"label", StrProp({}, std::nullopt, 100)}},
+                  {"address"}),
+        Flags::kNone.Game(), WatchAdd));
+    registry.Add(MakeTool(
+        "watch_list", "List watches",
+        "Current watches with their last value and how often they changed.",
+        Flags::kReadOnly, WatchList));
+    registry.Add(MakeTool(
+        "watch_remove", "Remove watches",
+        "Remove one watch by id, or all with all:true.",
+        ObjSchema({{"id", IntProp({}, 1)}, {"all", BoolProp()}}),
+        Flags::kNone, WatchRemove));
+    registry.Add(MakeTool(
+        "scan_start", "Start a value scan",
+        "Cheat-Engine-style search for an unknown address: scan memory for every "
+        "location holding value (as type, default u32; floats match within "
+        "tolerance). Then change the value in game and narrow with scan_next until "
+        "a few candidates remain.",
+        ObjSchema({{"value", NumProp()},
+                   {"type", EnumProp(ValueTypeEnum())},
+                   {"tolerance", NumProp({}, 0)},
+                   {"region", RegionSchema()}},
+                  {"value"}),
+        Flags::kReadOnlyOnce.Game(), ScanStart));
+    registry.Add(MakeTool(
+        "scan_next", "Narrow a value scan",
+        "Keep only candidates whose current value passes filter: equals / "
+        "not_equals / greater / less (with value), or changed / unchanged / "
+        "increased / decreased (vs the previous round). Lists them once <= 20.",
+        ObjSchema({{"filter", EnumProp({"equals", "not_equals", "greater", "less",
+                                        "changed", "unchanged", "increased", "decreased"})},
+                   {"value", NumProp()}},
+                  {"filter"}),
+        Flags::kReadOnlyOnce.Game(), ScanNext));
+    registry.Add(MakeTool(
+        "scan_results", "Value scan results",
+        "The current scan candidates with their current and previous values.",
+        ObjSchema({{"limit", LimitProp(1, 5000)}}),
+        Flags::kReadOnlyOnce.Game(), ScanResults));
 }
 
 } // namespace Mcp

@@ -38,15 +38,7 @@ add_library(${target_name} STATIC
     main.h
 )
 
-if (MSVC)
-    target_compile_options(${target_name} PRIVATE
-        /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
-        /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
-        /we4800 # Implicit conversion from 'type' to bool. Possible information loss
-    )
-else()
-    target_compile_options(${target_name} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>)
-endif()
+eglantine_enable_conversion_warnings(${target_name} NO_4244)
 
 if (ANDROID)
     target_link_libraries(${target_name} PRIVATE android)

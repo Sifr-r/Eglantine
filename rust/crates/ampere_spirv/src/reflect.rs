@@ -481,37 +481,51 @@ impl ShaderInfo {
     /// Sorts cbuf descriptors by binding index cleanly for deterministic descriptor set layout
     /// while preserving storage buffer, texture, and image discovery order and updating Vulkan binding counters.
     pub fn finalize_descriptors(&mut self, bindings: &mut Bindings, unified: bool) {
+        fn accumulate(
+            counts: impl Iterator<Item = u32>,
+            unified: bool,
+            unified_slot: &mut u32,
+            non_unified_slot: &mut u32,
+            mut scaling: Option<&mut u32>,
+        ) {
+            let slot = if unified { unified_slot } else { non_unified_slot };
+            for count in counts {
+                *slot = slot.saturating_add(count);
+                if let Some(s) = scaling.as_deref_mut() {
+                    *s = s.saturating_add(1);
+                }
+            }
+        }
+
         self.constant_buffer_descriptors.sort_by_key(|d| d.index);
-        for d in &self.constant_buffer_descriptors {
-            if unified {
-                bindings.unified = bindings.unified.saturating_add(d.count);
-            } else {
-                bindings.uniform_buffer = bindings.uniform_buffer.saturating_add(d.count);
-            }
-        }
-        for d in &self.storage_buffer_descriptors {
-            if unified {
-                bindings.unified = bindings.unified.saturating_add(d.count);
-            } else {
-                bindings.storage_buffer = bindings.storage_buffer.saturating_add(d.count);
-            }
-        }
-        for d in &self.texture_descriptors {
-            if unified {
-                bindings.unified = bindings.unified.saturating_add(d.count);
-            } else {
-                bindings.texture = bindings.texture.saturating_add(d.count);
-            }
-            bindings.texture_scaling_index = bindings.texture_scaling_index.saturating_add(1);
-        }
-        for d in &self.image_descriptors {
-            if unified {
-                bindings.unified = bindings.unified.saturating_add(d.count);
-            } else {
-                bindings.image = bindings.image.saturating_add(d.count);
-            }
-            bindings.image_scaling_index = bindings.image_scaling_index.saturating_add(1);
-        }
+        accumulate(
+            self.constant_buffer_descriptors.iter().map(|d| d.count),
+            unified,
+            &mut bindings.unified,
+            &mut bindings.uniform_buffer,
+            None,
+        );
+        accumulate(
+            self.storage_buffer_descriptors.iter().map(|d| d.count),
+            unified,
+            &mut bindings.unified,
+            &mut bindings.storage_buffer,
+            None,
+        );
+        accumulate(
+            self.texture_descriptors.iter().map(|d| d.count),
+            unified,
+            &mut bindings.unified,
+            &mut bindings.texture,
+            Some(&mut bindings.texture_scaling_index),
+        );
+        accumulate(
+            self.image_descriptors.iter().map(|d| d.count),
+            unified,
+            &mut bindings.unified,
+            &mut bindings.image,
+            Some(&mut bindings.image_scaling_index),
+        );
     }
 }
 

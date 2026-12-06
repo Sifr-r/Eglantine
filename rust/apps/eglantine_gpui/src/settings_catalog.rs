@@ -3,10 +3,7 @@
 
 use eglantine_gpui::emulator_config::EmulatorSetting;
 
-use crate::{
-    appearance::ThemeAction,
-    shell::{Category, Target},
-};
+use crate::shell::{Category, Target};
 
 pub(super) fn group(target: Target) -> &'static str {
     entry(target).0
@@ -20,7 +17,7 @@ fn entry(target: Target) -> (&'static str, &'static str) {
     match target {
         Target::Setting(setting) => setting_entry(setting),
         Target::SettingsPreset => ("Preset", "Apply a Low, Medium, High, or Debugging preset across CPU, graphics, and diagnostic settings without changing personal preferences."),
-        Target::Theme(action) => theme_entry(action),
+        Target::Theme(action) => action.catalog_entry(),
         Target::Category(category) => ("", category_description(category)),
         Target::ToggleGbaSettingColor => ("Game Boy Advance display", "Adjust colors to resemble the original Game Boy Advance LCD."),
         Target::ToggleGbaSettingBlend => ("Game Boy Advance display", "Blend consecutive frames to reproduce effects that rely on the original LCD's persistence."),
@@ -246,59 +243,5 @@ fn setting_entry(setting: EmulatorSetting) -> (&'static str, &'static str) {
         GpuLogMemoryTracking => ("GPU logs and profiling", "Record GPU memory tracking data when GPU logging is active."),
         GpuLogDriverDebug => ("GPU logs and profiling", "Include graphics driver debug messages when GPU logging is active."),
         RecordFrameTimes => ("GPU logs and profiling", "Record per-frame timing data to help diagnose uneven or slow rendering."),
-    }
-}
-
-fn theme_entry(action: ThemeAction) -> (&'static str, &'static str) {
-    use ThemeAction::*;
-
-    match action {
-        PreviewScreen => ("Theme preview and files", "Choose which screen the theme preview shows."),
-        Duplicate => ("Theme preview and files", "Make an editable copy of the current theme."),
-        Apply => ("Theme preview and files", "Save the draft and make it the active theme."),
-        Import => ("Theme preview and files", "Open a theme package to edit and preview in Eglantine."),
-        Export => ("Theme preview and files", "Save the current theme as a package you can share or import later."),
-        Discard => ("Theme preview and files", "Discard the draft and return to the active theme."),
-        Default => ("Theme preview and files", "Switch back to Eglantine's built-in theme."),
-        ConsoleScope => ("Console overrides", "Choose which console library receives the component overrides, or edit defaults for all consoles."),
-        ConsoleComponent => ("Console overrides", "Choose the interface component to customize for the selected console."),
-        ComponentBackground => ("Console overrides", "Set the background color of the selected component."),
-        ComponentText => ("Console overrides", "Set the text color of the selected component."),
-        ComponentFocus => ("Console overrides", "Set the outline color when the selected component has focus."),
-        ComponentSelected => ("Console overrides", "Set the background color for selected items in this component."),
-        ComponentPadding => ("Console overrides", "Adjust the space between this component's content and edges."),
-        ComponentCorners => ("Console overrides", "Set how rounded the selected component's corners are."),
-        ResetComponent => ("Console overrides", "Remove overrides for the selected component and use the theme's defaults."),
-        ConsoleLayoutPreset => ("Console overrides", "Choose a library layout preset for the selected console."),
-        Name => ("Theme identity and colors", "Set the name shown for this theme."),
-        Background => ("Theme identity and colors", "Set the main background color behind interface content."),
-        Surface => ("Theme identity and colors", "Set the background color of panels and controls."),
-        Text => ("Theme identity and colors", "Set the default color for primary text."),
-        Muted => ("Theme identity and colors", "Set the color for secondary labels and supporting text."),
-        FocusStart => ("Theme identity and colors", "Set the starting color of the highlight on focused controls."),
-        FocusEnd => ("Theme identity and colors", "Set the ending color of the highlight on focused controls."),
-        FocusText => ("Theme identity and colors", "Set the text color of focused controls."),
-        Font => ("Typography and spacing", "Choose the font family used for interface text."),
-        TextSize => ("Typography and spacing", "Adjust the text size throughout the interface."),
-        Spacing => ("Typography and spacing", "Adjust the space between interface elements."),
-        Corners => ("Typography and spacing", "Set how rounded panels and controls appear by default."),
-        CoverSize => ("Typography and spacing", "Adjust the size of game covers in the library."),
-        Motion => ("Typography and spacing", "Set how long interface animations take to finish."),
-        HomeMode => ("Home and shortcuts", "Choose whether Home presents games in a shelf or a grid."),
-        Shortcuts => ("Home and shortcuts", "Choose where Home shortcuts sit relative to the game covers."),
-        IconTarget => ("Home and shortcuts", "Choose which Home shortcut to reorder, show, hide, or customize."),
-        MoveShortcutEarlier => ("Home and shortcuts", "Move the selected shortcut one position earlier on Home."),
-        MoveShortcutLater => ("Home and shortcuts", "Move the selected shortcut one position later on Home."),
-        ToggleShortcut => ("Home and shortcuts", "Show or hide the selected shortcut on Home."),
-        IconFile => ("Home and shortcuts", "Choose an image file to use as the selected shortcut's icon."),
-        ClearIcon => ("Home and shortcuts", "Remove the custom icon for the selected shortcut and show its built-in icon."),
-        LibraryMode => ("Library and overlays", "Choose the list or grid layout for the main library."),
-        SettingsSide => ("Library and overlays", "Choose which side of the desktop window the settings drawer opens from."),
-        PauseSide => ("Library and overlays", "Choose which side of the window the in-game pause sheet opens from."),
-        DialogWidth => ("Library and overlays", "Adjust how wide dialogs appear in the window."),
-        BackgroundImage => ("Theme assets", "Choose an image for the interface background."),
-        ClearBackground => ("Theme assets", "Remove the custom image and show the theme background color."),
-        FontFile => ("Theme assets", "Choose a font file to include in the theme package."),
-        ClearFont => ("Theme assets", "Remove the embedded font and restore the default font family."),
     }
 }

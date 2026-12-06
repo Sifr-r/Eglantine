@@ -24,6 +24,7 @@
 #include "common/httplib.h"
 #include "common/logging.h"
 #include "common/scm_rev.h"
+#include "common/string_util.h"
 #include "core/core.h"
 #include "mcp/host.h"
 #include "mcp/context.h"
@@ -43,14 +44,7 @@ std::atomic<Timeline*> g_active_timeline{nullptr};
 // Never destroyed: the log sink, trace hooks and tool threads may have loaded the pointer just
 // before a server stopped, and must still be able to push into it.
 Timeline& ProcessTimeline() {
-    static Timeline* const instance = new Timeline{
-        65536, [] {
-#ifdef EGLANTINE_CORE_NX2
-            return Core::g_nx2_present_count.load(std::memory_order_relaxed);
-#else
-            return u64{0};
-#endif
-        }};
+    static Timeline* const instance = new Timeline{65536, PresentedFrames};
     return *instance;
 }
 
@@ -119,24 +113,6 @@ std::filesystem::path DiscoveryPath() {
     return Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) / "mcp-server.json";
 }
 
-std::string Lowercase(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-/// One timeline event as JSON; log events also carry their level name.
-nlohmann::json StreamEventJson(const Event& e) {
-    nlohmann::json j{{"seq", e.seq},       {"frame", e.frame},     {"kind", EventKindName(e.kind)},
-                     {"source", e.source}, {"msg", e.message}};
-    if (e.kind == EventKind::Log) {
-        static constexpr const char* levels[] = {"trace", "debug", "info",
-                                                 "warning", "error", "critical"};
-        j["level"] = e.level < 6 ? levels[e.level] : "?";
-    }
-    return j;
-}
-
 std::string FormatMcpNotification(const Event& e) {
     const char* level = e.kind == EventKind::Crash ? "critical"
                         : e.kind == EventKind::Unimplemented ? "warning"
@@ -147,7 +123,7 @@ std::string FormatMcpNotification(const Event& e) {
                           {"method", "notifications/message"},
                           {"params", {{"level", level},
                                       {"logger", e.source},
-                                      {"data", StreamEventJson(e)}}}}
+                                      {"data", EventJson(e, false)}}}}
         .dump();
 }
 
@@ -380,42 +356,15 @@ std::string Server::Url() const {
 }
 
 bool Server::ConstantTimeEquals(std::string_view actual, std::string_view expected) noexcept {
-    if (expected.empty()) {
-        return actual.empty();
-    }
-    volatile u8 diff = static_cast<u8>(actual.size() != expected.size());
-    const size_t actual_len = actual.size();
-    for (size_t i = 0; i < expected.size(); ++i) {
-        const u8 ca = actual_len != 0 ? static_cast<u8>(actual[i % actual_len]) : 0;
-        const u8 cb = static_cast<u8>(expected[i]);
-        diff = static_cast<u8>(diff | static_cast<u8>(ca ^ cb));
-    }
-    return diff == 0;
+    return Mcp::ConstantTimeEquals(actual, expected);
 }
 
 bool Server::CheckRequestAuthorization(const httplib::Request& req, std::string_view bearer_token,
                                        int& status_out) {
-    if (!Protocol::IsAllowedHost(req.get_header_value("Host"))) {
-        status_out = 403;
-        return false;
-    }
-    if (const auto origin = req.get_header_value("Origin");
-        !origin.empty() && !Protocol::IsAllowedOrigin(origin)) {
-        status_out = 403;
-        return false;
-    }
-    if (!bearer_token.empty()) {
-        const std::string auth = req.get_header_value("Authorization");
-        constexpr std::string_view prefix = "Bearer ";
-        if (auth.size() < prefix.size() ||
-            std::string_view{auth}.substr(0, prefix.size()) != prefix ||
-            !ConstantTimeEquals(std::string_view{auth}.substr(prefix.size()), bearer_token)) {
-            status_out = 401;
-            return false;
-        }
-    }
-    status_out = 200;
-    return true;
+    status_out = CheckHttpAuthorization(req.get_header_value("Host"),
+                                        req.get_header_value("Origin"),
+                                        req.get_header_value("Authorization"), bearer_token);
+    return status_out == 200;
 }
 
 bool Server::IsAuthorized(const httplib::Request& req, httplib::Response& res) const {
@@ -428,31 +377,13 @@ bool Server::IsAuthorized(const httplib::Request& req, httplib::Response& res) c
 }
 
 Timeline::Query Server::ParseTimelineQuery(const httplib::Request& req) const {
-    Timeline::Query q;
-    q.since_seq = timeline.LastSeq();
-    if (req.has_param("since_seq")) {
-        q.since_seq = std::strtoull(req.get_param_value("since_seq").c_str(), nullptr, 10);
-    }
-    const std::string kinds = req.get_param_value("kinds");
-    for (size_t start = 0; start < kinds.size();) {
-        const size_t comma = std::min(kinds.find(',', start), kinds.size());
-        if (const auto kind = EventKindFromName(kinds.substr(start, comma - start))) {
-            q.kinds.push_back(*kind);
-        }
-        start = comma + 1;
-    }
-    q.contains = req.get_param_value("contains");
-    q.source_prefix = req.get_param_value("source_prefix");
-    if (req.has_param("min_level")) {
-        static constexpr std::string_view levels[] = {"trace", "debug", "info",
-                                                      "warning", "error", "critical"};
-        for (int i = 0; i < 6; ++i) {
-            if (levels[i] == req.get_param_value("min_level")) {
-                q.min_level = i;
-            }
-        }
-    }
-    return q;
+    const u64 since_seq = req.has_param("since_seq")
+                              ? std::strtoull(req.get_param_value("since_seq").c_str(), nullptr, 10)
+                              : timeline.LastSeq();
+    return Mcp::ParseTimelineQuery(since_seq, req.get_param_value("kinds"),
+                                   req.get_param_value("min_level"),
+                                   req.get_param_value("source_prefix"),
+                                   req.get_param_value("contains"));
 }
 
 void Server::StreamEvents(httplib::Response& res, Timeline::Query query,
@@ -487,7 +418,7 @@ void Server::HandleMcpRequest(const httplib::Request& req, httplib::Response& re
     request.path = req.path;
     request.body = req.body;
     for (const auto& [key, value] : req.headers) {
-        request.headers.emplace(Lowercase(key), value);
+        request.headers.emplace(Common::ToLower(key), value);
     }
     const HttpResponse response = protocol->Handle(request);
     res.status = response.status;
@@ -615,7 +546,7 @@ void Server::RegisterRoutes() {
     http->Get("/stream/timeline", [this](const httplib::Request& req, httplib::Response& res) {
         if (IsAuthorized(req, res)) {
             StreamEvents(res, ParseTimelineQuery(req),
-                         [](const Event& e) { return StreamEventJson(e).dump(); });
+                         [](const Event& e) { return EventJson(e, false).dump(); });
         }
     });
 

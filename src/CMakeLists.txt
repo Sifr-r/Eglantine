@@ -299,7 +299,38 @@ else()
     endif()
 endif()
 
+function(eglantine_enable_conversion_warnings target)
+    cmake_parse_arguments(ARG "NO_4244;NO_CAST_FN_TYPE" "" "" ${ARGN})
+
+    if(MSVC)
+        target_compile_options(${target} PRIVATE
+            /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
+            /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
+            /we4800 # Implicit conversion from 'type' to bool. Possible information loss
+        )
+        if(NOT ARG_NO_4244)
+            target_compile_options(${target} PRIVATE
+                /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
+                /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
+            )
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>)
+        if(NOT ARG_NO_4244)
+            target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>)
+        endif()
+        if(ARG_NO_CAST_FN_TYPE)
+            target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type>)
+            # pre-clang19 will spam with "OH DID YOU MEAN THIS?" otherwise...
+            if(CXX_CLANG AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 20)
+                target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type-mismatch>)
+            endif()
+        endif()
+    endif()
+endfunction()
+
 add_subdirectory(common)
+add_subdirectory(gpui_ipc)
 add_subdirectory(network)
 
 if(YUZU_ROOM)
@@ -333,6 +364,11 @@ if (ENABLE_MCP_SERVER)
 endif()
 
 add_subdirectory(emulation/gba)
+if(TARGET dynarmic::dynarmic)
+    add_subdirectory(emulation/handheld_common)
+    add_subdirectory(emulation/ds)
+    add_subdirectory(emulation/ctr)
+endif()
 if(YUZU_CMD OR YUZU_TESTS)
     add_subdirectory(emulation/classic)
 endif()

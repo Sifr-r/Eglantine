@@ -39,6 +39,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <fmt/ostream.h>
+#include <nlohmann/json.hpp>
 
 #include "common/driver_shader_cache.h"
 #include "common/fs/fs_util.h"
@@ -80,6 +81,9 @@
 #ifdef EGLANTINE_CLASSIC_RUNTIME
 #include "yuzu_cmd/classic_session.h"
 #endif
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+#include "yuzu_cmd/handheld_session.h"
+#endif
 #include "yuzu_cmd/core_dispatch.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3.h"
 #ifdef HAS_OPENGL
@@ -91,6 +95,7 @@
 #include "yuzu_cmd/gpui_controller.h"
 #include "yuzu_cmd/gpui_library.h"
 #include "yuzu_cmd/gpui_session.h"
+#include "yuzu_cmd/hosted_sdl_session.h"
 #ifdef EGLANTINE_LIBRETRO_RUNTIME
 #include "yuzu_cmd/libretro_session.h"
 #endif
@@ -294,12 +299,7 @@ struct SdlState {
     std::shared_ptr<YuzuCmd::SoftwareKeyboardController> swkbd_controller;
     bool network_initialized{};
     std::unique_ptr<Gpui::Session> gpui_session;
-#ifdef EGLANTINE_LIBRETRO_RUNTIME
-    std::unique_ptr<DesktopLibretro::Session> libretro_session;
-#endif
-#ifdef EGLANTINE_CLASSIC_RUNTIME
-    std::unique_ptr<DesktopClassic::Session> classic_session;
-#endif
+    std::unique_ptr<GpuiHost::ISession> host_session;
     SDL_Scancode gpui_home_key{SDL_SCANCODE_F10};
     SDL_GamepadButton gpui_home_button{SDL_GAMEPAD_BUTTON_GUIDE};
     bool gpui_key_held{};
@@ -413,25 +413,27 @@ static std::optional<RestartHandoff> ReadRestartHandoff() {
     return handoff;
 }
 
-static std::atomic_bool pack_nup_cancel{false};
-static std::atomic_bool unpack_nup_cancel{false};
+static std::atomic_bool nup_op_cancel{false};
 static std::atomic_bool edit_nup_cancel{false};
 
-// eden-cli --pack-nup <dump> [<out.nup>]; the output defaults to <dump>.nup next to the dump.
-static bool PackNup(const std::string& source, const std::string& output) {
+template <typename ResultEnum, typename DefaultPathFn, typename RunFn>
+static bool RunNupOp(const std::string& source, const std::string& output,
+                     DefaultPathFn default_path, RunFn run_op, ResultEnum success_val,
+                     ResultEnum cancelled_val, const char* success_verb,
+                     const char* failure_noun) {
     const auto to_path = [](const std::string& utf8) {
         return std::filesystem::path{std::u8string{utf8.begin(), utf8.end()}};
     };
-    const auto dump_root = to_path(source);
-    const auto archive =
-        output.empty() ? FileSys::Nup::DefaultArchivePath(dump_root) : to_path(output);
-    std::signal(SIGINT, [](int) { pack_nup_cancel = true; });
+    const auto src_path = to_path(source);
+    const auto dst_path = output.empty() ? default_path(src_path) : to_path(output);
+    nup_op_cancel = false;
+    std::signal(SIGINT, [](int) { nup_op_cancel = true; });
 
     const auto start = std::chrono::steady_clock::now();
     auto last_report = start;
     std::string error;
-    const auto result = FileSys::Nup::PackDump(
-        dump_root, archive, {},
+    const auto result = run_op(
+        src_path, dst_path,
         [&](const FileSys::Nup::PackProgress& p) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_report < std::chrono::seconds(1) && p.files_done != p.files_total) {
@@ -441,64 +443,49 @@ static bool PackNup(const std::string& source, const std::string& output) {
             fmt::print(stderr, "\r{} / {} MiB, {} / {} files", p.bytes_done >> 20,
                        p.bytes_total >> 20, p.files_done, p.files_total);
         },
-        &pack_nup_cancel, &error);
+        &nup_op_cancel, &error);
     const auto seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     fmt::print(stderr, "\n");
-    switch (result) {
-    case FileSys::Nup::PackResult::Success:
-        fmt::print(stderr, "Wrote {} in {:.1f} s\n", Common::FS::PathToUTF8String(archive),
-                   seconds);
+    if (result == success_val) {
+        fmt::print(stderr, "{} {} in {:.1f} s\n", success_verb,
+                   Common::FS::PathToUTF8String(dst_path), seconds);
         return true;
-    case FileSys::Nup::PackResult::Cancelled:
+    }
+    if (result == cancelled_val) {
         fmt::print(stderr, "Cancelled\n");
         return false;
-    default:
-        fmt::print(stderr, "Packing failed: {}\n", error);
-        return false;
     }
+    fmt::print(stderr, "{} failed: {}\n", failure_noun, error);
+    return false;
+}
+
+// eden-cli --pack-nup <dump> [<out.nup>]; the output defaults to <dump>.nup next to the dump.
+static bool PackNup(const std::string& source, const std::string& output) {
+    return RunNupOp(
+        source, output, FileSys::Nup::DefaultArchivePath,
+        [](const std::filesystem::path& dump_root, const std::filesystem::path& archive,
+           auto&& on_progress, std::atomic_bool* cancel, std::string* error) {
+            return FileSys::Nup::PackDump(dump_root, archive, {},
+                                          std::forward<decltype(on_progress)>(on_progress), cancel,
+                                          error);
+        },
+        FileSys::Nup::PackResult::Success, FileSys::Nup::PackResult::Cancelled, "Wrote",
+        "Packing");
 }
 
 // eden-cli --unpack-nup <file.nup> [<out_dir>]; the output defaults to <name>/ next to the NUP.
 static bool UnpackNup(const std::string& source, const std::string& output) {
-    const auto to_path = [](const std::string& utf8) {
-        return std::filesystem::path{std::u8string{utf8.begin(), utf8.end()}};
-    };
-    const auto archive = to_path(source);
-    const auto out_dir =
-        output.empty() ? FileSys::Nup::DefaultExtractPath(archive) : to_path(output);
-    std::signal(SIGINT, [](int) { unpack_nup_cancel = true; });
-
-    const auto start = std::chrono::steady_clock::now();
-    auto last_report = start;
-    std::string error;
-    const auto result = FileSys::Nup::ExtractNup(
-        archive, out_dir,
-        [&](const FileSys::Nup::PackProgress& p) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now - last_report < std::chrono::seconds(1) && p.files_done != p.files_total) {
-                return;
-            }
-            last_report = now;
-            fmt::print(stderr, "\r{} / {} MiB, {} / {} files", p.bytes_done >> 20,
-                       p.bytes_total >> 20, p.files_done, p.files_total);
+    return RunNupOp(
+        source, output, FileSys::Nup::DefaultExtractPath,
+        [](const std::filesystem::path& archive, const std::filesystem::path& out_dir,
+           auto&& on_progress, std::atomic_bool* cancel, std::string* error) {
+            return FileSys::Nup::ExtractNup(archive, out_dir,
+                                            std::forward<decltype(on_progress)>(on_progress),
+                                            cancel, error);
         },
-        &unpack_nup_cancel, &error);
-    const auto seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    fmt::print(stderr, "\n");
-    switch (result) {
-    case FileSys::Nup::ExtractResult::Success:
-        fmt::print(stderr, "Extracted to {} in {:.1f} s\n", Common::FS::PathToUTF8String(out_dir),
-                   seconds);
-        return true;
-    case FileSys::Nup::ExtractResult::Cancelled:
-        fmt::print(stderr, "Cancelled\n");
-        return false;
-    default:
-        fmt::print(stderr, "Extraction failed: {}\n", error);
-        return false;
-    }
+        FileSys::Nup::ExtractResult::Success, FileSys::Nup::ExtractResult::Cancelled,
+        "Extracted to", "Extraction");
 }
 
 static bool EditNup(const Core::LaunchParams& lp) {
@@ -599,36 +586,11 @@ static bool BuildWarm(Core::System& system, int argc, char** argv, wchar_t** arg
     const auto result = ShaderWarm::BuildWarmFilesWith(
         system, Common::FS::ToU8String(game_arg), title_id, options, on_progress, {});
     // The error can hold a Windows path: escape it so the summary stays valid JSON.
-    std::string error;
-    for (const char c : result.error) {
-        switch (c) {
-        case '"':
-            error += "\\\"";
-            break;
-        case '\\':
-            error += "\\\\";
-            break;
-        case '\n':
-            error += "\\n";
-            break;
-        case '\r':
-            error += "\\r";
-            break;
-        case '\t':
-            error += "\\t";
-            break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                error += fmt::format("\\u{:04x}", static_cast<unsigned>(c));
-            } else {
-                error += c;
-            }
-            break;
-        }
-    }
-    fmt::print("{{\"ok\": {}, \"error\": \"{}\", \"archives\": {}, \"compute\": {}, "
+    const std::string escaped_error =
+        nlohmann::json(result.error).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    fmt::print("{{\"ok\": {}, \"error\": {}, \"archives\": {}, \"compute\": {}, "
                "\"skipped\": {}, \"seconds\": {:.1f}}}\n",
-               result.ok, error, result.archives, result.compute_programs, result.skipped,
+               result.ok, escaped_error, result.archives, result.compute_programs, result.skipped,
                std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
     std::fflush(stdout);
     return result.ok;
@@ -887,6 +849,7 @@ struct BootTargetInfo {
     bool has_boot_target{};
     std::string extension;
     bool is_classic_cartridge{};
+    bool is_handheld_rom{};
 };
 
 static SDL_AppResult FailSession(SdlState& state, std::string_view message) {
@@ -1115,6 +1078,10 @@ static BootTargetInfo InspectBootTarget(const Core::LaunchParams& lp) {
     info.extension = ExtractLowercaseExtension(lp.filepath);
     info.is_classic_cartridge =
         !info.extension.empty() && Emulation::Classic::IsClassicCartridgeExtension(info.extension);
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+    info.is_handheld_rom =
+        !info.extension.empty() && DesktopHandheld::IsHandheldExtension(info.extension);
+#endif
     return info;
 }
 
@@ -1125,7 +1092,7 @@ static std::optional<SDL_AppResult> TryDispatchSwitch2Title(
     [[maybe_unused]] const BootTargetInfo& target) {
 #if defined(EGLANTINE_CORE_NX1) && !defined(EGLANTINE_CORE_NX2)
     if (gpui_requested || !target.has_boot_target || target.is_classic_cartridge ||
-        lp.core_selection == Core::CoreSelection::Nx1) {
+        target.is_handheld_rom || lp.core_selection == Core::CoreSelection::Nx1) {
         return std::nullopt;
     }
     const auto env_platform = YuzuCmd::ParseCliPlatformOverride(std::getenv("EDEN_NX2_PLATFORM"));
@@ -1198,7 +1165,7 @@ static SDL_AppResult BootClassicCartridge(SdlState& state, const Core::LaunchPar
         return v && (std::string_view{v} == "1" || std::string_view{v} == "true");
     };
     std::string error;
-    state.classic_session = DesktopClassic::Session::Open(
+    state.host_session = DesktopClassic::Session::Open(
         {.cartridge = path,
          .save_root = save_root,
          .state_root = state_root,
@@ -1216,7 +1183,7 @@ static SDL_AppResult BootClassicCartridge(SdlState& state, const Core::LaunchPar
          .home_key = state.gpui_home_key,
          .home_button = state.gpui_home_button},
         error);
-    if (state.classic_session) {
+    if (state.host_session) {
         return SDL_APP_CONTINUE;
     }
 #else
@@ -1226,6 +1193,32 @@ static SDL_AppResult BootClassicCartridge(SdlState& state, const Core::LaunchPar
     return FailSession(state, error);
 }
 
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+static SDL_AppResult BootHandheldGame(SdlState& state, const Core::LaunchParams& lp,
+                                      const std::string& extension) {
+    const std::filesystem::path path{Common::FS::ToU8String(lp.filepath)};
+    Core::ApplyLaunchParams(lp);
+    const auto handheld_dir = Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) / "handheld";
+    const auto profile_str = std::to_string(Settings::values.current_user.GetValue());
+    const auto save_root = handheld_dir / "saves" / profile_str;
+    std::string error;
+    state.host_session = DesktopHandheld::Session::Open(
+        {.game_path = path,
+         .save_root = save_root,
+         .extension = extension,
+         .fullscreen = lp.fullscreen,
+         .gpui = state.gpui_session.get(),
+         .home_key = state.gpui_home_key,
+         .home_button = state.gpui_home_button},
+        error);
+    if (state.host_session) {
+        return SDL_APP_CONTINUE;
+    }
+    LOG_ERROR(Frontend, "{}", error);
+    return FailSession(state, error);
+}
+#endif
+
 static SDL_AppResult BootLibretroGame(SdlState& state, [[maybe_unused]] const Core::LaunchParams& lp,
                                      std::string_view core) {
     if (core != "cemu") {
@@ -1234,7 +1227,7 @@ static SDL_AppResult BootLibretroGame(SdlState& state, [[maybe_unused]] const Co
 #ifdef EGLANTINE_LIBRETRO_RUNTIME
     Core::ApplyLaunchParams(lp);
     std::string error;
-    state.libretro_session = DesktopLibretro::Session::Open(
+    state.host_session = DesktopLibretro::Session::Open(
         {.core = core,
          .game = std::filesystem::path{Common::FS::ToU8String(lp.filepath)},
          .data_root = Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir),
@@ -1246,7 +1239,7 @@ static SDL_AppResult BootLibretroGame(SdlState& state, [[maybe_unused]] const Co
          .home_key = state.gpui_home_key,
          .home_button = state.gpui_home_button},
         *state.gpui_session, error);
-    if (state.libretro_session) {
+    if (state.host_session) {
         return SDL_APP_CONTINUE;
     }
 #else
@@ -1623,6 +1616,11 @@ extern "C" SDL_AppResult SDLCALL SDL_AppInit(void **appstate, int argc, char **a
     if (target.has_boot_target && target.is_classic_cartridge) {
         return BootClassicCartridge(*state, lp, target.extension);
     }
+#ifdef EGLANTINE_HANDHELD_RUNTIME
+    if (target.has_boot_target && target.is_handheld_rom) {
+        return BootHandheldGame(*state, lp, target.extension);
+    }
+#endif
 
     if (const auto result = ConfigureAndRunCliCommands(lp)) {
         return *result;
@@ -2057,16 +2055,9 @@ static bool HandleGpuiHome(SdlState& state, const SDL_Event& event) {
 
 extern "C" SDL_AppResult SDLCALL SDL_AppIterate(void *appstate) {
     SdlState *state = (SdlState *)appstate;
-#ifdef EGLANTINE_LIBRETRO_RUNTIME
-    if (state->libretro_session) {
-        return state->libretro_session->Iterate();
+    if (state->host_session) {
+        return state->host_session->Iterate();
     }
-#endif
-#ifdef EGLANTINE_CLASSIC_RUNTIME
-    if (state->classic_session) {
-        return state->classic_session->Iterate();
-    }
-#endif
     if (state->gpui_session && !RunGpuiSession(*state)) {
         return SDL_APP_SUCCESS;
     }
@@ -2107,16 +2098,9 @@ extern "C" SDL_AppResult SDLCALL SDL_AppIterate(void *appstate) {
 }
 extern "C" SDL_AppResult SDLCALL SDL_AppEvent(void *appstate, SDL_Event *event) {
     SdlState *state = (SdlState *)appstate;
-#ifdef EGLANTINE_LIBRETRO_RUNTIME
-    if (state->libretro_session) {
-        return state->libretro_session->Event(*event);
+    if (state->host_session) {
+        return state->host_session->Event(*event);
     }
-#endif
-#ifdef EGLANTINE_CLASSIC_RUNTIME
-    if (state->classic_session) {
-        return state->classic_session->Event(*event);
-    }
-#endif
     if (state->emu_window) {
         if (!state->gpui_session && state->swkbd_controller &&
             state->swkbd_controller->HandleSdlEvent(*event, state->emu_window->GetRenderWindow())) {
@@ -2149,21 +2133,12 @@ extern "C" void SDLCALL SDL_AppQuit(void *appstate, SDL_AppResult result) {
     if (!state) {
         return;
     }
-#ifdef EGLANTINE_LIBRETRO_RUNTIME
-    if (state->libretro_session) {
-        state->libretro_session->Finish(result);
+    if (state->host_session) {
+        state->host_session->Finish(result);
         delete state;
         Common::Log::Stop();
         return;
     }
-#endif
-#ifdef EGLANTINE_CLASSIC_RUNTIME
-    if (state->classic_session) {
-        state->classic_session->Finish(result);
-        delete state;
-        return;
-    }
-#endif
     auto gpui_session = std::move(state->gpui_session);
     if (gpui_session) {
         if (result == SDL_APP_FAILURE && !state->gpui_start_error) {

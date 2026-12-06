@@ -11,7 +11,9 @@
 
 #include <fmt/format.h>
 
+#include "common/hex_util.h"
 #include "common/settings.h"
+#include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/loader/loader.h"
@@ -19,18 +21,12 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
 
 namespace {
-
-/// ASCII lower-case copy of s, for case-insensitive matching.
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 ToolResult HostMissing() {
     return ToolResult::Error("no frontend host is attached");
@@ -45,11 +41,11 @@ ToolResult ListGames(ToolContext& ctx, const json& args) {
     if (!games) {
         return ToolResult::Error("this frontend has no game list");
     }
-    const std::string filter = Lower(args.value("filter", ""));
+    const std::string filter = Common::ToLower(args.value("filter", ""));
     json list = json::array();
     for (const auto& g : *games) {
-        if (!filter.empty() && Lower(g.title).find(filter) == std::string::npos &&
-            Lower(g.path).find(filter) == std::string::npos) {
+        if (!filter.empty() && Common::ToLower(g.title).find(filter) == std::string::npos &&
+            Common::ToLower(g.path).find(filter) == std::string::npos) {
             continue;
         }
         list.push_back({{"title", g.title},
@@ -72,13 +68,15 @@ ToolResult BootGame(ToolContext& ctx, const json& args) {
         if (!games) {
             return ToolResult::Error("pass 'path': this frontend has no game list");
         }
-        const std::string query = Lower(args.value("title", ""));
-        const std::string program_id = Lower(args.value("program_id", ""));
+        const std::string query = Common::ToLower(args.value("title", ""));
+        const std::string program_id = Common::ToLower(args.value("program_id", ""));
         std::vector<const GameEntry*> matches;
         for (const auto& g : *games) {
             const bool id_match =
-                !program_id.empty() && Lower(fmt::format("{:016x}", g.program_id)) == program_id;
-            const bool title_match = !query.empty() && Lower(g.title).find(query) != std::string::npos;
+                !program_id.empty() &&
+                Common::ToLower(fmt::format("{:016x}", g.program_id)) == program_id;
+            const bool title_match =
+                !query.empty() && Common::ToLower(g.title).find(query) != std::string::npos;
             if (id_match || title_match) {
                 matches.push_back(&g);
             }
@@ -146,12 +144,7 @@ ToolResult Screenshot(ToolContext& ctx, const json& args) {
     }
     ToolResult result;
     result.AddImage(*png, "image/png");
-#ifdef EGLANTINE_CORE_NX2
-    const u64 present_count = Core::g_nx2_present_count.load(std::memory_order_relaxed);
-#else
-    const u64 present_count = 0ULL;
-#endif
-    result.AddText(fmt::format("guest frame {}", present_count));
+    result.AddText(fmt::format("guest frame {}", PresentedFrames()));
     return result;
 }
 
@@ -250,13 +243,7 @@ ToolResult GameInfo(ToolContext& ctx, const json& args) {
     if (loader.ReadControlData(nacp) == Loader::ResultStatus::Success) {
         out["developer"] = nacp.GetDeveloperName();
     }
-    out["build_id"] = [&] {
-        std::string hex;
-        for (const u8 b : ctx.system->GetApplicationProcessBuildID()) {
-            hex += fmt::format("{:02x}", b);
-        }
-        return hex;
-    }();
+    out["build_id"] = Common::HexToString(ctx.system->GetApplicationProcessBuildID(), false);
     out["file_type"] = Loader::GetFileTypeString(loader.GetFileType());
     ToolResult result = ToolResult::Structured(std::move(out));
     std::vector<u8> icon;
@@ -271,131 +258,68 @@ ToolResult GameInfo(ToolContext& ctx, const json& args) {
 
 /// Registers the boot, pause/resume/stop, docked mode, frame and screenshot tools.
 void RegisterEmulationTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "set_docked",
-        .title = "Docked / handheld",
-        .description = "Switch between docked and handheld mode live, as the emulator's toggle "
-                       "does (player 1 becomes a Pro Controller when docking from handheld).",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"docked", {{"type", "boolean"}}}}},
-                         {"required", {"docked"}},
-                         {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = SetDocked,
-    });
-    registry.Add(Tool{
-        .name = "frame_advance",
-        .title = "Advance frames",
-        .description = "Pause (if needed), run N presented frames, pause again, and return a "
-                       "screenshot. Good for stepping through an effect or a glitch; accuracy is "
-                       "about a frame (pausing isn't frame-locked).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"frames", {{"type", "integer"}, {"minimum", 1}, {"maximum", 600}}},
-                           {"timeout_ms", {{"type", "integer"}, {"minimum", 100}, {"maximum", 60000}}},
-                           {"screenshot", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_control = true,
-        .handler = FrameAdvance,
-    });
-    registry.Add(Tool{
-        .name = "capture_frames",
-        .title = "Capture a frame burst",
-        .description = "Take count screenshots (max 12), one every every_frames presented frames: "
-                       "a cheap substitute for video when watching an animation or a glitch.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"every_frames", {{"type", "integer"}, {"minimum", 1}, {"maximum", 3600}}},
-                           {"count", {{"type", "integer"}, {"minimum", 1}, {"maximum", 12}}},
-                           {"max_width", {{"type", "integer"}, {"minimum", 160}, {"maximum", 1280}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = CaptureFrames,
-    });
-    registry.Add(Tool{
-        .name = "game_info",
-        .title = "Running game info",
-        .description = "Metadata of the running game: title, display version, developer, program "
-                       "id, build id, file type, and its icon (unless icon:false).",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"icon", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = GameInfo,
-    });
-    registry.Add(Tool{
-        .name = "list_games",
-        .title = "List games",
-        .description = "Games in the emulator's game list (title, program id, path). Optional "
-                       "case-insensitive filter on title or path.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"filter", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = ListGames,
-    });
-    registry.Add(Tool{
-        .name = "boot_game",
-        .title = "Boot a game",
-        .description = "Boot a game by file path, by program id, or by (unique) title match from "
-                       "the game list. Fails if a game is already running (call stop first). "
-                       "Returns since_seq: follow the boot with timeline/wait_for from there.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"path", {{"type", "string"}}},
-                           {"program_id", {{"type", "string"}, {"description", "16 hex digits"}}},
-                           {"title", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.destructive = true},
-        .requires_control = true,
-        .handler = BootGame,
-    });
-    registry.Add(Tool{
-        .name = "pause",
-        .title = "Pause emulation",
-        .description = "Pause the running game.",
-        .annotations = {.idempotent = true},
-        .requires_game = true,
-        .requires_control = true,
-        .handler = [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Pause, "pause"); },
-    });
-    registry.Add(Tool{
-        .name = "resume",
-        .title = "Resume emulation",
-        .description = "Resume a paused game.",
-        .annotations = {.idempotent = true},
-        .requires_game = true,
-        .requires_control = true,
-        .handler = [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Resume, "resume"); },
-    });
-    registry.Add(Tool{
-        .name = "stop",
-        .title = "Stop emulation",
-        .description = "Stop the running game (no confirmation, unsaved game progress is lost).",
-        .annotations = {.destructive = true, .idempotent = true},
-        .requires_game = true,
-        .requires_control = true,
-        .handler = [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Stop, "stop"); },
-    });
-    registry.Add(Tool{
-        .name = "screenshot",
-        .title = "Screenshot",
-        .description = "PNG of the next presented frame (as displayed, including post-processing), "
-                       "scaled to max_width (16:9). Fails if no frame is presented within "
-                       "timeout_ms, e.g. while paused or loading.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"max_width", {{"type", "integer"}, {"minimum", 160}, {"maximum", 3840}}},
-                           {"timeout_ms", {{"type", "integer"}, {"minimum", 100}, {"maximum", 60000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = Screenshot,
-    });
+    registry.Add(MakeTool(
+        "set_docked", "Docked / handheld",
+        "Switch between docked and handheld mode live, as the emulator's toggle "
+        "does (player 1 becomes a Pro Controller when docking from handheld).",
+        ObjSchema({{"docked", BoolProp()}}, {"docked"}), Flags::kWrite, SetDocked));
+    registry.Add(MakeTool(
+        "frame_advance", "Advance frames",
+        "Pause (if needed), run N presented frames, pause again, and return a "
+        "screenshot. Good for stepping through an effect or a glitch; accuracy is "
+        "about a frame (pausing isn't frame-locked).",
+        ObjSchema({{"frames", IntProp({}, 1, 600)},
+                   {"timeout_ms", TimeoutProp(100, 60000)},
+                   {"screenshot", BoolProp()}}),
+        Flags::kControlGame, FrameAdvance));
+    registry.Add(MakeTool(
+        "capture_frames", "Capture a frame burst",
+        "Take count screenshots (max 12), one every every_frames presented frames: "
+        "a cheap substitute for video when watching an animation or a glitch.",
+        ObjSchema({{"every_frames", IntProp({}, 1, 3600)},
+                   {"count", IntProp({}, 1, 12)},
+                   {"max_width", MaxWidthProp(160, 1280)}}),
+        Flags::kReadOnlyOnce.Game(), CaptureFrames));
+    registry.Add(MakeTool(
+        "game_info", "Running game info",
+        "Metadata of the running game: title, display version, developer, program "
+        "id, build id, file type, and its icon (unless icon:false).",
+        ObjSchema({{"icon", BoolProp()}}), Flags::kReadOnlyGame, GameInfo));
+    registry.Add(MakeTool(
+        "list_games", "List games",
+        "Games in the emulator's game list (title, program id, path). Optional "
+        "case-insensitive filter on title or path.",
+        ObjSchema({{"filter", StrProp()}}), Flags::kReadOnly, ListGames));
+    registry.Add(MakeTool(
+        "boot_game", "Boot a game",
+        "Boot a game by file path, by program id, or by (unique) title match from "
+        "the game list. Fails if a game is already running (call stop first). "
+        "Returns since_seq: follow the boot with timeline/wait_for from there.",
+        ObjSchema({{"path", StrProp()},
+                   {"program_id", StrProp("16 hex digits")},
+                   {"title", StrProp()}}),
+        Flags::kControl.Destructive(), BootGame));
+    registry.Add(MakeTool(
+        "pause", "Pause emulation", "Pause the running game.",
+        Flags::kControlGame.Idempotent(),
+        [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Pause, "pause"); }));
+    registry.Add(MakeTool(
+        "resume", "Resume emulation", "Resume a paused game.",
+        Flags::kControlGame.Idempotent(),
+        [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Resume, "resume"); }));
+    registry.Add(MakeTool(
+        "stop", "Stop emulation",
+        "Stop the running game (no confirmation, unsaved game progress is lost).",
+        Flags::kControlGame.Destructive().Idempotent(),
+        [](ToolContext& ctx, const json&) { return Lifecycle(ctx, &Host::Stop, "stop"); }));
+    registry.Add(MakeTool(
+        "screenshot", "Screenshot",
+        "PNG of the next presented frame (as displayed, including post-processing), "
+        "scaled to max_width (16:9). Fails if no frame is presented within "
+        "timeout_ms, e.g. while paused or loading.",
+        ObjSchema({{"max_width", MaxWidthProp(160, 3840)},
+                   {"timeout_ms", TimeoutProp(100, 60000)}}),
+        Flags::kReadOnlyOnce.Game(), Screenshot));
 }
 
 } // namespace Mcp

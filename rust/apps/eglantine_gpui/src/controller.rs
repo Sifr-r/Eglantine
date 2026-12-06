@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -38,13 +38,6 @@ pub enum Input {
     Options,
     ConsoleStep(i32),
     Home,
-}
-
-#[derive(Debug, Deserialize)]
-struct BridgeEnvelope {
-    version: u32,
-    #[serde(flatten)]
-    event: BridgeWireEvent,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,17 +111,12 @@ impl Switch2Bridge {
     }
 
     fn stop(&mut self) {
-        drop(self.stdin.take());
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => thread::sleep(Duration::from_millis(15)),
-                Err(_) => break,
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        eglantine_gpui::host_tool::stop_child(
+            &mut self.child,
+            self.stdin.take(),
+            STOP_TIMEOUT,
+            Duration::from_millis(15),
+        );
     }
 }
 
@@ -139,22 +127,17 @@ impl Drop for Switch2Bridge {
 }
 
 fn read_bridge_event(reader: &mut impl BufRead) -> Result<Option<Option<Switch2Event>>, ()> {
-    let mut frame = Vec::new();
-    let size = reader
-        .take(MAX_BRIDGE_FRAME + 1)
-        .read_until(b'\n', &mut frame)
-        .map_err(|_| ())?;
-    if size == 0 {
+    let Some(event) = eglantine_gpui::host_tool::read_protocol_frame::<BridgeWireEvent>(
+        reader,
+        MAX_BRIDGE_FRAME,
+        BRIDGE_PROTOCOL_VERSION,
+        "Switch 2 bridge",
+    )
+    .map_err(|_| ())?
+    else {
         return Ok(None);
-    }
-    if size as u64 > MAX_BRIDGE_FRAME || frame.last() != Some(&b'\n') {
-        return Err(());
-    }
-    let envelope: BridgeEnvelope = serde_json::from_slice(&frame).map_err(|_| ())?;
-    if envelope.version != BRIDGE_PROTOCOL_VERSION {
-        return Err(());
-    }
-    let mapped = match envelope.event {
+    };
+    let mapped = match event {
         BridgeWireEvent::Controller { name, ble_handoff } => {
             Some(Switch2Event::Controller(name, ble_handoff))
         }

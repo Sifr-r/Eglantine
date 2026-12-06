@@ -24,91 +24,84 @@ inline u32 LookupTextureSwizzle(u32 mask, bool split) {
     return ~0U;
 }
 
-inline StepOutcome LowerSuld(LoweringState& s) {
-    const u32 binding = s.insn.Bits(54, 5);
-    const u32 offset = s.insn.Bits(40, 14);
+struct SurfaceHeader {
+    u32 coordinate;
+    u32 data;
+    u32 offset;
+    u32 binding;
+    u32 dimension;
+    bool valid;
+};
+
+inline SurfaceHeader DecodeSurfaceHeader(const LoweringState& s) {
     const u32 coordinate = s.insn.Bits(24, 8);
-    const u32 channels = s.insn.Bits(72, 4);
+    const u32 offset = s.insn.Bits(40, 14);
+    const u32 binding = s.insn.Bits(54, 5);
     const u32 dimension = s.insn.Bits(61, 3);
     const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
-    if ((s.insn.words[2] & ~0xf00U) != 0x001e0000 || channels == 0 || dimension > 5 ||
-        binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) || s.dest == 255 ||
-        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
+    const bool valid = dimension <= 5 && binding < 18 && offset <= 0x1fff &&
+                       !s.insn.Bits(59, 2) &&
+                       (coordinate == 255 ? coordinates <= 1 : coordinate + coordinates <= 255);
+    return {coordinate, s.insn.Bits(32, 8), offset, binding, dimension, valid};
+}
+
+inline StepOutcome LowerSuld(LoweringState& s) {
+    const auto h = DecodeSurfaceHeader(s);
+    const u32 channels = s.insn.Bits(72, 4);
+    if (!h.valid || (s.insn.words[2] & ~0xf00U) != 0x001e0000 || channels == 0 || s.dest == 255) {
         return s.Fail("native formatted surface load mode");
     }
-    if (!s.BindTextureBuffer(binding)) return s.Fail("native surface descriptor buffer conflict");
-    s.Emit(s.Base(0xeb00000000000000ULL) | (u64{coordinate} << 8) | (u64{channels} << 20) |
-           (u64{dimension} << 33) | (u64{offset} << 36) | (u64{1} << 51));
+    if (!s.BindTextureBuffer(h.binding)) return s.Fail("native surface descriptor buffer conflict");
+    s.Emit(s.Base(0xeb00000000000000ULL) | (u64{h.coordinate} << 8) | (u64{channels} << 20) |
+           (u64{h.dimension} << 33) | (u64{h.offset} << 36) | (u64{1} << 51));
     return StepOutcome::Continue;
 }
 
 inline StepOutcome LowerSust(LoweringState& s) {
-    const u32 binding = s.insn.Bits(54, 5);
-    const u32 offset = s.insn.Bits(40, 14);
-    const u32 data = s.insn.Bits(32, 8);
-    const u32 coordinate = s.insn.Bits(24, 8);
-    const u32 dimension = s.insn.Bits(61, 3);
+    const auto h = DecodeSurfaceHeader(s);
     const u32 channels = s.insn.Bits(72, 4);
-    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
     const u32 mode = s.insn.words[2] & ~0xf00U;
     const bool strong = mode == 0x0010a000;
-    if ((mode != 0x00100000 && !strong) || channels == 0 || dimension > 5 || binding >= 18 ||
-        offset > 0x1fff || s.insn.Bits(59, 2) || data > 252 ||
-        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
+    if (!h.valid || (mode != 0x00100000 && !strong) || channels == 0 || h.data > 252) {
         return s.Fail("native formatted surface store mode");
     }
-    const bool bindless = !s.BindTextureBuffer(binding);
+    const bool bindless = !s.BindTextureBuffer(h.binding);
     if (bindless) {
-        s.Emit(0x4c98000000070000ULL | 250 | (u64{15} << 39) | (u64{offset} << 20) |
-               (u64{binding} << 34));
+        s.EmitMovC(250, (u64{h.offset} << 20) | (u64{h.binding} << 34), true);
     }
     if (strong) s.Emit(0xef98000000000000ULL | s.predicate | (u64{1} << 8));
-    s.Emit(0xeb20000000000000ULL | s.predicate | data | (u64{coordinate} << 8) |
-           (u64{channels} << 20) | (u64{dimension} << 33) |
-           (bindless ? u64{250} << 39 : (u64{offset} << 36) | (u64{1} << 51)));
+    s.Emit(0xeb20000000000000ULL | s.predicate | h.data | (u64{h.coordinate} << 8) |
+           (u64{channels} << 20) | (u64{h.dimension} << 33) |
+           (bindless ? u64{250} << 39 : (u64{h.offset} << 36) | (u64{1} << 51)));
     if (strong) s.Emit(0xef98000000000000ULL | s.predicate | (u64{1} << 8));
     return StepOutcome::Continue;
 }
 
 inline StepOutcome LowerSuatom(LoweringState& s) {
-    const u32 binding = s.insn.Bits(54, 5);
-    const u32 offset = s.insn.Bits(40, 14);
-    const u32 data = s.insn.Bits(32, 8);
-    const u32 coordinate = s.insn.Bits(24, 8);
-    const u32 dimension = s.insn.Bits(61, 3);
+    const auto h = DecodeSurfaceHeader(s);
     const u32 operation = s.insn.Bits(87, 3);
-    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
-    if ((s.insn.words[2] & ~0x03800000U) != 0x001ee000U || (operation != 0 && operation != 6) ||
-        dimension > 5 || binding >= 18 || offset > 0x1fff || s.insn.Bits(59, 2) ||
-        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255)) {
+    if (!h.valid || (s.insn.words[2] & ~0x03800000U) != 0x001ee000U ||
+        (operation != 0 && operation != 6)) {
         return s.Fail("native surface reduction mode");
     }
-    if (!s.BindTextureBuffer(binding)) return s.Fail("native surface descriptor buffer conflict");
-    s.Emit(s.Base(0xea00000000000000ULL) | (u64{coordinate} << 8) | (u64{data} << 20) |
-           (u64{operation} << 29) | (u64{dimension} << 33) | (u64{offset} << 36));
+    if (!s.BindTextureBuffer(h.binding)) return s.Fail("native surface descriptor buffer conflict");
+    s.Emit(s.Base(0xea00000000000000ULL) | (u64{h.coordinate} << 8) | (u64{h.data} << 20) |
+           (u64{operation} << 29) | (u64{h.dimension} << 33) | (u64{h.offset} << 36));
     return StepOutcome::Continue;
 }
 
 inline StepOutcome LowerSured(LoweringState& s) {
-    const u32 coordinate = s.insn.Bits(24, 8);
-    const u32 data = s.insn.Bits(32, 8);
-    const u32 offset = s.insn.Bits(40, 14);
-    const u32 binding = s.insn.Bits(54, 5);
-    const u32 dimension = s.insn.Bits(61, 3);
+    const auto h = DecodeSurfaceHeader(s);
     const u32 type = s.insn.Bits(73, 3);
     const u32 operation = s.insn.Bits(87, 4);
-    const u32 coordinates = dimension <= 1 ? 1U : dimension <= 3 ? 2U : 3U;
-    if ((s.insn.words[2] & ~((7U << 9) | (15U << 23))) != 0x0010e000 || s.insn.Bits(59, 2) ||
-        dimension > 5 || type > 1 || operation > 7 || operation == 3 || operation == 4 ||
-        binding >= 18 || offset > 0x1fff ||
-        (coordinate == 255 ? coordinates > 1 : coordinate + coordinates > 255) ||
-        (data >= 253 && data != 255)) {
+    if (!h.valid || (s.insn.words[2] & ~((7U << 9) | (15U << 23))) != 0x0010e000 || type > 1 ||
+        operation > 7 || operation == 3 || operation == 4 || (h.data >= 253 && h.data != 255)) {
         return s.Fail("native surface reduction mode");
     }
-    if (!s.BindTextureBuffer(binding)) return s.Fail("native surface descriptor buffer conflict");
-    s.Emit(0xea00000000000000ULL | s.predicate | 255 | (u64{coordinate} << 8) | (u64{data} << 20) |
-           (u64{operation} << 29) | (u64{dimension} << 33) | (u64{offset} << 36) |
-           (u64{type} << 51));
+    if (!s.BindTextureBuffer(h.binding)) return s.Fail("native surface descriptor buffer conflict");
+    s.Emit(0xea00000000000000ULL | s.predicate | 255 | (u64{h.coordinate} << 8) |
+           (u64{h.data} << 20) | (u64{operation} << 29) | (u64{h.dimension} << 33) |
+           (u64{h.offset} << 36) | (u64{type} << 51));
     return StepOutcome::Continue;
 }
 
@@ -198,17 +191,8 @@ inline StepOutcome EmitTldScrSecondBuffer(LoweringState& s, u32 binding, u32 sou
                                           u32 dimension, u32 mask, u32 second_dest, bool level,
                                           bool offsets) {
     if (level || offsets) return s.Fail("native texture descriptor buffer conflict");
-    const bool array = dimension == 5;
-    const bool volume = dimension == 2;
-    s.MovPred(250, source_a);
-    if (array || volume) s.MovPred(251, source_a + 1);
-    if (dimension != 0) s.MovPred(array || volume ? 252 : 251, source_b);
-    s.Emit(0x4c98000000070000ULL | 253 | (u64{15} << 39) | (u64{s.insn.Bits(40, 14)} << 20) |
-           (u64{binding} << 34));
-    s.Emit(0xdd00000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{253} << 20) |
-           (u64{array ? 3U : volume ? 4U : dimension == 0 ? 0U : 2U} << 28) | (u64{mask} << 31) |
-           (u64{s.insn.Bits(90, 1)} << 49) | (u64{7} << 51));
-    s.EmitCopyTextureResults(250, static_cast<u32>(std::popcount(mask)), second_dest);
+    s.EmitMovC(253, (u64{s.insn.Bits(40, 14)} << 20) | (u64{binding} << 34), true);
+    EmitTld250(s, 253, source_a, source_b, dimension, mask, second_dest);
     return StepOutcome::Continue;
 }
 
@@ -472,37 +456,32 @@ inline StepOutcome LowerTld4(LoweringState& s) {
     const u32 source_a = s.insn.Bits(24, 8);
     const u32 source_b = s.insn.Bits(32, 8);
     const u32 binding = s.insn.Bits(54, 5);
-    const bool array = s.insn.Bits(61, 3) == 5;
-    const u32 offset_mode = s.insn.Bits(76, 2);
-    const bool depth = s.insn.Bits(78, 1) != 0;
-    const u32 coordinates = array ? 3U : 2U;
-    const u32 meta = (offset_mode == 1 ? 1U : offset_mode == 2 ? 2U : 0U) + (depth ? 1U : 0U);
-    const u32 in_a = meta ? coordinates : (coordinates + 1) / 2;
-    const u32 in_b = meta ? meta : coordinates - in_a;
-    if ((s.insn.Bits(61, 3) != 1 && !array) || offset_mode == 3 || s.insn.Bits(79, 1) ||
-        s.insn.Bits(81, 3) != 7 || s.insn.Bits(59, 1) || (bindless && (offset_mode || depth)) ||
-        (offset_mode && source_b == 255) ||
+    const auto layout = DecodeTld4Layout(s.insn);
+    if ((layout.dimension != 1 && !layout.array) || layout.offset_mode == 3 ||
+        s.insn.Bits(79, 1) || s.insn.Bits(81, 3) != 7 || s.insn.Bits(59, 1) ||
+        (bindless && (layout.offset_mode || layout.depth)) ||
+        (layout.offset_mode && source_b == 255) ||
         (source_a != 255 &&
-         source_a + in_a > ((array || meta) ? s.shadow_boundary : 246U)) ||
-        (source_b != 255 && source_b + in_b > 246) || s.insn.Bits(89, 1) || mask == 0 ||
+         source_a + layout.in_a > ((layout.array || layout.meta) ? s.shadow_boundary : 246U)) ||
+        (source_b != 255 && source_b + layout.in_b > 246) || s.insn.Bits(89, 1) || mask == 0 ||
         (bindless ? (handle >= 246 || s.insn.Bits(46, 13) || !s.insn.Bits(91, 1))
                   : (s.insn.Bits(40, 14) > 0x1fff || binding >= 18))) {
         return s.Fail("native texture gather mode");
     }
     const bool second_buffer = !bindless && !s.BindTextureBuffer(binding);
     const auto element = [](u32 base, u32 offset) { return base == 255 ? 255U : base + offset; };
-    for (u32 i = 0; i < coordinates; ++i) {
-        const u32 source = i < in_a ? element(source_a, i) : element(source_b, i - in_a);
+    for (u32 i = 0; i < layout.coordinates; ++i) {
+        const u32 source =
+            i < layout.in_a ? element(source_a, i) : element(source_b, i - layout.in_a);
         s.MovPred(250 + i, source);
     }
     if (second_buffer) {
-        s.Emit(0x4c98000000070000ULL | 246 | (u64{15} << 39) |
-               (u64{s.insn.Bits(40, 14)} << 20) | (u64{binding} << 34));
+        s.EmitMovC(246, (u64{s.insn.Bits(40, 14)} << 20) | (u64{binding} << 34), true);
     }
-    for (u32 i = 0; i < meta; ++i) {
+    for (u32 i = 0; i < layout.meta; ++i) {
         const u32 reg = element(source_b, i);
         std::optional<u32> imm;
-        if (offset_mode == 2 && i < 2) {
+        if (layout.offset_mode == 2 && i < 2) {
             const u32 scan_reg = element(s.code[s.index].Bits(32, 8), i);
             if (FindGatherOffsetImm(s, scan_reg, imm) == StepOutcome::Fail) {
                 return StepOutcome::Fail;
@@ -515,23 +494,18 @@ inline StepOutcome LowerTld4(LoweringState& s) {
             s.MovPred(meta_reg, reg);
         }
     }
-    if (second_buffer) {
+    if (second_buffer || bindless) {
+        if (bindless) s.MovPred(246, handle);
         s.Emit(0xdec0000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
-               (u64{array ? 3U : 2U} << 28) | (u64{mask} << 31) | (u64{offset_mode} << 36) |
-               (u64{s.insn.Bits(87, 2)} << 38) | (u64{s.insn.Bits(90, 1)} << 49) |
-               (u64{depth} << 50) | (u64{7} << 51));
-    } else if (bindless) {
-        s.MovPred(246, handle);
-        s.Emit(0xdec0000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
-               (u64{array ? 3U : 2U} << 28) | (u64{mask} << 31) |
-               (u64{s.insn.Bits(87, 2)} << 38) | (u64{s.insn.Bits(90, 1)} << 49) |
-               (u64{7} << 51));
+               (u64{layout.array ? 3U : 2U} << 28) | (u64{mask} << 31) |
+               (u64{layout.offset_mode} << 36) | (u64{s.insn.Bits(87, 2)} << 38) |
+               (u64{s.insn.Bits(90, 1)} << 49) | (u64{layout.depth} << 50) | (u64{7} << 51));
     } else {
         s.Emit(0xc800000000000000ULL | s.predicate | 250 | (u64{250} << 8) |
-               (u64{meta ? 246U : 255U} << 20) | (u64{array ? 3U : 2U} << 28) |
+               (u64{layout.meta ? 246U : 255U} << 20) | (u64{layout.array ? 3U : 2U} << 28) |
                (u64{mask} << 31) | (u64{s.insn.Bits(40, 14)} << 36) |
-               (u64{s.insn.Bits(90, 1)} << 49) | (u64{depth} << 50) | (u64{7} << 51) |
-               (u64{offset_mode} << 54) | (u64{s.insn.Bits(87, 2)} << 56));
+               (u64{s.insn.Bits(90, 1)} << 49) | (u64{layout.depth} << 50) | (u64{7} << 51) |
+               (u64{layout.offset_mode} << 54) | (u64{s.insn.Bits(87, 2)} << 56));
     }
     s.EmitCopyTextureResults(250, static_cast<u32>(std::popcount(mask)), second_dest);
     return StepOutcome::Continue;
@@ -540,60 +514,50 @@ inline StepOutcome LowerTld4(LoweringState& s) {
 inline bool LowerGeneralTex(LoweringState& s, bool bindless, u32 handle, u32 mask, u32 second_dest,
                             bool depth_compare, u32 dimension, u32 lod, u32 source_a,
                             u32 source_b) {
-    constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
     constexpr std::array<u32, 8> maxwell_type{0, 2, 4, 6, 1, 3, 0, 7};
-    const bool offsets = s.insn.Bits(76, 1) != 0;
+    const auto layout = DecodeTexLayout(s.insn, s.opcode);
     if (dimension == 6 || s.insn.Bits(77, 1) || s.insn.Bits(81, 3) != 7 ||
         s.insn.Bits(59, 1) != (s.opcode == 0x361 ? 1U : 0U) ||
         (!bindless && (s.insn.Bits(40, 14) > 0x1fff || s.insn.Bits(54, 5) >= 18)) ||
         (lod > 3 && lod != 6 && lod != 7) || (depth_compare && mask != 1) || mask == 0) {
         return false;
     }
-    const u32 coordinates = coordinate_count[dimension];
-    const bool has_lod = lod == 2 || lod == 3 || lod == 6 || lod == 7;
-    const u32 handle_slot = s.opcode == 0x361 ? 1U : 0U;
-    const u32 count = coordinates + handle_slot + (has_lod ? 1U : 0U) + (offsets ? 1U : 0U) +
-                      (depth_compare ? 1U : 0U);
-    const u32 in_a = s.opcode == 0x361 && !s.insn.Bits(60, 1) ? coordinates
-                   : count <= 4                                ? (count + 1) / 2
-                   : s.opcode == 0x361                         ? coordinates
-                                                               : 4U;
     const auto value = [&](u32 i) -> u32 {
-        if (i < in_a) return source_a == 255 ? 255U : source_a + i;
-        return source_b == 255 ? 255U : source_b + (i - in_a);
+        if (i < layout.in_a) return source_a == 255 ? 255U : source_a + i;
+        return source_b == 255 ? 255U : source_b + (i - layout.in_a);
     };
-    if ((source_a != 255 && source_a + in_a > 246) ||
-        (count > in_a && source_b != 255 && source_b + (count - in_a) > 246)) {
+    if ((source_a != 255 && source_a + layout.in_a > 246) ||
+        (layout.count > layout.in_a && source_b != 255 &&
+         source_b + (layout.count - layout.in_a) > 246)) {
         return false;
     }
-    const u32 texture_handle = s.opcode == 0x361 ? value(coordinates) : handle;
+    const u32 texture_handle = s.opcode == 0x361 ? value(layout.coordinates) : handle;
     if (bindless && texture_handle >= 246) return false;
     const u32 binding = s.insn.Bits(54, 5);
     const bool second_buffer = !bindless && !s.BindTextureBuffer(binding);
     const bool tex_b = bindless || second_buffer;
-    for (u32 i = 0; i < coordinates; ++i) s.MovPred(250 + i, value(i));
+    for (u32 i = 0; i < layout.coordinates; ++i) s.MovPred(250 + i, value(i));
     u32 meta = 246;
-    u32 next = coordinates + handle_slot;
+    u32 next = layout.coordinates + layout.handle_slot;
     if (bindless) {
         s.MovPred(meta++, texture_handle);
     } else if (second_buffer) {
-        s.Emit(0x4c98000000070000ULL | meta++ | (u64{15} << 39) |
-               (u64{s.insn.Bits(40, 14)} << 20) | (u64{binding} << 34));
+        s.EmitMovC(meta++, (u64{s.insn.Bits(40, 14)} << 20) | (u64{binding} << 34), true);
     }
-    if (has_lod) s.MovPred(meta++, value(next++));
-    if (offsets) s.MovPred(meta++, value(next++));
+    if (layout.has_lod) s.MovPred(meta++, value(next++));
+    if (layout.offsets) s.MovPred(meta++, value(next++));
     if (depth_compare) s.MovPred(meta++, value(next++));
     if (tex_b) {
         s.Emit(0xde80000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
-               (u64{maxwell_type[dimension]} << 28) | (u64{mask} << 31) | (u64{offsets} << 36) |
-               (u64{lod} << 37) | (u64{s.insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) |
-               (u64{7} << 51));
+               (u64{maxwell_type[dimension]} << 28) | (u64{mask} << 31) |
+               (u64{layout.offsets} << 36) | (u64{lod} << 37) | (u64{s.insn.Bits(90, 1)} << 49) |
+               (u64{depth_compare} << 50) | (u64{7} << 51));
     } else {
         s.Emit(0xc000000000000000ULL | s.predicate | 250 | (u64{250} << 8) |
                (u64{meta == 246 ? 255U : 246U} << 20) | (u64{maxwell_type[dimension]} << 28) |
                (u64{mask} << 31) | (u64{s.insn.Bits(40, 14)} << 36) |
                (u64{s.insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) | (u64{7} << 51) |
-               (u64{offsets} << 54) | (u64{lod} << 55));
+               (u64{layout.offsets} << 54) | (u64{lod} << 55));
     }
     const u32 components = static_cast<u32>(std::popcount(mask));
     const bool split = second_dest != 255;

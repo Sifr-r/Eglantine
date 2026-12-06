@@ -217,32 +217,6 @@ pub fn emit_native_coop_hmma<B: CoopSpirvBuilder>(
     let matrix_b_ty = b.type_coop_matrix(f16_ty, tile_k, tile_n, COOP_USE_MATRIX_B);
     let matrix_c_ty = b.type_coop_matrix(accum_elem_ty, tile_m, tile_n, COOP_USE_MATRIX_ACCUMULATOR);
 
-    #[allow(clippy::too_many_arguments)]
-    fn insert_f16_word<B: CoopSpirvBuilder>(
-        b: &mut B,
-        f16_ty: u32,
-        f16x2_ty: u32,
-        accum_elem_ty: u32,
-        matrix_c_ty: u32,
-        use_fp16_accum: bool,
-        mat_ty: u32,
-        mut mat: u32,
-        word_id: u32,
-        slot: u32,
-    ) -> u32 {
-        let halves = b.op_bitcast(f16x2_ty, word_id);
-        for half in 0..2u32 {
-            let scalar_f16 = b.op_composite_extract(f16_ty, halves, half);
-            let elem = if mat_ty == matrix_c_ty && !use_fp16_accum {
-                b.op_fconvert(accum_elem_ty, scalar_f16)
-            } else {
-                scalar_f16
-            };
-            mat = b.op_composite_insert(mat_ty, elem, mat, slot * 2 + half);
-        }
-        mat
-    }
-
     assert!(
         a_words.len() <= config.a_word_map.len(),
         "a_words exceeds a_word_map length"
@@ -252,56 +226,26 @@ pub fn emit_native_coop_hmma<B: CoopSpirvBuilder>(
         "b_words exceeds b_word_map length"
     );
 
-    let mut mat_a = b.op_undef(matrix_a_ty);
-    for (slot, &guest_idx) in config.a_word_map.iter().take(a_words.len()).enumerate() {
-        let word_id = a_words[guest_idx as usize];
-        mat_a = insert_f16_word(
-            b,
-            f16_ty,
-            f16x2_ty,
-            accum_elem_ty,
-            matrix_c_ty,
-            config.use_fp16_accum,
-            matrix_a_ty,
-            mat_a,
-            word_id,
-            slot as u32,
-        );
-    }
+    let mut build_matrix = |mat_ty: u32, word_map: &[u32], words: &[u32]| -> u32 {
+        let mut mat = b.op_undef(mat_ty);
+        for (slot, &guest_idx) in word_map.iter().take(words.len()).enumerate() {
+            let halves = b.op_bitcast(f16x2_ty, words[guest_idx as usize]);
+            for half in 0..2u32 {
+                let scalar_f16 = b.op_composite_extract(f16_ty, halves, half);
+                let elem = if mat_ty == matrix_c_ty && !config.use_fp16_accum {
+                    b.op_fconvert(accum_elem_ty, scalar_f16)
+                } else {
+                    scalar_f16
+                };
+                mat = b.op_composite_insert(mat_ty, elem, mat, slot as u32 * 2 + half);
+            }
+        }
+        mat
+    };
 
-    let mut mat_b = b.op_undef(matrix_b_ty);
-    for (slot, &guest_idx) in config.b_word_map.iter().take(b_words.len()).enumerate() {
-        let word_id = b_words[guest_idx as usize];
-        mat_b = insert_f16_word(
-            b,
-            f16_ty,
-            f16x2_ty,
-            accum_elem_ty,
-            matrix_c_ty,
-            config.use_fp16_accum,
-            matrix_b_ty,
-            mat_b,
-            word_id,
-            slot as u32,
-        );
-    }
-
-    let mut mat_c = b.op_undef(matrix_c_ty);
-    for (slot, &guest_idx) in config.c_word_map.iter().enumerate() {
-        let word_id = c_words[guest_idx as usize];
-        mat_c = insert_f16_word(
-            b,
-            f16_ty,
-            f16x2_ty,
-            accum_elem_ty,
-            matrix_c_ty,
-            config.use_fp16_accum,
-            matrix_c_ty,
-            mat_c,
-            word_id,
-            slot as u32,
-        );
-    }
+    let mat_a = build_matrix(matrix_a_ty, &config.a_word_map, a_words);
+    let mat_b = build_matrix(matrix_b_ty, &config.b_word_map, b_words);
+    let mat_c = build_matrix(matrix_c_ty, &config.c_word_map, c_words);
 
     let mat_d = b.alloc_id();
     b.push_fn_op(

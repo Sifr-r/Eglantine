@@ -9,9 +9,11 @@
 #include <string_view>
 #include <vector>
 
+#include "gpui_ipc/gpui_pipe.h"
+
 namespace EglantineDolphin {
 
-enum class SessionState { Starting, Running, Paused, Stopping, Stopped };
+using SessionState = GpuiIpc::SessionState;
 
 enum class Command {
     Pause,
@@ -52,13 +54,11 @@ public:
     void SendEvent(std::string_view event);
 
 private:
-    struct Pipes;
-    explicit GpuiSession(std::unique_ptr<Pipes> pipes);
+    explicit GpuiSession(std::unique_ptr<GpuiIpc::PipeTransport> pipes);
     void Write(std::string_view message);
     void ParseLine(std::string_view line, std::vector<Request>& requests);
 
-    std::unique_ptr<Pipes> m_pipes;
-    std::string m_pending;
+    std::unique_ptr<GpuiIpc::PipeTransport> m_pipes;
     SessionState m_state{SessionState::Starting};
     bool m_connected{true};
 };

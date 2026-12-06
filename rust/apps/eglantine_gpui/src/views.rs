@@ -22,6 +22,10 @@ use crate::{
 
 #[path = "console_views.rs"]
 mod console_views;
+#[path = "ctr_home.rs"]
+mod ctr_home;
+#[path = "ds_home.rs"]
+mod ds_home;
 #[path = "gamecube_home.rs"]
 mod gamecube_home;
 #[path = "rounded_image.rs"]
@@ -71,15 +75,11 @@ impl Render for Shell {
         let layout = &self.appearance.package().theme.layout;
         let side_width = if layout.home_navigation == Placement::Below { 0.0 } else { 170.0 };
         let grid_width = if self.screen == Screen::Home { width - side_width - 64.0 } else { width - 64.0 };
-        let family_tile = match self.console {
-            Some(eglantine_library::ConsoleId::Ds) => Some(168.0),
-            Some(eglantine_library::ConsoleId::Nintendo3Ds) => Some(143.0),
-            _ => None,
-        };
-        self.grid_columns = if self.console == Some(eglantine_library::ConsoleId::Wii) {
-            wii_home::wii_columns(width)
-        } else {
-            (grid_width / (family_tile.unwrap_or(tile) + f32::from(style.spacing))).floor().max(1.0) as usize
+        self.grid_columns = match self.console {
+            Some(eglantine_library::ConsoleId::Ds) => ds_home::ds_columns(width),
+            Some(eglantine_library::ConsoleId::Nintendo3Ds) => ctr_home::ctr_columns(width),
+            Some(eglantine_library::ConsoleId::Wii) => wii_home::wii_columns(width),
+            _ => (grid_width / (tile + f32::from(style.spacing))).floor().max(1.0) as usize,
         };
 
         let active_session = self.session != Session::Idle;
@@ -88,6 +88,12 @@ impl Render for Shell {
         } else {
             match self.screen {
                 Screen::Home => self.home(window, cx, tile).into_any_element(),
+                Screen::Library if self.console == Some(eglantine_library::ConsoleId::Ds) => {
+                    self.ds_view(window, cx).into_any_element()
+                }
+                Screen::Library if self.console == Some(eglantine_library::ConsoleId::Nintendo3Ds) => {
+                    self.ctr_view(window, cx).into_any_element()
+                }
                 Screen::Library if self.console == Some(eglantine_library::ConsoleId::GameCube) => {
                     self.gamecube_view(window, cx).into_any_element()
                 }
@@ -517,6 +523,12 @@ impl Shell {
         if self.session == Session::Idle {
             if let Some(hw) = self.switch_hardware() {
                 return self.switch_footer(hw).into_any_element();
+            }
+            if self.console == Some(eglantine_library::ConsoleId::Ds) {
+                return self.ds_footer(window, cx).into_any_element();
+            }
+            if self.console == Some(eglantine_library::ConsoleId::Nintendo3Ds) {
+                return self.ctr_footer(window, cx).into_any_element();
             }
             if self.console == Some(eglantine_library::ConsoleId::GameCube) {
                 return self.gamecube_footer().into_any_element();
@@ -1162,27 +1174,12 @@ fn row() -> Div { div().flex() }
 fn column() -> Div { row().flex_col() }
 
 pub fn shortcut_label(component: ComponentId) -> &'static str {
-    match component {
-        ComponentId::Library => "Library",
-        ComponentId::Controllers => "Controllers",
-        ComponentId::SavesMods => "Saves & Mods",
-        ComponentId::Content => "Content",
-        ComponentId::Settings => "Settings",
-        ComponentId::Exit => "Exit",
-    }
+    component.label()
 }
 
 #[cfg(windows)]
 fn shortcut_glyph(component: ComponentId) -> &'static str {
-    // Use the platform-supplied Segoe MDL2 icon font for the Windows default theme.
-    match component {
-        ComponentId::Library => "\u{e8f1}",
-        ComponentId::Controllers => "\u{e7fc}",
-        ComponentId::SavesMods => "\u{e74e}",
-        ComponentId::Content => "\u{e81e}",
-        ComponentId::Settings => "\u{e713}",
-        ComponentId::Exit => "\u{e8bb}",
-    }
+    console_views::shortcut_glyph(component)
 }
 
 fn highlight(style: &ThemeStyle) -> Background {

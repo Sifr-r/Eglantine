@@ -15,9 +15,7 @@ use std::ptr;
 
 use crate::coop_matrix::CoopConfig;
 use crate::reflect::{
-    Bindings, CbufDescriptor, ImageBufferDescriptor, ImageDescriptor, Profile, ShaderInfo,
-    SnapshotEnv, SsboDescriptor, Stage, TextureBufferDescriptor, TextureDescriptor, MAX_CBUFS,
-    MAX_SSBOS,
+    Bindings, Profile, ShaderInfo, SnapshotEnv, Stage, MAX_CBUFS, MAX_SSBOS,
 };
 use crate::{compile_batch, compile_shader, CompileOutcome, Instruction, OwnedCompileInput};
 
@@ -338,86 +336,8 @@ pub struct EglShaderInfoSummary {
 
 impl Default for EglShaderInfoSummary {
     fn default() -> Self {
-        Self {
-            constant_buffer_mask: 0,
-            constant_buffer_used_sizes: [0; MAX_CBUFS],
-            used_constant_buffer_types: 0,
-            used_storage_buffer_types: 0,
-            used_indirect_cbuf_types: 0,
-            nvn_buffer_base: 0,
-            nvn_buffer_used_mask: 0,
-            used_clip_distances: 0,
-            stores_frag_color_mask: 0,
-            frag_color_components: [0; 8],
-            uses_workgroup_id: 0,
-            uses_local_invocation_id: 0,
-            uses_invocation_id: 0,
-            uses_invocation_info: 0,
-            uses_sample_id: 0,
-            uses_is_helper_invocation: 0,
-            uses_subgroup_invocation_id: 0,
-            uses_subgroup_shuffles: 0,
-            uses_quad_shuffles: 0,
-            uses_subgroup_vote: 0,
-            uses_subgroup_mask: 0,
-            uses_fswzadd: 0,
-            uses_fp16: 0,
-            uses_fp64: 0,
-            uses_fp16_denorms_flush: 0,
-            uses_fp16_denorms_preserve: 0,
-            uses_fp32_denorms_flush: 0,
-            uses_fp32_denorms_preserve: 0,
-            uses_int8: 0,
-            uses_int16: 0,
-            uses_int64: 0,
-            uses_local_memory: 0,
-            uses_global_memory: 0,
-            stores_global_memory: 0,
-            requires_coherent_global_memory: 0,
-            requires_coherent_image_memory: 0,
-            uses_cooperative_matrix: 0,
-            requires_full_subgroups: 0,
-            native_global_bounds: 0,
-            uses_cbuf_indirect: 0,
-            uses_rescaling_uniform: 0,
-            uses_render_area: 0,
-            stores_frag_depth: 0,
-            stores_sample_mask: 0,
-            uses_demote_to_helper_invocation: 0,
-            uses_derivatives: 0,
-            uses_typeless_image_reads: 0,
-            uses_typeless_image_writes: 0,
-            uses_shared_increment: 0,
-            uses_shared_decrement: 0,
-            uses_global_increment: 0,
-            uses_global_decrement: 0,
-            uses_atomic_f32_add: 0,
-            uses_atomic_s32_min: 0,
-            uses_atomic_s32_max: 0,
-            uses_int64_bit_atomics: 0,
-            is_task: 0,
-            is_mesh: 0,
-            uses_push_constants: 0,
-            uses_image_1d: 0,
-            uses_sampled_1d: 0,
-            uses_image_buffers: 0,
-            uses_atomic_image_u32: 0,
-            removed_conditional_barrier: 0,
-            uses_shadow_lod: 0,
-            _pad_flags: [0],
-            constant_buffer_descriptors: [EglSpirvCbufDescriptor::default(); MAX_CBUFS],
-            constant_buffer_descriptor_count: 0,
-            storage_buffer_descriptors: [EglSpirvSsboDescriptor::default(); MAX_SSBOS],
-            storage_buffer_descriptor_count: 0,
-            texture_buffer_descriptors: ptr::null_mut(),
-            texture_buffer_descriptor_count: 0,
-            image_buffer_descriptors: ptr::null_mut(),
-            image_buffer_descriptor_count: 0,
-            texture_descriptors: ptr::null_mut(),
-            texture_descriptor_count: 0,
-            image_descriptors: ptr::null_mut(),
-            image_descriptor_count: 0,
-        }
+        // Safety: all fields are integers, fixed arrays of zeroable types, or null pointers.
+        unsafe { std::mem::zeroed() }
     }
 }
 
@@ -440,20 +360,8 @@ pub struct EglSpirvCompileOutput {
 
 impl Default for EglSpirvCompileOutput {
     fn default() -> Self {
-        Self {
-            spirv_words: ptr::null_mut(),
-            word_count: 0,
-            fallback_to_maxwell: 0,
-            _pad: [0; 3],
-            fallback_offset: 0,
-            fallback_opcode: 0,
-            error_offset: 0,
-            error: ptr::null_mut(),
-            error_len: 0,
-            updated_bindings: EglSpirvBindings::default(),
-            _pad_bindings: 0,
-            info: EglShaderInfoSummary::default(),
-        }
+        // Safety: all fields are integers, null pointers, or zeroable C structs.
+        unsafe { std::mem::zeroed() }
     }
 }
 
@@ -531,65 +439,72 @@ unsafe fn read_aligned<T: Copy>(ptr_val: *const T) -> Option<T> {
     Some(unsafe { ptr::read(ptr_val) })
 }
 
+macro_rules! map_c_struct {
+    (
+        $dst:ident, $src:expr,
+        $(copy: [$($copy:ident),* $(,)?],)?
+        $(from_u8: [$($fb:ident),* $(,)?],)?
+        $(to_u8: [$($tb:ident),* $(,)?],)?
+        $(extra: { $($extra:tt)* })?
+    ) => {
+        $dst {
+            $($($copy: $src.$copy,)*)?
+            $($($fb: $src.$fb != 0,)*)?
+            $($($tb: u8::from($src.$tb),)*)?
+            $($($extra)*)?
+        }
+    };
+}
+
 fn convert_profile(p: &EglSpirvProfile) -> Profile {
-    Profile {
-        supported_spirv: p.supported_spirv,
-        max_subgroup_size: p.max_subgroup_size,
-        supported_subgroup_stages: p.supported_subgroup_stages,
-        max_user_clip_distances: p.max_user_clip_distances,
-        min_ssbo_alignment: p.min_ssbo_alignment,
-        unified_descriptor_binding: p.unified_descriptor_binding != 0,
-        support_descriptor_aliasing: p.support_descriptor_aliasing != 0,
-        support_int8: p.support_int8 != 0,
-        support_uniform_and_storage_buffer_8bit: p.support_uniform_and_storage_buffer_8bit != 0,
-        support_storage_buffer_8bit: p.support_storage_buffer_8bit != 0,
-        support_int16: p.support_int16 != 0,
-        support_uniform_and_storage_buffer_16bit: p.support_uniform_and_storage_buffer_16bit != 0,
-        support_storage_buffer_16bit: p.support_storage_buffer_16bit != 0,
-        support_int64: p.support_int64 != 0,
-        support_float16: p.support_float16 != 0,
-        support_float64: p.support_float64 != 0,
-        support_float_controls: p.support_float_controls != 0,
-        support_explicit_workgroup_layout: p.support_explicit_workgroup_layout != 0,
-        support_workgroup_layout_8bit_access: p.support_workgroup_layout_8bit_access != 0,
-        support_workgroup_layout_16bit_access: p.support_workgroup_layout_16bit_access != 0,
-        support_vote: p.support_vote != 0,
-        support_shuffle_relative: p.support_shuffle_relative != 0,
-        support_quad_shuffles: p.support_quad_shuffles != 0,
-        support_demote_to_helper_invocation: p.support_demote_to_helper_invocation != 0,
-        support_int64_atomics: p.support_int64_atomics != 0,
-        support_shared_int64_atomics: p.support_shared_int64_atomics != 0,
-        support_typeless_image_loads: p.support_typeless_image_loads != 0,
-        warp_size_potentially_larger_than_guest: p.warp_size_potentially_larger_than_guest != 0,
-        lower_left_origin_mode: p.lower_left_origin_mode != 0,
-        has_broken_spirv_clamp: p.has_broken_spirv_clamp != 0,
-        has_broken_fp16_float_controls: p.has_broken_fp16_float_controls != 0,
-        has_broken_fp32_denorm_flush: p.has_broken_fp32_denorm_flush != 0,
-        coop_layout: CoopConfig {
-            supported: p.coop_layout.supported != 0,
-            use_fp16_accum: p.coop_layout.use_fp16_accum != 0,
-            tile_m: p.coop_layout.tile_m,
-            tile_n: p.coop_layout.tile_n,
-            tile_k: p.coop_layout.tile_k,
-            subgroup_size: p.coop_layout.subgroup_size,
-            a_word_map: p.coop_layout.a_word_map,
-            b_word_map: p.coop_layout.b_word_map,
-            c_word_map: p.coop_layout.c_word_map,
-            d_word_map: p.coop_layout.d_word_map,
-        },
-    }
+    map_c_struct!(
+        Profile, p,
+        copy: [
+            supported_spirv, max_subgroup_size, supported_subgroup_stages,
+            max_user_clip_distances, min_ssbo_alignment,
+        ],
+        from_u8: [
+            unified_descriptor_binding, support_descriptor_aliasing, support_int8,
+            support_uniform_and_storage_buffer_8bit, support_storage_buffer_8bit,
+            support_int16, support_uniform_and_storage_buffer_16bit, support_storage_buffer_16bit,
+            support_int64, support_float16, support_float64, support_float_controls,
+            support_explicit_workgroup_layout, support_workgroup_layout_8bit_access,
+            support_workgroup_layout_16bit_access, support_vote, support_shuffle_relative,
+            support_quad_shuffles, support_demote_to_helper_invocation, support_int64_atomics,
+            support_shared_int64_atomics, support_typeless_image_loads,
+            warp_size_potentially_larger_than_guest, lower_left_origin_mode,
+            has_broken_spirv_clamp, has_broken_fp16_float_controls, has_broken_fp32_denorm_flush,
+        ],
+        extra: {
+            coop_layout: map_c_struct!(
+                CoopConfig, p.coop_layout,
+                copy: [tile_m, tile_n, tile_k, subgroup_size, a_word_map, b_word_map, c_word_map, d_word_map],
+                from_u8: [supported, use_fp16_accum],
+            ),
+        }
+    )
 }
 
 fn convert_bindings(b: &EglSpirvBindings) -> Bindings {
-    Bindings {
-        unified: b.unified,
-        uniform_buffer: b.uniform_buffer,
-        storage_buffer: b.storage_buffer,
-        texture: b.texture,
-        image: b.image,
-        texture_scaling_index: b.texture_scaling_index,
-        image_scaling_index: b.image_scaling_index,
+    map_c_struct!(
+        Bindings, b,
+        copy: [
+            unified, uniform_buffer, storage_buffer, texture, image,
+            texture_scaling_index, image_scaling_index,
+        ],
+    )
+}
+
+unsafe fn ingest_slice<T: Copy>(
+    ptr_val: *const T,
+    count: usize,
+    err: &'static str,
+    mut insert: impl FnMut(&T),
+) -> Result<(), &'static str> {
+    for entry in unsafe { checked_slice(ptr_val, count) }.ok_or(err)? {
+        insert(entry);
     }
+    Ok(())
 }
 
 unsafe fn parse_owned_input(input: &EglSpirvCompileInput) -> Result<OwnedCompileInput, &'static str> {
@@ -605,32 +520,44 @@ unsafe fn parse_owned_input(input: &EglSpirvCompileInput) -> Result<OwnedCompile
         .collect();
 
     let mut snapshot = SnapshotEnv::default();
-    for entry in
-        unsafe { checked_slice(input.cbufs, input.cbuf_count) }.ok_or("invalid cbuf slice")?
-    {
-        snapshot.cbufs.insert((entry.index, entry.offset), entry.value);
-    }
-    for entry in unsafe { checked_slice(input.texture_types, input.texture_type_count) }
-        .ok_or("invalid texture_types slice")?
-    {
-        snapshot.texture_types.insert(entry.handle, entry.texture_type);
-    }
-    for entry in unsafe { checked_slice(input.texture_formats, input.texture_format_count) }
-        .ok_or("invalid texture_formats slice")?
-    {
-        snapshot.texture_formats.insert(entry.handle, entry.pixel_format);
-    }
-    for entry in unsafe { checked_slice(input.storage_ptrs, input.storage_ptr_count) }
-        .ok_or("invalid storage_ptrs slice")?
-    {
-        snapshot.storage_ptrs.insert(entry.key, entry.is_mapped != 0);
-    }
-    for entry in unsafe { checked_slice(input.replacements, input.replacement_count) }
-        .ok_or("invalid replacements slice")?
-    {
-        snapshot
-            .replacements
-            .insert((entry.bank, entry.offset), entry.replace_constant);
+    unsafe {
+        ingest_slice(input.cbufs, input.cbuf_count, "invalid cbuf slice", |e| {
+            snapshot.cbufs.insert((e.index, e.offset), e.value);
+        })?;
+        ingest_slice(
+            input.texture_types,
+            input.texture_type_count,
+            "invalid texture_types slice",
+            |e| {
+                snapshot.texture_types.insert(e.handle, e.texture_type);
+            },
+        )?;
+        ingest_slice(
+            input.texture_formats,
+            input.texture_format_count,
+            "invalid texture_formats slice",
+            |e| {
+                snapshot.texture_formats.insert(e.handle, e.pixel_format);
+            },
+        )?;
+        ingest_slice(
+            input.storage_ptrs,
+            input.storage_ptr_count,
+            "invalid storage_ptrs slice",
+            |e| {
+                snapshot.storage_ptrs.insert(e.key, e.is_mapped != 0);
+            },
+        )?;
+        ingest_slice(
+            input.replacements,
+            input.replacement_count,
+            "invalid replacements slice",
+            |e| {
+                snapshot
+                    .replacements
+                    .insert((e.bank, e.offset), e.replace_constant);
+            },
+        )?;
     }
 
     Ok(OwnedCompileInput {
@@ -653,6 +580,10 @@ fn box_slice_into_raw<T>(vec: Vec<T>) -> (*mut T, usize) {
     let len = vec.len();
     let boxed: Box<[T]> = vec.into_boxed_slice();
     (Box::into_raw(boxed) as *mut T, len)
+}
+
+fn box_mapped<T, U>(items: &[T], f: impl FnMut(&T) -> U) -> (*mut U, usize) {
+    box_slice_into_raw(items.iter().map(f).collect())
 }
 
 fn box_error_into_raw(msg: &str) -> (*mut c_char, usize) {
@@ -717,207 +648,97 @@ fn write_outcome_to_c(outcome: CompileOutcome, out: &mut EglSpirvCompileOutput) 
 }
 
 fn info_to_c(info: &ShaderInfo) -> EglShaderInfoSummary {
-    let mut out = EglShaderInfoSummary {
-        constant_buffer_mask: info.constant_buffer_mask,
-        constant_buffer_used_sizes: info.constant_buffer_used_sizes,
-        used_constant_buffer_types: info.used_constant_buffer_types,
-        used_storage_buffer_types: info.used_storage_buffer_types,
-        used_indirect_cbuf_types: info.used_indirect_cbuf_types,
-        nvn_buffer_base: info.nvn_buffer_base,
-        nvn_buffer_used_mask: info.nvn_buffer_used_mask,
-        used_clip_distances: info.used_clip_distances,
-        stores_frag_color_mask: info.stores_frag_color_mask,
-        frag_color_components: info.frag_color_components,
-        uses_workgroup_id: u8::from(info.uses_workgroup_id),
-        uses_local_invocation_id: u8::from(info.uses_local_invocation_id),
-        uses_invocation_id: u8::from(info.uses_invocation_id),
-        uses_invocation_info: u8::from(info.uses_invocation_info),
-        uses_sample_id: u8::from(info.uses_sample_id),
-        uses_is_helper_invocation: u8::from(info.uses_is_helper_invocation),
-        uses_subgroup_invocation_id: u8::from(info.uses_subgroup_invocation_id),
-        uses_subgroup_shuffles: u8::from(info.uses_subgroup_shuffles),
-        uses_quad_shuffles: u8::from(info.uses_quad_shuffles),
-        uses_subgroup_vote: u8::from(info.uses_subgroup_vote),
-        uses_subgroup_mask: u8::from(info.uses_subgroup_mask),
-        uses_fswzadd: u8::from(info.uses_fswzadd),
-        uses_fp16: u8::from(info.uses_fp16),
-        uses_fp64: u8::from(info.uses_fp64),
-        uses_fp16_denorms_flush: u8::from(info.uses_fp16_denorms_flush),
-        uses_fp16_denorms_preserve: u8::from(info.uses_fp16_denorms_preserve),
-        uses_fp32_denorms_flush: u8::from(info.uses_fp32_denorms_flush),
-        uses_fp32_denorms_preserve: u8::from(info.uses_fp32_denorms_preserve),
-        uses_int8: u8::from(info.uses_int8),
-        uses_int16: u8::from(info.uses_int16),
-        uses_int64: u8::from(info.uses_int64),
-        uses_local_memory: u8::from(info.uses_local_memory),
-        uses_global_memory: u8::from(info.uses_global_memory),
-        stores_global_memory: u8::from(info.stores_global_memory),
-        requires_coherent_global_memory: u8::from(info.requires_coherent_global_memory),
-        requires_coherent_image_memory: u8::from(info.requires_coherent_image_memory),
-        uses_cooperative_matrix: u8::from(info.uses_cooperative_matrix),
-        requires_full_subgroups: u8::from(info.requires_full_subgroups),
-        native_global_bounds: u8::from(info.native_global_bounds),
-        uses_cbuf_indirect: u8::from(info.uses_cbuf_indirect),
-        uses_rescaling_uniform: u8::from(info.uses_rescaling_uniform),
-        uses_render_area: u8::from(info.uses_render_area),
-        stores_frag_depth: u8::from(info.stores_frag_depth),
-        stores_sample_mask: u8::from(info.stores_sample_mask),
-        uses_demote_to_helper_invocation: u8::from(info.uses_demote_to_helper_invocation),
-        uses_derivatives: u8::from(info.uses_derivatives),
-        uses_typeless_image_reads: u8::from(info.uses_typeless_image_reads),
-        uses_typeless_image_writes: u8::from(info.uses_typeless_image_writes),
-        uses_shared_increment: u8::from(info.uses_shared_increment),
-        uses_shared_decrement: u8::from(info.uses_shared_decrement),
-        uses_global_increment: u8::from(info.uses_global_increment),
-        uses_global_decrement: u8::from(info.uses_global_decrement),
-        uses_atomic_f32_add: u8::from(info.uses_atomic_f32_add),
-        uses_atomic_s32_min: u8::from(info.uses_atomic_s32_min),
-        uses_atomic_s32_max: u8::from(info.uses_atomic_s32_max),
-        uses_int64_bit_atomics: u8::from(info.uses_int64_bit_atomics),
-        is_task: u8::from(info.is_task),
-        is_mesh: u8::from(info.is_mesh),
-        uses_push_constants: u8::from(info.uses_push_constants),
-        uses_image_1d: u8::from(info.uses_image_1d),
-        uses_sampled_1d: u8::from(info.uses_sampled_1d),
-        uses_image_buffers: u8::from(info.uses_image_buffers),
-        uses_atomic_image_u32: u8::from(info.uses_atomic_image_u32),
-        removed_conditional_barrier: u8::from(info.removed_conditional_barrier),
-        uses_shadow_lod: u8::from(info.uses_shadow_lod),
-        ..Default::default()
-    };
+    let mut out = map_c_struct!(
+        EglShaderInfoSummary, info,
+        copy: [
+            constant_buffer_mask, constant_buffer_used_sizes, used_constant_buffer_types,
+            used_storage_buffer_types, used_indirect_cbuf_types, nvn_buffer_base,
+            nvn_buffer_used_mask, used_clip_distances, stores_frag_color_mask,
+            frag_color_components,
+        ],
+        to_u8: [
+            uses_workgroup_id, uses_local_invocation_id, uses_invocation_id,
+            uses_invocation_info, uses_sample_id, uses_is_helper_invocation,
+            uses_subgroup_invocation_id, uses_subgroup_shuffles, uses_quad_shuffles,
+            uses_subgroup_vote, uses_subgroup_mask, uses_fswzadd, uses_fp16, uses_fp64,
+            uses_fp16_denorms_flush, uses_fp16_denorms_preserve, uses_fp32_denorms_flush,
+            uses_fp32_denorms_preserve, uses_int8, uses_int16, uses_int64, uses_local_memory,
+            uses_global_memory, stores_global_memory, requires_coherent_global_memory,
+            requires_coherent_image_memory, uses_cooperative_matrix, requires_full_subgroups,
+            native_global_bounds, uses_cbuf_indirect, uses_rescaling_uniform, uses_render_area,
+            stores_frag_depth, stores_sample_mask, uses_demote_to_helper_invocation,
+            uses_derivatives, uses_typeless_image_reads, uses_typeless_image_writes,
+            uses_shared_increment, uses_shared_decrement, uses_global_increment,
+            uses_global_decrement, uses_atomic_f32_add, uses_atomic_s32_min,
+            uses_atomic_s32_max, uses_int64_bit_atomics, is_task, is_mesh,
+            uses_push_constants, uses_image_1d, uses_sampled_1d, uses_image_buffers,
+            uses_atomic_image_u32, removed_conditional_barrier, uses_shadow_lod,
+        ],
+        extra: { ..Default::default() }
+    );
 
     let cbuf_n = info.constant_buffer_descriptors.len().min(MAX_CBUFS);
     for (i, d) in info.constant_buffer_descriptors.iter().take(cbuf_n).enumerate() {
-        out.constant_buffer_descriptors[i] = convert_cbuf_desc(d);
+        out.constant_buffer_descriptors[i] = map_c_struct!(
+            EglSpirvCbufDescriptor, d,
+            copy: [index, count],
+        );
     }
     out.constant_buffer_descriptor_count = cbuf_n;
 
     let ssbo_n = info.storage_buffer_descriptors.len().min(MAX_SSBOS);
     for (i, d) in info.storage_buffer_descriptors.iter().take(ssbo_n).enumerate() {
-        out.storage_buffer_descriptors[i] = convert_ssbo_desc(d);
+        out.storage_buffer_descriptors[i] = map_c_struct!(
+            EglSpirvSsboDescriptor, d,
+            copy: [cbuf_index, cbuf_offset, count, indirect_offset],
+            to_u8: [is_written],
+            extra: { _pad: [0; 3] }
+        );
     }
     out.storage_buffer_descriptor_count = ssbo_n;
 
-    let (tb_ptr, tb_len) = box_slice_into_raw(
-        info.texture_buffer_descriptors
-            .iter()
-            .map(convert_tbuf_desc)
-            .collect(),
-    );
-    out.texture_buffer_descriptors = tb_ptr;
-    out.texture_buffer_descriptor_count = tb_len;
-
-    let (ib_ptr, ib_len) = box_slice_into_raw(
-        info.image_buffer_descriptors
-            .iter()
-            .map(convert_ibuf_desc)
-            .collect(),
-    );
-    out.image_buffer_descriptors = ib_ptr;
-    out.image_buffer_descriptor_count = ib_len;
-
-    let (t_ptr, t_len) = box_slice_into_raw(
-        info.texture_descriptors
-            .iter()
-            .map(convert_tex_desc)
-            .collect(),
-    );
-    out.texture_descriptors = t_ptr;
-    out.texture_descriptor_count = t_len;
-
-    let (i_ptr, i_len) = box_slice_into_raw(
-        info.image_descriptors
-            .iter()
-            .map(convert_img_desc)
-            .collect(),
-    );
-    out.image_descriptors = i_ptr;
-    out.image_descriptor_count = i_len;
+    (out.texture_buffer_descriptors, out.texture_buffer_descriptor_count) =
+        box_mapped(&info.texture_buffer_descriptors, |d| {
+            map_c_struct!(
+                EglSpirvTextureBufferDescriptor, d,
+                copy: [
+                    cbuf_index, cbuf_offset, shift_left, secondary_cbuf_index,
+                    secondary_cbuf_offset, secondary_shift_left, count, size_shift, handle_program,
+                ],
+                to_u8: [has_secondary],
+                extra: { _pad: [0; 3] }
+            )
+        });
+    (out.image_buffer_descriptors, out.image_buffer_descriptor_count) =
+        box_mapped(&info.image_buffer_descriptors, |d| {
+            map_c_struct!(
+                EglSpirvImageBufferDescriptor, d,
+                copy: [format, cbuf_index, cbuf_offset, count, size_shift, handle_program],
+                to_u8: [is_written, is_read, is_integer],
+                extra: { _pad: 0 }
+            )
+        });
+    (out.texture_descriptors, out.texture_descriptor_count) =
+        box_mapped(&info.texture_descriptors, |d| {
+            map_c_struct!(
+                EglSpirvTextureDescriptor, d,
+                copy: [
+                    type_, cbuf_index, cbuf_offset, shift_left, secondary_cbuf_index,
+                    secondary_cbuf_offset, secondary_shift_left, count, size_shift, handle_program,
+                ],
+                to_u8: [is_depth, is_multisample, is_integer, has_secondary],
+            )
+        });
+    (out.image_descriptors, out.image_descriptor_count) =
+        box_mapped(&info.image_descriptors, |d| {
+            map_c_struct!(
+                EglSpirvImageDescriptor, d,
+                copy: [type_, format, cbuf_index, cbuf_offset, count, size_shift, handle_program],
+                to_u8: [is_written, is_read, is_integer],
+                extra: { _pad: 0 }
+            )
+        });
     out
-}
-
-fn convert_cbuf_desc(d: &CbufDescriptor) -> EglSpirvCbufDescriptor {
-    EglSpirvCbufDescriptor {
-        index: d.index,
-        count: d.count,
-    }
-}
-
-fn convert_ssbo_desc(d: &SsboDescriptor) -> EglSpirvSsboDescriptor {
-    EglSpirvSsboDescriptor {
-        cbuf_index: d.cbuf_index,
-        cbuf_offset: d.cbuf_offset,
-        count: d.count,
-        indirect_offset: d.indirect_offset,
-        is_written: u8::from(d.is_written),
-        _pad: [0; 3],
-    }
-}
-
-fn convert_tbuf_desc(d: &TextureBufferDescriptor) -> EglSpirvTextureBufferDescriptor {
-    EglSpirvTextureBufferDescriptor {
-        cbuf_index: d.cbuf_index,
-        cbuf_offset: d.cbuf_offset,
-        shift_left: d.shift_left,
-        secondary_cbuf_index: d.secondary_cbuf_index,
-        secondary_cbuf_offset: d.secondary_cbuf_offset,
-        secondary_shift_left: d.secondary_shift_left,
-        count: d.count,
-        size_shift: d.size_shift,
-        handle_program: d.handle_program,
-        has_secondary: u8::from(d.has_secondary),
-        _pad: [0; 3],
-    }
-}
-
-fn convert_ibuf_desc(d: &ImageBufferDescriptor) -> EglSpirvImageBufferDescriptor {
-    EglSpirvImageBufferDescriptor {
-        format: d.format,
-        cbuf_index: d.cbuf_index,
-        cbuf_offset: d.cbuf_offset,
-        count: d.count,
-        size_shift: d.size_shift,
-        handle_program: d.handle_program,
-        is_written: u8::from(d.is_written),
-        is_read: u8::from(d.is_read),
-        is_integer: u8::from(d.is_integer),
-        _pad: 0,
-    }
-}
-
-fn convert_tex_desc(d: &TextureDescriptor) -> EglSpirvTextureDescriptor {
-    EglSpirvTextureDescriptor {
-        type_: d.type_,
-        cbuf_index: d.cbuf_index,
-        cbuf_offset: d.cbuf_offset,
-        shift_left: d.shift_left,
-        secondary_cbuf_index: d.secondary_cbuf_index,
-        secondary_cbuf_offset: d.secondary_cbuf_offset,
-        secondary_shift_left: d.secondary_shift_left,
-        count: d.count,
-        size_shift: d.size_shift,
-        handle_program: d.handle_program,
-        is_depth: u8::from(d.is_depth),
-        is_multisample: u8::from(d.is_multisample),
-        is_integer: u8::from(d.is_integer),
-        has_secondary: u8::from(d.has_secondary),
-    }
-}
-
-fn convert_img_desc(d: &ImageDescriptor) -> EglSpirvImageDescriptor {
-    EglSpirvImageDescriptor {
-        type_: d.type_,
-        format: d.format,
-        cbuf_index: d.cbuf_index,
-        cbuf_offset: d.cbuf_offset,
-        count: d.count,
-        size_shift: d.size_shift,
-        handle_program: d.handle_program,
-        is_written: u8::from(d.is_written),
-        is_read: u8::from(d.is_read),
-        is_integer: u8::from(d.is_integer),
-        _pad: 0,
-    }
 }
 
 /// Compiles a single SM86 shader described by `input` into SPIR-V 1.6 words in `out_output`.
@@ -1086,43 +907,11 @@ mod tests {
     use super::*;
 
     fn empty_compile_input() -> EglSpirvCompileInput {
-        EglSpirvCompileInput {
-            stage: 0,
-            texture_bound: u32::MAX,
-            program_key: 0,
-            program_header: [0; 10],
-            code: ptr::null(),
-            code_count: 0,
-            workgroup_size: [1, 1, 1],
-            local_memory_size: 0,
-            shared_memory_size: 0,
-            is_task_shader: 0,
-            is_mesh_shader: 0,
-            native_tensor: 0,
-            native_compact_tensor: 0,
-            has_hle_engine_state: 0,
-            mesh_as_compute: 0,
-            _pad0: [0; 2],
-            viewport_transform_state: 0,
-            mesh_max_vertices: 0,
-            mesh_max_primitives: 0,
-            mesh_topology: 0,
-            mesh_payload_words: 0,
-            _pad1: 0,
-            cbufs: ptr::null(),
-            cbuf_count: 0,
-            texture_types: ptr::null(),
-            texture_type_count: 0,
-            texture_formats: ptr::null(),
-            texture_format_count: 0,
-            storage_ptrs: ptr::null(),
-            storage_ptr_count: 0,
-            replacements: ptr::null(),
-            replacement_count: 0,
-            profile: EglSpirvProfile::default(),
-            bindings: EglSpirvBindings::default(),
-            _pad2: 0,
-        }
+        // Safety: all fields are integers, null pointers, or zeroable C structs; non-zero defaults are set below.
+        let mut input: EglSpirvCompileInput = unsafe { std::mem::zeroed() };
+        input.texture_bound = u32::MAX;
+        input.workgroup_size = [1, 1, 1];
+        input
     }
 
     #[test]

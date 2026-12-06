@@ -28,9 +28,11 @@
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
 #include "common/settings.h"
+#include "common/string_util.h"
 #include "mcp/context.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 
 namespace Mcp {
 
@@ -50,13 +52,6 @@ constexpr size_t kMaxScannedEntries = 200000;
 
 /// Longest FS access log line returned; longer lines are cut.
 constexpr size_t kMaxLineLength = 1000;
-
-/// ASCII lower-case copy of s, for case-insensitive matching.
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 /// p with symlinks and dot segments resolved (the missing tail is kept lexically); empty on error.
 fs::path Canonical(const fs::path& p) {
@@ -92,7 +87,7 @@ std::vector<fs::path> SensitiveDirs() {
 
 /// Whether a canonical path is in a sensitive folder or is a key file.
 bool IsSensitive(const fs::path& path, const std::vector<fs::path>& sensitive) {
-    if (Lower(Common::FS::PathToUTF8String(path.extension())) == ".keys") {
+    if (Common::ToLower(Common::FS::PathToUTF8String(path.extension())) == ".keys") {
         return true;
     }
     return std::any_of(sensitive.begin(), sensitive.end(),
@@ -292,7 +287,7 @@ ToolResult DumpList(ToolContext&, const json& args) {
 
     const bool has_since = args.contains("since_ms_ago");
     const s64 since = args.value("since_ms_ago", s64{0});
-    const std::string contains = Lower(args.value("contains", ""));
+    const std::string contains = Common::ToLower(args.value("contains", ""));
     const size_t limit = args.value("limit", size_t{100});
     const auto sensitive = SensitiveDirs();
 
@@ -330,7 +325,7 @@ ToolResult DumpList(ToolContext&, const json& args) {
             continue;
         }
         std::string rel = RelativeString(entry.path(), root);
-        if (!contains.empty() && Lower(rel).find(contains) == std::string::npos) {
+        if (!contains.empty() && Common::ToLower(rel).find(contains) == std::string::npos) {
             continue;
         }
         const u64 size = entry.file_size(entry_ec);
@@ -537,7 +532,7 @@ ToolResult FsAccessLog(ToolContext&, const json& args) {
     const fs::path path =
         Common::FS::GetEdenPath(Common::FS::EdenPath::SDMCDir) / "FsAccessLog.txt";
     const u64 since_line = args.value("since_line", u64{0});
-    const std::string contains = Lower(args.value("contains", ""));
+    const std::string contains = Common::ToLower(args.value("contains", ""));
     const size_t limit = args.value("limit", size_t{200});
 
     json lines = json::array();
@@ -556,7 +551,7 @@ ToolResult FsAccessLog(ToolContext&, const json& args) {
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
-            if (!contains.empty() && Lower(line).find(contains) == std::string::npos) {
+            if (!contains.empty() && Common::ToLower(line).find(contains) == std::string::npos) {
                 next_line = n;
                 continue;
             }
@@ -597,102 +592,61 @@ json ReportTypeSchema() {
 
 /// Registers dump_set, dump_list, dump_read, report_list, report_read and fs_access_log.
 void RegisterArtifactTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "dump_set",
-        .title = "Shader and macro dumping",
-        .description = "Turn dumping of guest shaders (.ash, for nvdisasm), SPIR-V (.spv, Vulkan) "
-                       "and GPU macros on or off. Returns the current state and dump directory. "
-                       "Dumps happen when shaders compile, so clear the shader cache or reach new "
-                       "content; then dump_list / dump_read.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"shaders", {{"type", "boolean"}}},
-                           {"spirv", {{"type", "boolean"}}},
-                           {"macros", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.idempotent = true},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = DumpSet,
-    });
-    registry.Add(Tool{
-        .name = "dump_list",
-        .title = "List dump files",
-        .description = "Files in the dump directory (recursive), newest first, with size and age. "
-                       "since_ms_ago keeps recent ones (e.g. what the last scene compiled); "
-                       "contains filters the path (e.g. a program id or '.spv').",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"since_ms_ago", {{"type", "integer"}, {"minimum", 0}}},
-                           {"subdir", {{"type", "string"}, {"maxLength", 512}}},
-                           {"contains", {{"type", "string"}, {"maxLength", 256}}},
-                           {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = DumpList,
-    });
-    registry.Add(Tool{
-        .name = "dump_read",
-        .title = "Read a dump file",
-        .description = "Read part of one dump file by its dump_list path, as text or hex (auto "
-                       "picks text for printable UTF-8). Page with offset / next_offset.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"path", {{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}},
-                           {"offset", {{"type", "integer"}, {"minimum", 0}}},
-                           {"length", {{"type", "integer"}, {"minimum", 1}, {"maximum", 65536}}},
-                           {"format", {{"type", "string"}, {"enum", {"auto", "text", "hex"}}}}}},
-                         {"required", {"path"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = DumpRead,
-    });
-    registry.Add(Tool{
-        .name = "report_list",
-        .title = "List reports",
-        .description = "Crash, svc break, unimplemented function/applet, error, play and user "
-                       "reports the emulator saved as JSON, newest first. Written only while "
-                       "reporting_services is on.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"type", ReportTypeSchema()},
-                           {"since_ms_ago", {{"type", "integer"}, {"minimum", 0}}},
-                           {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = ReportList,
-    });
-    registry.Add(Tool{
-        .name = "report_read",
-        .title = "Read a report",
-        .description = "One saved report as parsed JSON (registers, backtrace, IPC command "
-                       "buffer, error text...), by type and file name from report_list.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"type", ReportTypeSchema()},
-                           {"file", {{"type", "string"}, {"minLength", 6}, {"maxLength", 128}}},
-                           {"max_bytes",
-                            {{"type", "integer"}, {"minimum", 1024}, {"maximum", 4194304}}}}},
-                         {"required", {"type", "file"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = ReportRead,
-    });
-    registry.Add(Tool{
-        .name = "fs_access_log",
-        .title = "FS access log",
-        .description = "Lines of the filesystem access log a game writes via "
-                       "OutputAccessLogToSdCard (needs enable_fs_access_log before boot). Page "
-                       "with since_line = next_line; contains filters.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"since_line", {{"type", "integer"}, {"minimum", 0}}},
-                           {"contains", {{"type", "string"}, {"maxLength", 256}}},
-                           {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 2000}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = FsAccessLog,
-    });
+    registry.Add(MakeTool(
+        "dump_set", "Shader and macro dumping",
+        "Turn dumping of guest shaders (.ash, for nvdisasm), SPIR-V (.spv, Vulkan) "
+        "and GPU macros on or off. Returns the current state and dump directory. "
+        "Dumps happen when shaders compile, so clear the shader cache or reach new "
+        "content; then dump_list / dump_read.",
+        ObjSchema({{"shaders", BoolProp()}, {"spirv", BoolProp()}, {"macros", BoolProp()}}),
+        Flags::kWrite.Idempotent(), DumpSet));
+    registry.Add(MakeTool(
+        "dump_list", "List dump files",
+        "Files in the dump directory (recursive), newest first, with size and age. "
+        "since_ms_ago keeps recent ones (e.g. what the last scene compiled); "
+        "contains filters the path (e.g. a program id or '.spv').",
+        ObjSchema({{"since_ms_ago", IntProp({}, 0)},
+                   {"subdir", StrProp({}, std::nullopt, 512)},
+                   {"contains", StrProp({}, std::nullopt, 256)},
+                   {"limit", LimitProp(1, 1000)}}),
+        Flags::kReadOnly, DumpList));
+    registry.Add(MakeTool(
+        "dump_read", "Read a dump file",
+        "Read part of one dump file by its dump_list path, as text or hex (auto "
+        "picks text for printable UTF-8). Page with offset / next_offset.",
+        ObjSchema({{"path", StrProp({}, 1, 512)},
+                   {"offset", IntProp({}, 0)},
+                   {"length", IntProp({}, 1, 65536)},
+                   {"format", EnumProp({"auto", "text", "hex"})}},
+                  {"path"}),
+        Flags::kReadOnly, DumpRead));
+    registry.Add(MakeTool(
+        "report_list", "List reports",
+        "Crash, svc break, unimplemented function/applet, error, play and user "
+        "reports the emulator saved as JSON, newest first. Written only while "
+        "reporting_services is on.",
+        ObjSchema({{"type", ReportTypeSchema()},
+                   {"since_ms_ago", IntProp({}, 0)},
+                   {"limit", LimitProp(1, 1000)}}),
+        Flags::kReadOnly, ReportList));
+    registry.Add(MakeTool(
+        "report_read", "Read a report",
+        "One saved report as parsed JSON (registers, backtrace, IPC command "
+        "buffer, error text...), by type and file name from report_list.",
+        ObjSchema({{"type", ReportTypeSchema()},
+                   {"file", StrProp({}, 6, 128)},
+                   {"max_bytes", IntProp({}, 1024, 4194304)}},
+                  {"type", "file"}),
+        Flags::kReadOnly, ReportRead));
+    registry.Add(MakeTool(
+        "fs_access_log", "FS access log",
+        "Lines of the filesystem access log a game writes via "
+        "OutputAccessLogToSdCard (needs enable_fs_access_log before boot). Page "
+        "with since_line = next_line; contains filters.",
+        ObjSchema({{"since_line", IntProp({}, 0)},
+                   {"contains", StrProp({}, std::nullopt, 256)},
+                   {"limit", LimitProp(1, 2000)}}),
+        Flags::kReadOnly, FsAccessLog));
 }
 
 } // namespace Mcp

@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
+#include <type_traits>
+
 #include "audio_core/renderer/behavior/behavior_info.h"
 #include "audio_core/renderer/command/command_buffer.h"
 #include "audio_core/renderer/command/command_list_header.h"
@@ -27,6 +30,74 @@ constexpr f32 BiquadParameterFixedScaleQ14 = 16384.0f; // 1 << 14
 [[nodiscard]] inline s16 ToQ14Clamped(f32 v) {
     const f32 scaled = std::clamp(v * BiquadParameterFixedScaleQ14, -32768.0f, 32767.0f);
     return static_cast<s16>(scaled);
+}
+
+template <typename Cmd>
+void PopulateDataSourceCommand(Cmd& cmd, const MemoryPoolInfo& pool, VoiceInfo& voice_info,
+                               const VoiceState& voice_state, const s16 buffer_count,
+                               const s8 channel) {
+    cmd.src_quality = voice_info.src_quality;
+    cmd.output_index = buffer_count + channel;
+    cmd.flags = voice_info.flags & 3;
+    cmd.sample_rate = voice_info.sample_rate;
+    cmd.pitch = voice_info.pitch;
+    if constexpr (!std::is_same_v<Cmd, AdpcmDataSourceVersion1Command>) {
+        cmd.channel_index = channel;
+        cmd.channel_count = voice_info.channel_count;
+    }
+
+    for (u32 i = 0; i < MaxWaveBuffers; i++) {
+        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
+    }
+
+    cmd.voice_state = pool.Translate(CpuAddr(&voice_state), sizeof(VoiceState));
+    if constexpr (std::is_same_v<Cmd, AdpcmDataSourceVersion1Command> ||
+                  std::is_same_v<Cmd, AdpcmDataSourceVersion2Command>) {
+        cmd.data_address = voice_info.data_address.GetReference(true);
+        cmd.data_size = voice_info.data_address.GetSize();
+    }
+}
+
+template <typename Cmd, typename Parameter, typename State>
+bool PopulateChannelEffectCommand(Cmd& cmd, const MemoryPoolInfo& pool, const s16 buffer_offset,
+                                  const Parameter& parameter, const State* state,
+                                  const bool enabled, const CpuAddr workbuffer,
+                                  const bool use_old_channel_mapping,
+                                  const bool disable_on_failure) {
+    if (parameter.channel_count <= 0 ||
+        !IsChannelCountValid(static_cast<u16>(parameter.channel_count))) {
+        if (disable_on_failure) {
+            cmd.enabled = false;
+        }
+        return false;
+    }
+
+    const auto state_buffer{pool.Translate(CpuAddr(state), sizeof(State))};
+    if (!state_buffer) {
+        if (disable_on_failure) {
+            cmd.enabled = false;
+        }
+        return false;
+    }
+
+    for (s16 channel = 0; channel < parameter.channel_count; channel++) {
+        cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
+        cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
+    }
+
+    if (use_old_channel_mapping && parameter.channel_count == 6) {
+        UseOldChannelMapping(cmd.inputs, cmd.outputs);
+    }
+
+    if constexpr (std::is_same_v<Cmd, LightLimiterVersion1Command>) {
+        std::memcpy(&cmd.parameter, &parameter, sizeof(Parameter));
+    } else {
+        cmd.parameter = parameter;
+    }
+    cmd.effect_enabled = enabled;
+    cmd.state = state_buffer;
+    cmd.workbuffer = workbuffer;
+    return true;
 }
 } // namespace
 
@@ -66,21 +137,7 @@ void CommandBuffer::GeneratePcmInt16Version1Command(const s32 node_id,
     auto& cmd{
         GenerateStart<PcmInt16DataSourceVersion1Command, CommandId::DataSourcePcmInt16Version1>(
             node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-    cmd.channel_index = channel;
-    cmd.channel_count = voice_info.channel_count;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool_.Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-
+    PopulateDataSourceCommand(cmd, memory_pool_, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<PcmInt16DataSourceVersion1Command>(cmd);
 }
 
@@ -90,21 +147,7 @@ void CommandBuffer::GeneratePcmInt16Version2Command(const s32 node_id, VoiceInfo
     auto& cmd{
         GenerateStart<PcmInt16DataSourceVersion2Command, CommandId::DataSourcePcmInt16Version2>(
             node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-    cmd.channel_index = channel;
-    cmd.channel_count = voice_info.channel_count;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool->Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-
+    PopulateDataSourceCommand(cmd, *memory_pool, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<PcmInt16DataSourceVersion2Command>(cmd);
 }
 
@@ -116,21 +159,7 @@ void CommandBuffer::GeneratePcmFloatVersion1Command(const s32 node_id,
     auto& cmd{
         GenerateStart<PcmFloatDataSourceVersion1Command, CommandId::DataSourcePcmFloatVersion1>(
             node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-    cmd.channel_index = channel;
-    cmd.channel_count = voice_info.channel_count;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool_.Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-
+    PopulateDataSourceCommand(cmd, memory_pool_, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<PcmFloatDataSourceVersion1Command>(cmd);
 }
 
@@ -140,21 +169,7 @@ void CommandBuffer::GeneratePcmFloatVersion2Command(const s32 node_id, VoiceInfo
     auto& cmd{
         GenerateStart<PcmFloatDataSourceVersion2Command, CommandId::DataSourcePcmFloatVersion2>(
             node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-    cmd.channel_index = channel;
-    cmd.channel_count = voice_info.channel_count;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool->Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-
+    PopulateDataSourceCommand(cmd, *memory_pool, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<PcmFloatDataSourceVersion2Command>(cmd);
 }
 
@@ -165,21 +180,7 @@ void CommandBuffer::GenerateAdpcmVersion1Command(const s32 node_id,
                                                  const s16 buffer_count, const s8 channel) {
     auto& cmd{
         GenerateStart<AdpcmDataSourceVersion1Command, CommandId::DataSourceAdpcmVersion1>(node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool_.Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-    cmd.data_address = voice_info.data_address.GetReference(true);
-    cmd.data_size = voice_info.data_address.GetSize();
-
+    PopulateDataSourceCommand(cmd, memory_pool_, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<AdpcmDataSourceVersion1Command>(cmd);
 }
 
@@ -188,23 +189,7 @@ void CommandBuffer::GenerateAdpcmVersion2Command(const s32 node_id, VoiceInfo& v
                                                  const s16 buffer_count, const s8 channel) {
     auto& cmd{
         GenerateStart<AdpcmDataSourceVersion2Command, CommandId::DataSourceAdpcmVersion2>(node_id)};
-
-    cmd.src_quality = voice_info.src_quality;
-    cmd.output_index = buffer_count + channel;
-    cmd.flags = voice_info.flags & 3;
-    cmd.sample_rate = voice_info.sample_rate;
-    cmd.pitch = voice_info.pitch;
-    cmd.channel_index = channel;
-    cmd.channel_count = voice_info.channel_count;
-
-    for (u32 i = 0; i < MaxWaveBuffers; i++) {
-        voice_info.wavebuffers[i].Copy(cmd.wave_buffers[i]);
-    }
-
-    cmd.voice_state = memory_pool->Translate(CpuAddr(&voice_state), sizeof(VoiceState));
-    cmd.data_address = voice_info.data_address.GetReference(true);
-    cmd.data_size = voice_info.data_address.GetSize();
-
+    PopulateDataSourceCommand(cmd, *memory_pool, voice_info, voice_state, buffer_count, channel);
     GenerateEnd<AdpcmDataSourceVersion2Command>(cmd);
 }
 
@@ -401,26 +386,10 @@ void CommandBuffer::GenerateDelayCommand(const s32 node_id, EffectInfoBase& effe
 
     const auto& parameter{
         *reinterpret_cast<DelayInfo::ParameterVersion1*>(effect_info.GetParameter())};
-    const auto state{effect_info.GetStateBuffer()};
-
-    if (IsChannelCountValid(parameter.channel_count)) {
-        const auto state_buffer{memory_pool->Translate(CpuAddr(state), sizeof(DelayInfo::State))};
-        if (state_buffer) {
-            for (s16 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-
-            if (!behavior->IsDelayChannelMappingChanged() && parameter.channel_count == 6) {
-                UseOldChannelMapping(cmd.inputs, cmd.outputs);
-            }
-
-            cmd.parameter = parameter;
-            cmd.effect_enabled = effect_info.IsEnabled();
-            cmd.state = state_buffer;
-            cmd.workbuffer = effect_info.GetWorkbuffer(-1);
-        }
-    }
+    const auto state{reinterpret_cast<const DelayInfo::State*>(effect_info.GetStateBuffer())};
+    PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, state,
+                                 effect_info.IsEnabled(), effect_info.GetWorkbuffer(-1),
+                                 !behavior->IsDelayChannelMappingChanged(), false);
 
     GenerateEnd<DelayCommand>(cmd);
 }
@@ -595,26 +564,11 @@ void CommandBuffer::GenerateReverbCommand(const s32 node_id, EffectInfoBase& eff
 
     const auto& parameter{
         *reinterpret_cast<ReverbInfo::ParameterVersion2*>(effect_info.GetParameter())};
-    const auto state{effect_info.GetStateBuffer()};
-
-    if (IsChannelCountValid(parameter.channel_count)) {
-        const auto state_buffer{memory_pool->Translate(CpuAddr(state), sizeof(ReverbInfo::State))};
-        if (state_buffer) {
-            for (s16 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-
-            if (!behavior->IsReverbChannelMappingChanged() && parameter.channel_count == 6) {
-                UseOldChannelMapping(cmd.inputs, cmd.outputs);
-            }
-
-            cmd.parameter = parameter;
-            cmd.effect_enabled = effect_info.IsEnabled();
-            cmd.state = state_buffer;
-            cmd.workbuffer = effect_info.GetWorkbuffer(-1);
-            cmd.long_size_pre_delay_supported = long_size_pre_delay_supported;
-        }
+    const auto state{reinterpret_cast<const ReverbInfo::State*>(effect_info.GetStateBuffer())};
+    if (PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, state,
+                                     effect_info.IsEnabled(), effect_info.GetWorkbuffer(-1),
+                                     !behavior->IsReverbChannelMappingChanged(), false)) {
+        cmd.long_size_pre_delay_supported = long_size_pre_delay_supported;
     }
 
     GenerateEnd<ReverbCommand>(cmd);
@@ -626,27 +580,10 @@ void CommandBuffer::GenerateI3dl2ReverbCommand(const s32 node_id, EffectInfoBase
 
     const auto& parameter{
         *reinterpret_cast<I3dl2ReverbInfo::ParameterVersion1*>(effect_info.GetParameter())};
-    const auto state{effect_info.GetStateBuffer()};
-
-    if (IsChannelCountValid(parameter.channel_count)) {
-        const auto state_buffer{
-            memory_pool->Translate(CpuAddr(state), sizeof(I3dl2ReverbInfo::State))};
-        if (state_buffer) {
-            for (s16 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-
-            if (!behavior->IsI3dl2ReverbChannelMappingChanged() && parameter.channel_count == 6) {
-                UseOldChannelMapping(cmd.inputs, cmd.outputs);
-            }
-
-            cmd.parameter = parameter;
-            cmd.effect_enabled = effect_info.IsEnabled();
-            cmd.state = state_buffer;
-            cmd.workbuffer = effect_info.GetWorkbuffer(-1);
-        }
-    }
+    const auto state{reinterpret_cast<const I3dl2ReverbInfo::State*>(effect_info.GetStateBuffer())};
+    PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, state,
+                                 effect_info.IsEnabled(), effect_info.GetWorkbuffer(-1),
+                                 !behavior->IsI3dl2ReverbChannelMappingChanged(), false);
 
     GenerateEnd<I3dl2ReverbCommand>(cmd);
 }
@@ -692,27 +629,8 @@ void CommandBuffer::GenerateLightLimiterCommand(
     const LightLimiterInfo::ParameterVersion1& parameter, const LightLimiterInfo::State& state,
     const bool enabled, const CpuAddr workbuffer) {
     auto& cmd{GenerateStart<LightLimiterVersion1Command, CommandId::LightLimiterVersion1>(node_id)};
-
-    if (IsChannelCountValid(parameter.channel_count)) {
-        const auto state_buffer{
-            memory_pool->Translate(CpuAddr(&state), sizeof(LightLimiterInfo::State))};
-        if (state_buffer) {
-            for (s8 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-
-            std::memcpy(&cmd.parameter, &parameter, sizeof(LightLimiterInfo::ParameterVersion1));
-            cmd.effect_enabled = enabled;
-            cmd.state = state_buffer;
-            cmd.workbuffer = workbuffer;
-        } else {
-            cmd.enabled = false;
-        }
-    } else {
-        cmd.enabled = false;
-    }
-
+    PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, &state, enabled,
+                                 workbuffer, false, true);
     GenerateEnd<LightLimiterVersion1Command>(cmd);
 }
 
@@ -722,32 +640,15 @@ void CommandBuffer::GenerateLightLimiterCommand(
     const LightLimiterInfo::StatisticsInternal& statistics, const LightLimiterInfo::State& state,
     const bool enabled, const CpuAddr workbuffer) {
     auto& cmd{GenerateStart<LightLimiterVersion2Command, CommandId::LightLimiterVersion2>(node_id)};
-    if (IsChannelCountValid(parameter.channel_count)) {
-        const auto state_buffer{
-            memory_pool->Translate(CpuAddr(&state), sizeof(LightLimiterInfo::State))};
-        if (state_buffer) {
-            for (s8 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-
-            cmd.parameter = parameter;
-            cmd.effect_enabled = enabled;
-            cmd.state = state_buffer;
-            if (cmd.parameter.statistics_enabled) {
-                cmd.result_state = memory_pool->Translate(
-                    CpuAddr(&statistics), sizeof(LightLimiterInfo::StatisticsInternal));
-            } else {
-                cmd.result_state = 0;
-            }
-            cmd.workbuffer = workbuffer;
+    if (PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, &state, enabled,
+                                     workbuffer, false, true)) {
+        if (cmd.parameter.statistics_enabled) {
+            cmd.result_state = memory_pool->Translate(
+                CpuAddr(&statistics), sizeof(LightLimiterInfo::StatisticsInternal));
         } else {
-            cmd.enabled = false;
+            cmd.result_state = 0;
         }
-    } else {
-        cmd.enabled = false;
     }
-
     GenerateEnd<LightLimiterVersion2Command>(cmd);
 }
 
@@ -808,25 +709,9 @@ void CommandBuffer::GenerateCompressorCommand(s16 buffer_offset, EffectInfoBase&
     auto& parameter{
         *reinterpret_cast<CompressorInfo::ParameterVersion2*>(effect_info.GetParameter())};
     auto state{reinterpret_cast<CompressorInfo::State*>(effect_info.GetStateBuffer())};
-
-    if (parameter.channel_count > 0 &&
-        IsChannelCountValid(static_cast<u16>(parameter.channel_count))) {
-        auto state_buffer{memory_pool->Translate(CpuAddr(state), sizeof(CompressorInfo::State))};
-        if (state_buffer) {
-            for (s16 channel = 0; channel < parameter.channel_count; channel++) {
-                cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
-                cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
-            }
-            cmd.parameter = parameter;
-            cmd.state = state_buffer;
-            cmd.workbuffer = effect_info.GetWorkbuffer(-1);
-            cmd.effect_enabled = effect_info.IsEnabled();
-        } else {
-            cmd.enabled = false;
-        }
-    } else {
-        cmd.enabled = false;
-    }
+    PopulateChannelEffectCommand(cmd, *memory_pool, buffer_offset, parameter, state,
+                                 effect_info.IsEnabled(), effect_info.GetWorkbuffer(-1), false,
+                                 true);
 
     GenerateEnd<CompressorCommand>(cmd);
 }

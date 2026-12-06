@@ -36,6 +36,14 @@ struct Frontend {
     frame: FrameDrawList,
 }
 
+unsafe fn frontend_ref<'a>(app: *const c_void) -> Option<&'a Frontend> {
+    unsafe { app.cast::<Frontend>().as_ref() }
+}
+
+unsafe fn frontend_mut<'a>(app: *mut c_void) -> Option<&'a mut Frontend> {
+    unsafe { app.cast::<Frontend>().as_mut() }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn eglantine_android_create() -> *mut c_void {
     Box::into_raw(Box::new(Frontend::default())).cast()
@@ -89,7 +97,7 @@ pub extern "C" fn eglantine_android_launch_label() -> *const c_char {
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_status(app: *const c_void) -> *const c_char {
-    unsafe { app.cast::<Frontend>().as_ref() }
+    unsafe { frontend_ref(app) }
         .map_or(c"Android frontend is unavailable.", |frontend| frontend.app.status())
         .as_ptr()
 }
@@ -98,7 +106,7 @@ pub unsafe extern "C" fn eglantine_android_status(app: *const c_void) -> *const 
 /// `app` must be null or a live handle. `path` may be null or a readable NUL-terminated UTF-8 path.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_set_storage_dir(app: *mut c_void, path: *const c_char) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     if let Some(path) = unsafe { optional_cstr(path) } {
@@ -110,7 +118,7 @@ pub unsafe extern "C" fn eglantine_android_set_storage_dir(app: *mut c_void, pat
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_set_has_prod_keys(app: *mut c_void, has_keys: bool) {
-    if let Some(frontend) = unsafe { app.cast::<Frontend>().as_mut() } {
+    if let Some(frontend) = unsafe { frontend_mut(app) } {
         frontend.app.set_has_prod_keys(has_keys);
     }
 }
@@ -119,7 +127,7 @@ pub unsafe extern "C" fn eglantine_android_set_has_prod_keys(app: *mut c_void, h
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_set_suspended(app: *mut c_void, suspended: bool) {
-    if let Some(frontend) = unsafe { app.cast::<Frontend>().as_mut() } {
+    if let Some(frontend) = unsafe { frontend_mut(app) } {
         frontend.app.set_suspended(suspended);
     }
 }
@@ -128,14 +136,14 @@ pub unsafe extern "C" fn eglantine_android_set_suspended(app: *mut c_void, suspe
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_begin_selection(app: *mut c_void) -> bool {
-    unsafe { app.cast::<Frontend>().as_mut() }.is_some_and(|frontend| frontend.app.begin_selection())
+    unsafe { frontend_mut(app) }.is_some_and(|frontend| frontend.app.begin_selection())
 }
 
 /// # Safety
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_begin_folder_selection(app: *mut c_void) -> bool {
-    unsafe { app.cast::<Frontend>().as_mut() }
+    unsafe { frontend_mut(app) }
         .is_some_and(|frontend| frontend.app.begin_folder_selection())
 }
 
@@ -143,7 +151,7 @@ pub unsafe extern "C" fn eglantine_android_begin_folder_selection(app: *mut c_vo
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_begin_keys_selection(app: *mut c_void) -> bool {
-    unsafe { app.cast::<Frontend>().as_mut() }
+    unsafe { frontend_mut(app) }
         .is_some_and(|frontend| frontend.app.begin_keys_selection())
 }
 
@@ -151,7 +159,7 @@ pub unsafe extern "C" fn eglantine_android_begin_keys_selection(app: *mut c_void
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_begin_driver_selection(app: *mut c_void) -> bool {
-    unsafe { app.cast::<Frontend>().as_mut() }
+    unsafe { frontend_mut(app) }
         .is_some_and(|frontend| frontend.app.begin_driver_selection())
 }
 
@@ -164,7 +172,7 @@ pub unsafe extern "C" fn eglantine_android_set_settings(
     settings: SettingsSnapshot,
     driver_name: *const c_char,
 ) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     frontend
@@ -176,7 +184,7 @@ pub unsafe extern "C" fn eglantine_android_set_settings(
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_get_settings(app: *const c_void) -> SettingsSnapshot {
-    unsafe { app.cast::<Frontend>().as_ref() }
+    unsafe { frontend_ref(app) }
         .map_or_else(SettingsSnapshot::default, |frontend| frontend.app.settings())
 }
 
@@ -189,7 +197,7 @@ pub unsafe extern "C" fn eglantine_android_driver_install_result(
     error: *const c_char,
     driver_name: *const c_char,
 ) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     frontend.app.driver_install_result(
@@ -202,14 +210,14 @@ pub unsafe extern "C" fn eglantine_android_driver_install_result(
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_game_count(app: *const c_void) -> usize {
-    unsafe { app.cast::<Frontend>().as_ref() }.map_or(0, |frontend| frontend.app.games().len())
+    unsafe { frontend_ref(app) }.map_or(0, |frontend| frontend.app.games().len())
 }
 
 /// # Safety
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_can_launch(app: *const c_void) -> bool {
-    unsafe { app.cast::<Frontend>().as_ref() }.is_some_and(|frontend| frontend.app.can_launch())
+    unsafe { frontend_ref(app) }.is_some_and(|frontend| frontend.app.can_launch())
 }
 
 /// The returned URI belongs to the app and remains valid until it is mutated or destroyed.
@@ -218,7 +226,7 @@ pub unsafe extern "C" fn eglantine_android_can_launch(app: *const c_void) -> boo
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_begin_launch(app: *mut c_void) -> *const c_char {
-    unsafe { app.cast::<Frontend>().as_mut() }
+    unsafe { frontend_mut(app) }
         .and_then(|frontend| frontend.app.begin_launch())
         .map_or(ptr::null(), CStr::as_ptr)
 }
@@ -229,7 +237,7 @@ pub unsafe extern "C" fn eglantine_android_begin_launch(app: *mut c_void) -> *co
 /// the app state and valid for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_launch_result(app: *mut c_void, error: *const c_char) {
-    if let Some(frontend) = unsafe { app.cast::<Frontend>().as_mut() } {
+    if let Some(frontend) = unsafe { frontend_mut(app) } {
         frontend.app.launch_result(unsafe { lifecycle_error(error) });
     }
 }
@@ -240,7 +248,7 @@ pub unsafe extern "C" fn eglantine_android_launch_result(app: *mut c_void, error
 /// the app state and valid for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_session_ended(app: *mut c_void, error: *const c_char) {
-    if let Some(frontend) = unsafe { app.cast::<Frontend>().as_mut() } {
+    if let Some(frontend) = unsafe { frontend_mut(app) } {
         frontend.app.session_ended(unsafe { lifecycle_error(error) });
     }
 }
@@ -269,7 +277,7 @@ pub unsafe extern "C" fn eglantine_android_select_result(
     status: c_int,
     detail: *const c_char,
 ) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     let result = match status {
@@ -298,7 +306,7 @@ pub unsafe extern "C" fn eglantine_android_folder_scan_result(
     game_count: usize,
     error: *const c_char,
 ) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     let tree = unsafe { optional_cstr(tree_uri) };
@@ -325,7 +333,7 @@ pub unsafe extern "C" fn eglantine_android_keys_install_result(
     error: *const c_char,
     has_keys: bool,
 ) {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return;
     };
     frontend
@@ -337,7 +345,7 @@ pub unsafe extern "C" fn eglantine_android_keys_install_result(
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_pointer_up(app: *mut c_void, x: f32, y: f32) -> i32 {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         return 0;
     };
     ui::handle_pointer_up(&mut frontend.app, x, y)
@@ -360,7 +368,7 @@ pub unsafe extern "C" fn eglantine_android_build_draw_list(
     app: *mut c_void,
     out_cmds: *mut *const DrawCmd,
 ) -> usize {
-    let Some(frontend) = (unsafe { app.cast::<Frontend>().as_mut() }) else {
+    let Some(frontend) = (unsafe { frontend_mut(app) }) else {
         if !out_cmds.is_null() {
             unsafe { *out_cmds = ptr::null() };
         }
@@ -388,8 +396,8 @@ pub unsafe extern "C" fn eglantine_android_overlay_touch_down(
     norm_x: f32,
     norm_y: f32,
 ) -> OverlayEvent {
-    unsafe { app.cast::<Frontend>().as_mut() }
-        .map_or_else(default_overlay_event, |frontend| {
+    unsafe { frontend_mut(app) }
+        .map_or_else(OverlayEvent::passthrough, |frontend| {
             frontend.app.overlay_mut().touch_down(finger_id, norm_x, norm_y)
         })
 }
@@ -403,8 +411,8 @@ pub unsafe extern "C" fn eglantine_android_overlay_touch_move(
     norm_x: f32,
     norm_y: f32,
 ) -> OverlayEvent {
-    unsafe { app.cast::<Frontend>().as_mut() }
-        .map_or_else(default_overlay_event, |frontend| {
+    unsafe { frontend_mut(app) }
+        .map_or_else(OverlayEvent::passthrough, |frontend| {
             frontend.app.overlay_mut().touch_move(finger_id, norm_x, norm_y)
         })
 }
@@ -416,8 +424,8 @@ pub unsafe extern "C" fn eglantine_android_overlay_touch_up(
     app: *mut c_void,
     finger_id: i64,
 ) -> OverlayEvent {
-    unsafe { app.cast::<Frontend>().as_mut() }
-        .map_or_else(default_overlay_event, |frontend| {
+    unsafe { frontend_mut(app) }
+        .map_or_else(OverlayEvent::passthrough, |frontend| {
             frontend.app.overlay_mut().touch_up(finger_id)
         })
 }
@@ -429,7 +437,7 @@ pub unsafe extern "C" fn eglantine_android_overlay_set_controller_active(
     app: *mut c_void,
     active: bool,
 ) -> bool {
-    unsafe { app.cast::<Frontend>().as_mut() }
+    unsafe { frontend_mut(app) }
         .is_some_and(|frontend| frontend.app.overlay_mut().set_controller_active(active))
 }
 
@@ -437,19 +445,8 @@ pub unsafe extern "C" fn eglantine_android_overlay_set_controller_active(
 /// `app` must be null or a live handle. A live handle may only be used on its owning thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglantine_android_overlay_reset(app: *mut c_void) {
-    if let Some(frontend) = unsafe { app.cast::<Frontend>().as_mut() } {
+    if let Some(frontend) = unsafe { frontend_mut(app) } {
         frontend.app.overlay_mut().reset_touches();
-    }
-}
-
-const fn default_overlay_event() -> OverlayEvent {
-    OverlayEvent {
-        kind: 0,
-        consumed: false,
-        id: 0,
-        pressed: false,
-        x: 0.0,
-        y: 0.0,
     }
 }
 

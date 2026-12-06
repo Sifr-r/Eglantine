@@ -17,94 +17,94 @@ set(GLSL_INCLUDES
 )
 
 set(SHADER_FILES
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_vertex_repack.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/astc_decoder.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/bc_encoder.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_float.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_srgb_to_linear.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_square.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/block_linear_unswizzle_2d.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_plain_unswizzle.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_msaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_depth.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_depth_msaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/blit_depth_stencil_msaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/block_linear_unswizzle_3d.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/block_linear_unswizzle_3d_bcn.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_abgr8_to_d24s8.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_abgr8_to_d32f.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_d32f_to_abgr8.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_d24s8_to_abgr8.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_depth_to_float.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_float_to_depth.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_msaa_to_non_msaa.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_msaa_to_non_msaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_msaa_to_non_msaa_depth.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_msaa_to_non_msaa_depth_stencil.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_non_msaa_to_msaa.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_non_msaa_to_msaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_non_msaa_to_msaa_depth.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_non_msaa_to_msaa_depth_stencil.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/convert_s8d24_to_abgr8.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/full_screen_triangle.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/fxaa.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/fxaa.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_convert_s8d24.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_copy_bc4.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_fidelityfx_fsr.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_fidelityfx_fsr_easu.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_fidelityfx_fsr_rcas.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_lmem_warmup.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_present.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_present.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_present_scaleforce.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/opengl_smaa.glsl
-    ${CMAKE_CURRENT_SOURCE_DIR}/pitch_unswizzle.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_area.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_bicubic.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_zero_tangent.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_bspline.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_mitchell.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_gaussian.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_lanczos.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_spline1.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/present_mmpx.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_sum.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_sum_nosubgroups.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/resolve_conditional_render.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_edge_detection.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_edge_detection.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_blending_weight_calculation.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_blending_weight_calculation.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_neighborhood_blending.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/smaa_neighborhood_blending.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/temporal_sharpen.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/temporal_upscale.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_blit_depth_stencil.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_color_clear.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_color_clear.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_depthstencil_clear.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_fidelityfx_fsr.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_fidelityfx_fsr_easu_fp16.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_fidelityfx_fsr_easu_fp32.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_fidelityfx_fsr_rcas_fp16.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_fidelityfx_fsr_rcas_fp32.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_present.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_present.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_present_scaleforce_fp16.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_present_scaleforce_fp32.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_quad_indexed.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_turbo_mode.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_uint8.comp
+    vulkan_vertex_repack.comp
+    astc_decoder.comp
+    bc_encoder.comp
+    blit_color_float.frag
+    blit_color_srgb_to_linear.frag
+    blit_color_square.frag
+    block_linear_unswizzle_2d.comp
+    vulkan_plain_unswizzle.comp
+    blit_color_msaa.frag
+    blit_depth.frag
+    blit_depth_msaa.frag
+    blit_depth_stencil_msaa.frag
+    block_linear_unswizzle_3d.comp
+    block_linear_unswizzle_3d_bcn.comp
+    convert_abgr8_to_d24s8.frag
+    convert_abgr8_to_d32f.frag
+    convert_d32f_to_abgr8.frag
+    convert_d24s8_to_abgr8.frag
+    convert_depth_to_float.frag
+    convert_float_to_depth.frag
+    convert_msaa_to_non_msaa.comp
+    convert_msaa_to_non_msaa.frag
+    convert_msaa_to_non_msaa_depth.frag
+    convert_msaa_to_non_msaa_depth_stencil.frag
+    convert_non_msaa_to_msaa.comp
+    convert_non_msaa_to_msaa.frag
+    convert_non_msaa_to_msaa_depth.frag
+    convert_non_msaa_to_msaa_depth_stencil.frag
+    convert_s8d24_to_abgr8.frag
+    full_screen_triangle.vert
+    fxaa.frag
+    fxaa.vert
+    opengl_convert_s8d24.comp
+    opengl_copy_bc4.comp
+    opengl_fidelityfx_fsr.frag
+    opengl_fidelityfx_fsr_easu.frag
+    opengl_fidelityfx_fsr_rcas.frag
+    opengl_lmem_warmup.comp
+    opengl_present.frag
+    opengl_present.vert
+    opengl_present_scaleforce.frag
+    opengl_smaa.glsl
+    pitch_unswizzle.comp
+    present_area.frag
+    present_bicubic.frag
+    present_zero_tangent.frag
+    present_bspline.frag
+    present_mitchell.frag
+    present_gaussian.frag
+    present_lanczos.frag
+    present_spline1.frag
+    present_mmpx.frag
+    queries_prefix_scan_sum.comp
+    queries_prefix_scan_sum_nosubgroups.comp
+    resolve_conditional_render.comp
+    smaa_edge_detection.vert
+    smaa_edge_detection.frag
+    smaa_blending_weight_calculation.vert
+    smaa_blending_weight_calculation.frag
+    smaa_neighborhood_blending.vert
+    smaa_neighborhood_blending.frag
+    temporal_sharpen.frag
+    temporal_upscale.frag
+    vulkan_blit_depth_stencil.frag
+    vulkan_color_clear.frag
+    vulkan_color_clear.vert
+    vulkan_depthstencil_clear.frag
+    vulkan_fidelityfx_fsr.vert
+    vulkan_fidelityfx_fsr_easu_fp16.frag
+    vulkan_fidelityfx_fsr_easu_fp32.frag
+    vulkan_fidelityfx_fsr_rcas_fp16.frag
+    vulkan_fidelityfx_fsr_rcas_fp32.frag
+    vulkan_present.frag
+    vulkan_present.vert
+    vulkan_present_scaleforce_fp16.frag
+    vulkan_present_scaleforce_fp32.frag
+    vulkan_quad_indexed.comp
+    vulkan_turbo_mode.comp
+    vulkan_uint8.comp
 
     # Snapdragon Game Super Resolution
-    ${CMAKE_CURRENT_SOURCE_DIR}/sgsr1_shader.vert
-    ${CMAKE_CURRENT_SOURCE_DIR}/sgsr1_shader_mobile.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/sgsr1_shader_mobile_edge_direction.frag
-    ${CMAKE_CURRENT_SOURCE_DIR}/fsr3_optical_flow.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/fsr3_frame_interpolation.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/dlss_network_probe.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/camera_motion_vectors.comp
+    sgsr1_shader.vert
+    sgsr1_shader_mobile.frag
+    sgsr1_shader_mobile_edge_direction.frag
+    fsr3_optical_flow.comp
+    fsr3_frame_interpolation.comp
+    dlss_network_probe.comp
+    camera_motion_vectors.comp
 )
 
 if (HAIKUOS)
@@ -147,38 +147,57 @@ if (NOT GLSLANG_ERROR STREQUAL "")
     set(QUIET_FLAG "")
 endif()
 
+function(add_string_shader_header out_list source_file)
+    get_filename_component(filename "${source_file}" NAME)
+    string(REPLACE "." "_" shader_name "${filename}")
+    set(header_file "${SHADER_DIR}/${shader_name}.h")
+    add_custom_command(
+        OUTPUT
+            "${header_file}"
+        COMMAND
+            ${CMAKE_COMMAND} -P "${HEADER_GENERATOR}" "${source_file}" "${header_file}" "${INPUT_FILE}"
+        MAIN_DEPENDENCY
+            "${source_file}"
+        DEPENDS
+            "${INPUT_FILE}"
+            # HEADER_GENERATOR should be included here but msbuild seems to assume it's always modified
+    )
+    set(${out_list} ${${out_list}} "${header_file}" PARENT_SCOPE)
+endfunction()
+
+function(add_spirv_shader_header out_list source_file output_name)
+    cmake_parse_arguments(ARG "" "" "FLAGS;DEPENDS" ${ARGN})
+
+    string(TOUPPER "${output_name}_SPV" spirv_variable_name)
+    set(spirv_header_file "${SHADER_DIR}/${output_name}_spv.h")
+    add_custom_command(
+        OUTPUT
+            "${spirv_header_file}"
+        COMMAND
+            ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} ${ARG_FLAGS}
+            --variable-name ${spirv_variable_name} -o "${spirv_header_file}" "${source_file}"
+            --target-env ${SPIR_V_VERSION}
+        MAIN_DEPENDENCY
+            "${source_file}"
+        DEPENDS
+            ${ARG_DEPENDS}
+    )
+    set(${out_list} ${${out_list}} "${spirv_header_file}" PARENT_SCOPE)
+endfunction()
+
 foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
-    get_filename_component(FILENAME ${SOURCE_FILE} NAME)
-    string(REPLACE "." "_" SHADER_NAME ${FILENAME})
+    set(ABS_SOURCE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_FILE}")
+    get_filename_component(FILENAME "${ABS_SOURCE_FILE}" NAME)
+    string(REPLACE "." "_" SHADER_NAME "${FILENAME}")
     # Skip generating source headers on Vulkan exclusive files
     if (NOT ${FILENAME} MATCHES "vulkan.*")
-        set(SOURCE_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}.h)
-        add_custom_command(
-            OUTPUT
-                ${SOURCE_HEADER_FILE}
-            COMMAND
-                ${CMAKE_COMMAND} -P ${HEADER_GENERATOR} ${SOURCE_FILE} ${SOURCE_HEADER_FILE} ${INPUT_FILE}
-            MAIN_DEPENDENCY
-                ${SOURCE_FILE}
-            DEPENDS
-                ${INPUT_FILE}
-                # HEADER_GENERATOR should be included here but msbuild seems to assume it's always modified
-        )
-        set(SHADER_HEADERS ${SHADER_HEADERS} ${SOURCE_HEADER_FILE})
+        add_string_shader_header(SHADER_HEADERS "${ABS_SOURCE_FILE}")
     endif()
     # Skip compiling to SPIR-V OpenGL exclusive files
     if (NOT ${FILENAME} MATCHES "opengl.*")
-        string(TOUPPER ${SHADER_NAME}_SPV SPIRV_VARIABLE_NAME)
-        set(SPIRV_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}_spv.h)
-        add_custom_command(
-            OUTPUT
-                ${SPIRV_HEADER_FILE}
-            COMMAND
-                ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS} --variable-name ${SPIRV_VARIABLE_NAME} -o ${SPIRV_HEADER_FILE} ${SOURCE_FILE} --target-env ${SPIR_V_VERSION}
-            MAIN_DEPENDENCY
-                ${SOURCE_FILE}
+        add_spirv_shader_header(SHADER_HEADERS "${ABS_SOURCE_FILE}" "${SHADER_NAME}"
+            FLAGS -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS}
         )
-        set(SHADER_HEADERS ${SHADER_HEADERS} ${SPIRV_HEADER_FILE})
     endif()
 endforeach()
 
@@ -204,20 +223,13 @@ foreach(VARIANT IN ITEMS ${SHADER_TYPE_VARIANTS})
     string(REPLACE "." "" VARIANT_EXT ${VARIANT_EXT})
     set(VARIANT_NAME ${VARIANT_STEM}_${VARIANT_SUFFIX}_${VARIANT_EXT})
 
-    string(TOUPPER ${VARIANT_NAME}_SPV VARIANT_VARIABLE_NAME)
-    set(VARIANT_HEADER_FILE ${SHADER_DIR}/${VARIANT_NAME}_spv.h)
-    add_custom_command(
-        OUTPUT
-            ${VARIANT_HEADER_FILE}
-        COMMAND
-            ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS}
-            -DSAMPLER_TYPE=${VARIANT_SAMPLER} -DTEXEL_TYPE=${VARIANT_TEXEL}
-            --variable-name ${VARIANT_VARIABLE_NAME} -o ${VARIANT_HEADER_FILE} ${VARIANT_SOURCE}
-            --target-env ${SPIR_V_VERSION}
-        MAIN_DEPENDENCY
-            ${VARIANT_SOURCE}
+    add_spirv_shader_header(SHADER_HEADERS "${VARIANT_SOURCE}" "${VARIANT_NAME}"
+        FLAGS
+            -I"${FIDELITYFX_INCLUDE_DIR}"
+            ${GLSL_FLAGS}
+            -DSAMPLER_TYPE=${VARIANT_SAMPLER}
+            -DTEXEL_TYPE=${VARIANT_TEXEL}
     )
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${VARIANT_HEADER_FILE})
 endforeach()
 
 # AMD FidelityFX Super Resolution 3.1 upscaler (externals/FidelityFX-SDK, unmodified): the SDK's
@@ -267,41 +279,19 @@ foreach(VARIANT IN ITEMS ${FSR3_VARIANTS})
         list(APPEND FSR3_DEFINE -DFFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=0)
     endif()
     set(FSR3_SOURCE ${FSR3_PASS_DIR}/ffx_fsr3upscaler_${FSR3_PASS}_pass.glsl)
-    string(TOUPPER fsr3_upscaler_${FSR3_NAME}_comp_spv FSR3_VARIABLE_NAME)
-    set(FSR3_HEADER_FILE ${SHADER_DIR}/fsr3_upscaler_${FSR3_NAME}_comp_spv.h)
-    add_custom_command(
-        OUTPUT
-            ${FSR3_HEADER_FILE}
-        COMMAND
-            ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -S comp -I"${FSR3_GPU_DIR}"
-            -I"${FSR3_GPU_DIR}/fsr3upscaler" ${FSR3_FLAGS} ${FSR3_DEFINE}
-            --variable-name ${FSR3_VARIABLE_NAME} -o ${FSR3_HEADER_FILE} ${FSR3_SOURCE}
-            --target-env ${SPIR_V_VERSION}
-        MAIN_DEPENDENCY
-            ${FSR3_SOURCE}
-        DEPENDS
-            ${FSR3_GPU_FILES}
+    add_spirv_shader_header(SHADER_HEADERS "${FSR3_SOURCE}" "fsr3_upscaler_${FSR3_NAME}_comp"
+        FLAGS
+            -S comp
+            -I"${FSR3_GPU_DIR}"
+            -I"${FSR3_GPU_DIR}/fsr3upscaler"
+            ${FSR3_FLAGS}
+            ${FSR3_DEFINE}
+        DEPENDS ${FSR3_GPU_FILES}
     )
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${FSR3_HEADER_FILE})
 endforeach()
 
 foreach(FILEPATH IN ITEMS ${FIDELITYFX_FILES})
-    get_filename_component(FILENAME ${FILEPATH} NAME)
-    string(REPLACE "." "_" HEADER_NAME ${FILENAME})
-    set(SOURCE_FILE ${FILEPATH})
-    set(SOURCE_HEADER_FILE ${SHADER_DIR}/${HEADER_NAME}.h)
-    add_custom_command(
-        OUTPUT
-            ${SOURCE_HEADER_FILE}
-        COMMAND
-            ${CMAKE_COMMAND} -P ${HEADER_GENERATOR} ${SOURCE_FILE} ${SOURCE_HEADER_FILE} ${INPUT_FILE}
-        MAIN_DEPENDENCY
-            ${SOURCE_FILE}
-        DEPENDS
-            ${INPUT_FILE}
-            # HEADER_GENERATOR should be included here but msbuild seems to assume it's always modified
-    )
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${SOURCE_HEADER_FILE})
+    add_string_shader_header(SHADER_HEADERS "${FILEPATH}")
 endforeach()
 
 set(SHADER_SOURCES ${SHADER_FILES})

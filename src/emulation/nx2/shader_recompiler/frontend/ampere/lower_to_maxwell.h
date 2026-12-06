@@ -172,36 +172,24 @@ inline std::optional<bool> CollectTextureOperands(const Instruction& input, u32 
         if (dimension == 6 || mask == 0) return false;
         EmitTextureDestOperands(input, static_cast<u32>(std::popcount(mask)),
                                 input.Bits(79, 1) != 0, operand);
-        constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
-        const u32 coordinates = coordinate_count[dimension];
-        const u32 lod = input.Bits(87, 3);
-        const bool has_lod = lod == 2 || lod == 3 || lod == 6 || lod == 7;
-        const u32 handle_slot = opcode == 0x361 ? 1U : 0U;
-        const u32 count = coordinates + handle_slot + (has_lod ? 1U : 0U) +
-                          (input.Bits(76, 1) != 0 ? 1U : 0U) +
-                          (input.Bits(78, 1) != 0 ? 1U : 0U);
-        const u32 in_a = opcode == 0x361 && !input.Bits(60, 1) ? coordinates
-                       : count <= 4                             ? (count + 1) / 2
-                       : opcode == 0x361                        ? coordinates
-                                                                : 4U;
-        operand(24, in_a);
-        if (count > in_a && input.Bits(32, 8) != 255) operand(32, count - in_a);
+        const auto layout = DecodeTexLayout(input, opcode);
+        operand(24, layout.in_a);
+        if (layout.count > layout.in_a && input.Bits(32, 8) != 255) {
+            operand(32, layout.count - layout.in_a);
+        }
         return true;
     }
     case 0xb63: case 0xf63: {
-        const u32 dimension = input.Bits(61, 3);
         const u32 mask = input.Bits(72, 4);
-        const u32 offset_mode = input.Bits(76, 2);
-        if ((dimension != 1 && dimension != 5) || offset_mode == 3 || mask == 0) return false;
-        const bool depth = input.Bits(78, 1) != 0;
-        const u32 coordinates = dimension == 5 ? 3U : 2U;
-        const u32 meta = (offset_mode == 1 ? 1U : offset_mode == 2 ? 2U : 0U) + (depth ? 1U : 0U);
-        const u32 in_a = meta ? coordinates : (coordinates + 1) / 2;
-        const u32 in_b = meta ? meta : coordinates - in_a;
+        const auto layout = DecodeTld4Layout(input);
+        if ((layout.dimension != 1 && layout.dimension != 5) || layout.offset_mode == 3 ||
+            mask == 0) {
+            return false;
+        }
         EmitTextureDestOperands(input, static_cast<u32>(std::popcount(mask)),
                                 input.Bits(79, 2) == 1, operand);
-        operand(24, in_a);
-        if (in_b > 0 && input.Bits(32, 8) != 255) operand(32, in_b);
+        operand(24, layout.in_a);
+        if (layout.in_b > 0 && input.Bits(32, 8) != 255) operand(32, layout.in_b);
         return true;
     }
     default:
@@ -427,18 +415,12 @@ inline bool PrepareInstructionPressure(LoweringState& s, RegisterPressure& press
         }
     }
     if (s.opcode == 0xb63 || s.opcode == 0xf63) {
-        const u32 gather_dim = s.insn.Bits(61, 3);
-        const u32 gather_offset_mode = s.insn.Bits(76, 2);
-        const bool gather_array = gather_dim == 5;
-        const bool gather_meta =
-            gather_offset_mode == 1 || gather_offset_mode == 2 || s.insn.Bits(78, 1) != 0;
-        const u32 gather_in_a =
-            gather_meta ? (gather_array ? 3U : 2U) : gather_array ? 2U : 1U;
+        const auto layout = DecodeTld4Layout(s.insn);
         const u32 gather_source_a = s.insn.Bits(24, 8);
-        if ((gather_dim == 1 || gather_array) && gather_offset_mode != 3 &&
-            s.insn.Bits(72, 4) != 0 && (gather_array || gather_meta) &&
+        if ((layout.dimension == 1 || layout.array) && layout.offset_mode != 3 &&
+            s.insn.Bits(72, 4) != 0 && (layout.array || layout.meta != 0) &&
             gather_source_a < s.shadow_boundary &&
-            gather_source_a + gather_in_a > s.shadow_boundary) {
+            gather_source_a + layout.in_a > s.shadow_boundary) {
             s.Fail("native texture gather mode");
             return false;
         }

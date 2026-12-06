@@ -9,9 +9,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <string_view>
+#include "common/fs/atomic_file.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -21,12 +22,7 @@
 #include "config.h"
 
 #ifdef _WIN32
-#include <io.h>
-#include <process.h>
 #include "common/string_util.h"
-#else
-#include <fcntl.h>
-#include <unistd.h>
 #endif
 
 #include <boost/algorithm/string/replace.hpp>
@@ -34,6 +30,49 @@
 #include "common/assert.h"
 
 namespace FS = Common::FS;
+
+namespace {
+
+struct CategoryGroup {
+    Settings::Category section;
+    std::array<Settings::Category, 6> categories;
+    std::size_t category_count;
+    bool global_only;
+    bool save;
+};
+
+constexpr std::array<CategoryGroup, 10> kCategoryGroups{{
+    {Settings::Category::Services, {Settings::Category::Services}, 1, true, false},
+    {Settings::Category::WebService, {Settings::Category::WebService}, 1, true, true},
+    {Settings::Category::Miscellaneous, {Settings::Category::Miscellaneous}, 1, true, true},
+    {Settings::Category::LibraryApplet, {Settings::Category::LibraryApplet}, 1, false, true},
+    {Settings::Category::Services, {Settings::Category::Network}, 1, false, true},
+    {Settings::Category::Core, {Settings::Category::Core}, 1, false, true},
+    {Settings::Category::Cpu,
+     {Settings::Category::Cpu, Settings::Category::CpuDebug, Settings::Category::CpuUnsafe},
+     3,
+     false,
+     true},
+    {Settings::Category::Renderer,
+     {Settings::Category::Renderer, Settings::Category::RendererAdvanced,
+      Settings::Category::RendererHacks, Settings::Category::RendererExtensions,
+      Settings::Category::RendererMemory, Settings::Category::RendererDebug},
+     6,
+     false,
+     true},
+    {Settings::Category::Audio,
+     {Settings::Category::Audio, Settings::Category::UiAudio},
+     2,
+     false,
+     true},
+    {Settings::Category::System,
+     {Settings::Category::System, Settings::Category::SystemAudio},
+     2,
+     false,
+     true},
+}};
+
+} // namespace
 
 Config::Config(const ConfigType config_type)
     : type(config_type), global{config_type == ConfigType::GlobalConfig} {}
@@ -95,78 +134,33 @@ void Config::WriteToIni() const {
         break;
     }
     LOG_INFO(Config, "Writing {} configuration to: {}", config_type, config_loc);
+
     std::error_code error;
     const std::filesystem::path path{FS::ToU8String(config_loc)};
     auto target = std::filesystem::weakly_canonical(path, error);
     if (error) {
         target = path;
     }
-    static std::atomic<u32> save_count{};
-    auto temporary = target;
-#ifdef _WIN32
-    temporary += fmt::format(".tmp.{}.{}", _getpid(), save_count++);
-#else
-    temporary += fmt::format(".tmp.{}.{}", getpid(), save_count++);
-#endif
 
-    FILE* fp = nullptr;
-#ifdef _WIN32
-    const bool target_writable = _waccess(target.c_str(), 0) != 0 || _waccess(target.c_str(), 2) == 0;
-    if (target_writable) {
-        fp = _wfopen(temporary.c_str(), L"wbx");
-    }
-#else
-    const bool target_writable = access(target.c_str(), F_OK) != 0 || access(target.c_str(), W_OK) == 0;
-    if (target_writable) {
-        const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-        if (fd >= 0) {
-            fp = fdopen(fd, "wb");
-            if (fp == nullptr) {
-                close(fd);
-                std::filesystem::remove(temporary, error);
-            }
-        }
-    }
-#endif
+    const FS::AtomicWriteOptions options{
+        .create_parent_dirs = true,
+        .check_target_writable = true,
+        .preserve_permissions = true,
+        .sync_parent_dir = true,
+        .posix_mode = 0666,
+    };
 
-    if (fp == nullptr) {
-        LOG_ERROR(Frontend, "Config file could not be saved!");
-        return;
+    std::string write_error;
+    const bool ok = FS::WriteAtomicFile(
+        target,
+        [this](std::FILE* fp) {
+            CSimpleIniA::FileWriter writer(fp);
+            return config->Save(writer, false) >= 0;
+        },
+        options, write_error);
+    if (!ok) {
+        LOG_ERROR(Frontend, "Config file could not be saved: {}", write_error);
     }
-
-    CSimpleIniA::FileWriter writer(fp);
-    const bool written = config->Save(writer, false) >= 0 && !std::ferror(fp);
-#ifdef _WIN32
-    const bool synced = written && std::fflush(fp) == 0 && _commit(_fileno(fp)) == 0;
-#else
-    const bool synced = written && std::fflush(fp) == 0 && fsync(fileno(fp)) == 0;
-#endif
-    const bool closed = std::fclose(fp) == 0;
-    if (!synced || !closed) {
-        LOG_ERROR(Frontend, "Config file could not be saved!");
-        std::filesystem::remove(temporary, error);
-        return;
-    }
-
-    const auto status = std::filesystem::status(target, error);
-    if (!error && std::filesystem::exists(status)) {
-        std::filesystem::permissions(temporary, status.permissions(), error);
-    }
-    std::filesystem::rename(temporary, target, error);
-    if (error) {
-        LOG_ERROR(Frontend, "Config file could not be saved: {}", error.message());
-        std::filesystem::remove(temporary, error);
-        return;
-    }
-#ifndef _WIN32
-    const int folder_fd = open(target.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (folder_fd < 0 || fsync(folder_fd) != 0) {
-        LOG_WARNING(Frontend, "Config file saved, but its folder could not be synced");
-    }
-    if (folder_fd >= 0) {
-        close(folder_fd);
-    }
-#endif
 }
 
 bool Config::SetUpIni(bool create_missing) {
@@ -209,8 +203,13 @@ void Config::ReadPlayerValues(const std::size_t player_index) {
     if (type != ConfigType::InputProfile) {
         player_prefix.append("player_").append(ToString(player_index)).append("_");
     }
+    const auto key = [&player_prefix](std::string_view suffix) {
+        std::string full_key = player_prefix;
+        full_key.append(suffix);
+        return full_key;
+    };
 
-    const auto profile_name = ReadStringSetting(std::string(player_prefix).append("profile_name"));
+    const auto profile_name = ReadStringSetting(key("profile_name"));
 
     auto& player = Settings::values.players.GetValue()[player_index];
     if (IsCustomConfig()) {
@@ -225,8 +224,7 @@ void Config::ReadPlayerValues(const std::size_t player_index) {
 
     if (player_prefix.empty() && Settings::IsConfiguringGlobal()) {
         const auto controller = Settings::ControllerType(
-            ReadIntegerSetting(std::string(player_prefix).append("type"),
-                               u8(Settings::ControllerType::ProController)));
+            ReadIntegerSetting(key("type"), u8(Settings::ControllerType::ProController)));
 
         if (controller == Settings::ControllerType::LeftJoycon ||
             controller == Settings::ControllerType::RightJoycon) {
@@ -237,30 +235,25 @@ void Config::ReadPlayerValues(const std::size_t player_index) {
             auto& player_global = Settings::values.players.GetValue(true)[player_index];
             player_global.profile_name = profile_name;
         }
-        std::string connected_key = player_prefix;
-        player.connected = ReadBooleanSetting(connected_key.append("connected"),
-                                              std::make_optional(player_index == 0));
+        player.connected =
+            ReadBooleanSetting(key("connected"), std::make_optional(player_index == 0));
 
         player.controller_type = Settings::ControllerType(
-            ReadIntegerSetting(std::string(player_prefix).append("type"),
-                               u8(Settings::ControllerType::ProController)));
+            ReadIntegerSetting(key("type"), u8(Settings::ControllerType::ProController)));
 
-        player.vibration_enabled = ReadBooleanSetting(
-            std::string(player_prefix).append("vibration_enabled"), std::make_optional(true));
+        player.vibration_enabled =
+            ReadBooleanSetting(key("vibration_enabled"), std::make_optional(true));
 
-        player.vibration_strength =
-            int(ReadIntegerSetting(std::string(player_prefix).append("vibration_strength"), 100));
+        player.vibration_strength = int(ReadIntegerSetting(key("vibration_strength"), 100));
 
-        player.body_color_left = u32(ReadIntegerSetting(
-            std::string(player_prefix).append("body_color_left"), Settings::JOYCON_BODY_NEON_BLUE));
-        player.body_color_right = u32(ReadIntegerSetting(
-            std::string(player_prefix).append("body_color_right"), Settings::JOYCON_BODY_NEON_RED));
+        player.body_color_left =
+            u32(ReadIntegerSetting(key("body_color_left"), Settings::JOYCON_BODY_NEON_BLUE));
+        player.body_color_right =
+            u32(ReadIntegerSetting(key("body_color_right"), Settings::JOYCON_BODY_NEON_RED));
         player.button_color_left =
-            u32(ReadIntegerSetting(std::string(player_prefix).append("button_color_left"),
-                                   Settings::JOYCON_BUTTONS_NEON_BLUE));
+            u32(ReadIntegerSetting(key("button_color_left"), Settings::JOYCON_BUTTONS_NEON_BLUE));
         player.button_color_right =
-            u32(ReadIntegerSetting(std::string(player_prefix).append("button_color_right"),
-                                   Settings::JOYCON_BUTTONS_NEON_RED));
+            u32(ReadIntegerSetting(key("button_color_right"), Settings::JOYCON_BUTTONS_NEON_RED));
     }
 }
 
@@ -273,15 +266,6 @@ void Config::ReadTouchscreenValues() {
         u32(ReadIntegerSetting(std::string("touchscreen_diameter_x"), 90));
     Settings::values.touchscreen.diameter_y =
         u32(ReadIntegerSetting(std::string("touchscreen_diameter_y"), 90));
-}
-
-void Config::ReadAudioValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Audio));
-
-    ReadCategory(Settings::Category::Audio);
-    ReadCategory(Settings::Category::UiAudio);
-
-    EndGroup();
 }
 
 void Config::ReadControlValues() {
@@ -337,14 +321,6 @@ void Config::ReadMotionTouchValues() {
     Settings::values.touch_from_button_map_index = (std::min)(Settings::values.touch_from_button_map_index.GetValue(), u32(num_touch_from_button_maps - 1));
 }
 
-void Config::ReadCoreValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Core));
-
-    ReadCategory(Settings::Category::Core);
-
-    EndGroup();
-}
-
 void Config::ReadDataStorageValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::DataStorage));
 
@@ -390,14 +366,6 @@ void Config::ReadDebuggingValues() {
     EndGroup();
 }
 
-void Config::ReadServiceValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Services));
-
-    ReadCategory(Settings::Category::Services);
-
-    EndGroup();
-}
-
 void Config::ReadDisabledAddOnValues() {
     // Custom config section
     BeginGroup(std::string("DisabledAddOns"));
@@ -420,87 +388,23 @@ void Config::ReadDisabledAddOnValues() {
     EndGroup();
 }
 
-void Config::ReadMiscellaneousValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Miscellaneous));
-
-    ReadCategory(Settings::Category::Miscellaneous);
-
-    EndGroup();
-}
-
-void Config::ReadCpuValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Cpu));
-
-    ReadCategory(Settings::Category::Cpu);
-    ReadCategory(Settings::Category::CpuDebug);
-    ReadCategory(Settings::Category::CpuUnsafe);
-
-    EndGroup();
-}
-
-void Config::ReadRendererValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Renderer));
-
-    ReadCategory(Settings::Category::Renderer);
-    ReadCategory(Settings::Category::RendererAdvanced);
-    ReadCategory(Settings::Category::RendererHacks);
-    ReadCategory(Settings::Category::RendererExtensions);
-    ReadCategory(Settings::Category::RendererMemory);
-    ReadCategory(Settings::Category::RendererDebug);
-
-    EndGroup();
-}
-
-void Config::ReadSystemValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::System));
-
-    ReadCategory(Settings::Category::System);
-    ReadCategory(Settings::Category::SystemAudio);
-
-    EndGroup();
-}
-
-void Config::ReadWebServiceValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::WebService));
-
-    ReadCategory(Settings::Category::WebService);
-
-    EndGroup();
-}
-
-void Config::ReadNetworkValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Services));
-
-    ReadCategory(Settings::Category::Network);
-
-    EndGroup();
-}
-
-void Config::ReadLibraryAppletValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::LibraryApplet));
-
-    ReadCategory(Settings::Category::LibraryApplet);
-
-    EndGroup();
-}
-
 void Config::ReadValues() {
     if (global) {
         ReadDataStorageValues();
         ReadDisabledAddOnValues();
-        ReadServiceValues();
-        ReadWebServiceValues();
-        ReadMiscellaneousValues();
     }
     ReadDebuggingValues();
-    ReadLibraryAppletValues();
-    ReadNetworkValues();
     ReadControlValues();
-    ReadCoreValues();
-    ReadCpuValues();
-    ReadRendererValues();
-    ReadAudioValues();
-    ReadSystemValues();
+    for (const auto& group : kCategoryGroups) {
+        if (group.global_only && !global) {
+            continue;
+        }
+        BeginGroup(Settings::TranslateCategory(group.section));
+        for (std::size_t i = 0; i < group.category_count; ++i) {
+            ReadCategory(group.categories[i]);
+        }
+        EndGroup();
+    }
 }
 
 void Config::SavePlayerValues(const std::size_t player_index) {
@@ -508,6 +412,11 @@ void Config::SavePlayerValues(const std::size_t player_index) {
     if (type != ConfigType::InputProfile) {
         player_prefix = std::string("player_").append(ToString(player_index)).append("_");
     }
+    const auto key = [&player_prefix](std::string_view suffix) {
+        std::string full_key = player_prefix;
+        full_key.append(suffix);
+        return full_key;
+    };
 
     const auto& player = Settings::values.players.GetValue()[player_index];
     if (IsCustomConfig()) {
@@ -515,36 +424,32 @@ void Config::SavePlayerValues(const std::size_t player_index) {
             // No custom profile selected
             return;
         }
-        WriteStringSetting(std::string(player_prefix).append("profile_name"), player.profile_name,
+        WriteStringSetting(key("profile_name"), player.profile_name,
                            std::make_optional(std::string("")));
     }
 
-    WriteIntegerSetting(std::string(player_prefix).append("type"), u8(player.controller_type),
+    WriteIntegerSetting(key("type"), u8(player.controller_type),
                         std::make_optional(u8(Settings::ControllerType::ProController)));
 
     if (!player_prefix.empty() || !Settings::IsConfiguringGlobal()) {
         if (global) {
             const auto& player_global = Settings::values.players.GetValue(true)[player_index];
-            WriteStringSetting(std::string(player_prefix).append("profile_name"),
-                               player_global.profile_name, std::make_optional(std::string("")));
+            WriteStringSetting(key("profile_name"), player_global.profile_name,
+                               std::make_optional(std::string("")));
         }
-        WriteBooleanSetting(std::string(player_prefix).append("connected"), player.connected,
+        WriteBooleanSetting(key("connected"), player.connected,
                             std::make_optional(player_index == 0));
-        WriteIntegerSetting(std::string(player_prefix).append("vibration_enabled"),
-                            player.vibration_enabled, std::make_optional(true));
-        WriteIntegerSetting(std::string(player_prefix).append("vibration_strength"),
-                            player.vibration_strength, std::make_optional(100));
-        WriteIntegerSetting(std::string(player_prefix).append("body_color_left"),
-                            player.body_color_left,
+        WriteIntegerSetting(key("vibration_enabled"), player.vibration_enabled,
+                            std::make_optional(true));
+        WriteIntegerSetting(key("vibration_strength"), player.vibration_strength,
+                            std::make_optional(100));
+        WriteIntegerSetting(key("body_color_left"), player.body_color_left,
                             std::make_optional(Settings::JOYCON_BODY_NEON_BLUE));
-        WriteIntegerSetting(std::string(player_prefix).append("body_color_right"),
-                            player.body_color_right,
+        WriteIntegerSetting(key("body_color_right"), player.body_color_right,
                             std::make_optional(Settings::JOYCON_BODY_NEON_RED));
-        WriteIntegerSetting(std::string(player_prefix).append("button_color_left"),
-                            player.button_color_left,
+        WriteIntegerSetting(key("button_color_left"), player.button_color_left,
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_BLUE));
-        WriteIntegerSetting(std::string(player_prefix).append("button_color_right"),
-                            player.button_color_right,
+        WriteIntegerSetting(key("button_color_right"), player.button_color_right,
                             std::make_optional(Settings::JOYCON_BUTTONS_NEON_RED));
     }
 }
@@ -584,31 +489,23 @@ void Config::SaveValues() {
         LOG_DEBUG(Config, "Saving global generic configuration values");
         SaveDataStorageValues();
         SaveDisabledAddOnValues();
-        SaveWebServiceValues();
-        SaveMiscellaneousValues();
     } else {
         LOG_DEBUG(Config, "Saving only generic configuration values");
     }
     SaveDebuggingValues();
-    SaveLibraryAppletValues();
-    SaveNetworkValues();
     SaveControlValues();
-    SaveCoreValues();
-    SaveCpuValues();
-    SaveRendererValues();
-    SaveAudioValues();
-    SaveSystemValues();
+    for (const auto& group : kCategoryGroups) {
+        if (!group.save || (group.global_only && !global)) {
+            continue;
+        }
+        BeginGroup(Settings::TranslateCategory(group.section));
+        for (std::size_t i = 0; i < group.category_count; ++i) {
+            WriteCategory(group.categories[i]);
+        }
+        EndGroup();
+    }
 
     WriteToIni();
-}
-
-void Config::SaveAudioValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Audio));
-
-    WriteCategory(Settings::Category::Audio);
-    WriteCategory(Settings::Category::UiAudio);
-
-    EndGroup();
 }
 
 void Config::SaveControlValues() {
@@ -626,14 +523,6 @@ void Config::SaveControlValues() {
     }
     SaveTouchscreenValues();
     SaveMotionTouchValues();
-
-    EndGroup();
-}
-
-void Config::SaveCoreValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Core));
-
-    WriteCategory(Settings::Category::Core);
 
     EndGroup();
 }
@@ -686,14 +575,6 @@ void Config::SaveDebuggingValues() {
     EndGroup();
 }
 
-void Config::SaveNetworkValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Services));
-
-    WriteCategory(Settings::Category::Network);
-
-    EndGroup();
-}
-
 void Config::SaveDisabledAddOnValues() {
     // Custom config section
     BeginGroup(std::string("DisabledAddOns"));
@@ -716,164 +597,78 @@ void Config::SaveDisabledAddOnValues() {
     EndGroup();
 }
 
-void Config::SaveMiscellaneousValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Miscellaneous));
-
-    WriteCategory(Settings::Category::Miscellaneous);
-
-    EndGroup();
-}
-
-void Config::SaveCpuValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Cpu));
-
-    WriteCategory(Settings::Category::Cpu);
-    WriteCategory(Settings::Category::CpuDebug);
-    WriteCategory(Settings::Category::CpuUnsafe);
-
-    EndGroup();
-}
-
-void Config::SaveRendererValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::Renderer));
-
-    WriteCategory(Settings::Category::Renderer);
-    WriteCategory(Settings::Category::RendererAdvanced);
-    WriteCategory(Settings::Category::RendererHacks);
-    WriteCategory(Settings::Category::RendererExtensions);
-    WriteCategory(Settings::Category::RendererMemory);
-    WriteCategory(Settings::Category::RendererDebug);
-
-    EndGroup();
-}
-
-void Config::SaveSystemValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::System));
-
-    WriteCategory(Settings::Category::System);
-    WriteCategory(Settings::Category::SystemAudio);
-
-    EndGroup();
-}
-
-void Config::SaveWebServiceValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::WebService));
-
-    WriteCategory(Settings::Category::WebService);
-
-    EndGroup();
-}
-
-void Config::SaveLibraryAppletValues() {
-    BeginGroup(Settings::TranslateCategory(Settings::Category::LibraryApplet));
-
-    WriteCategory(Settings::Category::LibraryApplet);
-
-    EndGroup();
+template <typename T, typename ParseFn>
+T Config::ReadSettingWithDefault(const std::string& key, const std::optional<T>& default_value,
+                                 T fallback_when_no_default, bool default_flag_fallback,
+                                 ParseFn&& parse_fn) {
+    const std::string full_key = GetFullKey(key, false);
+    const std::string section = GetSection();
+    if (!default_value.has_value()) {
+        return parse_fn(section, full_key, fallback_when_no_default);
+    }
+    if (config->GetBoolValue(section.c_str(), (full_key + "\\default").c_str(),
+                             default_flag_fallback)) {
+        return *default_value;
+    }
+    return parse_fn(section, full_key, *default_value);
 }
 
 bool Config::ReadBooleanSetting(const std::string& key, const std::optional<bool> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        return config->GetBoolValue(GetSection().c_str(), full_key.c_str(), false);
-    }
-
-    if (config->GetBoolValue(GetSection().c_str(),
-                             std::string(full_key).append("\\default").c_str(), false)) {
-        return bool(default_value.value());
-    } else {
-        return config->GetBoolValue(GetSection().c_str(), full_key.c_str(),
-                                    bool(default_value.value()));
-    }
+    return ReadSettingWithDefault<bool>(
+        key, default_value, false, false,
+        [this](const std::string& section, const std::string& full_key, bool fallback) -> bool {
+            return config->GetBoolValue(section.c_str(), full_key.c_str(), fallback);
+        });
 }
 
 s64 Config::ReadIntegerSetting(const std::string& key, const std::optional<s64> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        try {
-            return std::stoll(std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), "0")));
-        } catch (...) {
-            return 0;
-        }
-    }
-
-    s64 result = 0;
-    if (config->GetBoolValue(GetSection().c_str(), std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        try {
-            result = std::stoll(std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), ToString(default_value.value()).c_str())));
-        } catch (...) {
-            result = default_value.value();
-        }
-    }
-    return result;
+    return ReadSettingWithDefault<s64>(
+        key, default_value, 0, true,
+        [this](const std::string& section, const std::string& full_key, s64 fallback) -> s64 {
+            try {
+                return std::stoll(std::string(config->GetValue(section.c_str(), full_key.c_str(),
+                                                                ToString(fallback).c_str())));
+            } catch (...) {
+                return fallback;
+            }
+        });
 }
 
 u64 Config::ReadUnsignedIntegerSetting(const std::string& key,
                                        const std::optional<u64> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        try {
-            return std::stoull(
-                std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), "0")));
-        } catch (...) {
-            return 0;
-        }
-    }
-
-    u64 result = 0;
-    if (config->GetBoolValue(GetSection().c_str(),
-                             std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        try {
-            result = std::stoull(std::string(config->GetValue(
-                GetSection().c_str(), full_key.c_str(), ToString(default_value.value()).c_str())));
-        } catch (...) {
-            result = default_value.value();
-        }
-    }
-    return result;
+    return ReadSettingWithDefault<u64>(
+        key, default_value, 0, true,
+        [this](const std::string& section, const std::string& full_key, u64 fallback) -> u64 {
+            try {
+                return std::stoull(std::string(config->GetValue(section.c_str(), full_key.c_str(),
+                                                                 ToString(fallback).c_str())));
+            } catch (...) {
+                return fallback;
+            }
+        });
 }
 
 double Config::ReadDoubleSetting(const std::string& key,
                                  const std::optional<double> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        return config->GetDoubleValue(GetSection().c_str(), full_key.c_str(), 0);
-    }
-
-    double result;
-    if (config->GetBoolValue(GetSection().c_str(),
-                             std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        result =
-            config->GetDoubleValue(GetSection().c_str(), full_key.c_str(), default_value.value());
-    }
-    return result;
+    return ReadSettingWithDefault<double>(
+        key, default_value, 0.0, true,
+        [this](const std::string& section, const std::string& full_key, double fallback) -> double {
+            return config->GetDoubleValue(section.c_str(), full_key.c_str(), fallback);
+        });
 }
 
 std::string Config::ReadStringSetting(const std::string& key,
                                       const std::optional<std::string> default_value) {
-    std::string result;
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        result = config->GetValue(GetSection().c_str(), full_key.c_str(), "");
-        boost::replace_all(result, "\"", "");
-        return result;
-    }
-
-    if (config->GetBoolValue(GetSection().c_str(),
-                             std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        result =
-            config->GetValue(GetSection().c_str(), full_key.c_str(), default_value.value().c_str());
-    }
+    std::string result = ReadSettingWithDefault<std::string>(
+        key, default_value, std::string{}, true,
+        [this](const std::string& section, const std::string& full_key,
+               const std::string& fallback) -> std::string {
+            return config->GetValue(section.c_str(), full_key.c_str(), fallback.c_str());
+        });
     boost::replace_all(result, "\"", "");
-    boost::replace_all(result, "//", "/");
+    if (default_value.has_value()) {
+        boost::replace_all(result, "//", "/");
+    }
     return result;
 }
 

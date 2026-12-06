@@ -41,11 +41,7 @@ void OpenFileStream(FileStream& file_stream, const std::filesystem::path& path,
 #ifdef _WIN32
 template <typename FileStream, typename Path>
 void OpenFileStream(FileStream& file_stream, const Path& path, std::ios_base::openmode open_mode) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        file_stream.open(std::filesystem::path{ToU8String(path)}, open_mode);
-    } else {
-        file_stream.open(std::filesystem::path{path}, open_mode);
-    }
+    file_stream.open(ToNativePath(path), open_mode);
 }
 #endif
 
@@ -63,11 +59,7 @@ void OpenFileStream(FileStream& file_stream, const Path& path, std::ios_base::op
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] std::string ReadStringFromFile(const Path& path, FileType type) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return ReadStringFromFile(ToU8String(path), type);
-    } else {
-        return ReadStringFromFile(std::filesystem::path{path}, type);
-    }
+    return ReadStringFromFile(ToNativePath(path), type);
 }
 #endif
 
@@ -88,11 +80,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] size_t WriteStringToFile(const Path& path, FileType type, std::string_view string) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return WriteStringToFile(ToU8String(path), type, string);
-    } else {
-        return WriteStringToFile(std::filesystem::path{path}, type, string);
-    }
+    return WriteStringToFile(ToNativePath(path), type, string);
 }
 #endif
 
@@ -112,11 +100,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] size_t AppendStringToFile(const Path& path, FileType type, std::string_view string) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return AppendStringToFile(ToU8String(path), type, string);
-    } else {
-        return AppendStringToFile(std::filesystem::path{path}, type, string);
-    }
+    return AppendStringToFile(ToNativePath(path), type, string);
 }
 #endif
 

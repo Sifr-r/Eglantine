@@ -5,12 +5,11 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cstdlib>
-#include <optional>
 #include <utility>
 
 #include "VideoCommon/Present.h"
+#include "gpui_ipc/gpui_embed_env.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -27,72 +26,6 @@ namespace EglantineDolphin {
 namespace {
 
 #ifdef _WIN32
-struct Viewport {
-    int x{0};
-    int y{0};
-    int width{1280};
-    int height{720};
-};
-
-struct ParentConfig {
-    HWND parent{};
-    Viewport viewport{};
-};
-
-bool ParseViewport(const char* text, Viewport& out) {
-    if (!text || *text == '\0') {
-        return false;
-    }
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-    char trailing = '\0';
-    if (std::sscanf(text, "%d,%d,%d,%d%c", &x, &y, &w, &h, &trailing) != 4) {
-        return false;
-    }
-    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || x < -16384 || x > 16384 ||
-        y < -16384 || y > 16384) {
-        return false;
-    }
-    out = Viewport{.x = x, .y = y, .width = w, .height = h};
-    return true;
-}
-
-std::optional<ParentConfig> ReadParentFromEnv(bool& env_present, std::string& error) {
-    const char* raw_hwnd = std::getenv("EGLANTINE_GPUI_PARENT_HWND");
-    if (!raw_hwnd || *raw_hwnd == '\0') {
-        env_present = false;
-        return std::nullopt;
-    }
-    env_present = true;
-    char* end = nullptr;
-    const unsigned long long parsed = std::strtoull(raw_hwnd, &end, 10);
-    if (end == raw_hwnd || *end != '\0' || parsed == 0) {
-        error = "The GPUI window handle for embedded gameplay is invalid";
-        return std::nullopt;
-    }
-    const HWND parent = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(parsed));
-    if (!IsWindow(parent)) {
-        error = "The GPUI window for embedded gameplay is unavailable";
-        return std::nullopt;
-    }
-    ParentConfig config{
-        .parent = parent,
-        .viewport = {},
-    };
-    if (!ParseViewport(std::getenv("EGLANTINE_GPUI_VIEWPORT"), config.viewport)) {
-        RECT rect{};
-        if (GetClientRect(parent, &rect)) {
-            config.viewport.x = 0;
-            config.viewport.y = 0;
-            config.viewport.width = std::max<int>(1, rect.right - rect.left);
-            config.viewport.height = std::max<int>(1, rect.bottom - rect.top);
-        }
-    }
-    return config;
-}
-
 UINT ParseHomeVirtualKey(std::string_view key_name) {
     if (key_name.empty()) {
         return VK_F10;
@@ -250,7 +183,7 @@ std::unique_ptr<PlatformWindow> PlatformWindow::Create(const WindowConfig& confi
     impl->home_vk = ParseHomeVirtualKey(config.home_key);
 
     bool env_present = false;
-    const auto parent = ReadParentFromEnv(env_present, error);
+    const auto parent = GpuiIpc::ReadParentFromEnv(&env_present, &error);
     if (env_present && !parent) {
         return nullptr;
     }
@@ -270,12 +203,13 @@ std::unique_ptr<PlatformWindow> PlatformWindow::Create(const WindowConfig& confi
 
     if (parent) {
         impl->embedded = true;
+        const HWND parent_hwnd = reinterpret_cast<HWND>(parent->parent_hwnd);
         impl->hwnd = CreateWindowExW(
             0, Impl::ClassName, L"Eglantine Dolphin",
             WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
             parent->viewport.x, parent->viewport.y,
             std::max(1, parent->viewport.width), std::max(1, parent->viewport.height),
-            parent->parent, nullptr, instance, impl.get());
+            parent_hwnd, nullptr, instance, impl.get());
         if (!impl->hwnd) {
             error = "Failed to create the embedded Dolphin render window";
             return nullptr;

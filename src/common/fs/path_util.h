@@ -83,11 +83,7 @@ enum EmuPath {
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool ValidatePath(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return ValidatePath(ToU8String(path));
-    } else {
-        return ValidatePath(std::filesystem::path{path});
-    }
+    return ValidatePath(ToNativePath(path));
 }
 #endif
 
@@ -110,17 +106,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path1, typename Path2>
 [[nodiscard]] std::filesystem::path ConcatPath(const Path1& first, const Path2& second) {
-    using ValueType1 = typename Path1::value_type;
-    using ValueType2 = typename Path2::value_type;
-    if constexpr (IsChar<ValueType1> && IsChar<ValueType2>) {
-        return ConcatPath(ToU8String(first), ToU8String(second));
-    } else if constexpr (IsChar<ValueType1> && !IsChar<ValueType2>) {
-        return ConcatPath(ToU8String(first), second);
-    } else if constexpr (!IsChar<ValueType1> && IsChar<ValueType2>) {
-        return ConcatPath(first, ToU8String(second));
-    } else {
-        return ConcatPath(std::filesystem::path{first}, std::filesystem::path{second});
-    }
+    return ConcatPath(ToNativePath(first), ToNativePath(second));
 }
 #endif
 
@@ -142,17 +128,7 @@ template <typename Path1, typename Path2>
 #ifdef _WIN32
 template <typename Path1, typename Path2>
 [[nodiscard]] std::filesystem::path ConcatPathSafe(const Path1& base, const Path2& offset) {
-    using ValueType1 = typename Path1::value_type;
-    using ValueType2 = typename Path2::value_type;
-    if constexpr (IsChar<ValueType1> && IsChar<ValueType2>) {
-        return ConcatPathSafe(ToU8String(base), ToU8String(offset));
-    } else if constexpr (IsChar<ValueType1> && !IsChar<ValueType2>) {
-        return ConcatPathSafe(ToU8String(base), offset);
-    } else if constexpr (!IsChar<ValueType1> && IsChar<ValueType2>) {
-        return ConcatPathSafe(base, ToU8String(offset));
-    } else {
-        return ConcatPathSafe(std::filesystem::path{base}, std::filesystem::path{offset});
-    }
+    return ConcatPathSafe(ToNativePath(base), ToNativePath(offset));
 }
 #endif
 
@@ -170,17 +146,7 @@ template <typename Path1, typename Path2>
 #ifdef _WIN32
 template <typename Path1, typename Path2>
 [[nodiscard]] bool IsPathSandboxed(const Path1& base, const Path2& path) {
-    using ValueType1 = typename Path1::value_type;
-    using ValueType2 = typename Path2::value_type;
-    if constexpr (IsChar<ValueType1> && IsChar<ValueType2>) {
-        return IsPathSandboxed(ToU8String(base), ToU8String(path));
-    } else if constexpr (IsChar<ValueType1> && !IsChar<ValueType2>) {
-        return IsPathSandboxed(ToU8String(base), path);
-    } else if constexpr (!IsChar<ValueType1> && IsChar<ValueType2>) {
-        return IsPathSandboxed(base, ToU8String(path));
-    } else {
-        return IsPathSandboxed(std::filesystem::path{base}, std::filesystem::path{path});
-    }
+    return IsPathSandboxed(ToNativePath(base), ToNativePath(path));
 }
 #endif
 
@@ -214,11 +180,7 @@ template <typename Path1, typename Path2>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] std::filesystem::path RemoveTrailingSeparators(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return RemoveTrailingSeparators(ToU8String(path));
-    } else {
-        return RemoveTrailingSeparators(std::filesystem::path{path});
-    }
+    return RemoveTrailingSeparators(ToNativePath(path));
 }
 #endif
 
@@ -320,11 +282,7 @@ void CreateEdenPaths();
 #ifdef _WIN32
 template <typename Path>
 void SetEdenPath(EdenPath eden_path, const Path& new_path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        SetEdenPath(eden_path, ToU8String(new_path));
-    } else {
-        SetEdenPath(eden_path, std::filesystem::path{new_path});
-    }
+    SetEdenPath(eden_path, ToNativePath(new_path));
 }
 #endif
 

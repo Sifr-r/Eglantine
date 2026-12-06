@@ -23,6 +23,7 @@ class KSystemControl {
 public:
     // This can be overridden as needed.
     static constexpr size_t SecureAppletMemorySize = 4 * 1024 * 1024; // 4_MB
+    static constexpr size_t Nx2GraphicsServerMemorySize = 0;
 
 public:
     class Init {

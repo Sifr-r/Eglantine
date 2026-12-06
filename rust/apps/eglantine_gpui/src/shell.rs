@@ -146,201 +146,16 @@ impl Category {
     }
 
     pub fn values(self) -> &'static [EmulatorSetting] {
-        use EmulatorSetting::*;
         match self {
-            Self::Emulation => &[
-                UseMultiCore,
-                MemoryLayout,
-                UseSpeedLimit,
-                SpeedLimit,
-                SlowSpeedLimit,
-                TurboSpeedLimit,
-                SyncCoreSpeed,
-                UserProfile,
-            ],
-            Self::System => &[
-                ConsoleMode,
-                Language,
-                Region,
-                TimeZone,
-                CpuClock,
-                GpuClock,
-                CustomRtcEnabled,
-                RngSeedEnabled,
-                AirplaneMode,
-                UseVirtualSd,
-                ExtContentFromGameDirs,
-            ],
-            Self::Cpu => &[
-                CpuBackend,
-                CpuAccuracy,
-                UseCustomCpuTicks,
-                CpuTicks,
-                Prefer3dVcache,
-                CpuoptFastmem,
-                CpuoptFastmemExclusives,
-                CpuoptUnsafeHostMmu,
-                CpuoptUnsafeUnfuseFma,
-                CpuoptUnsafeReduceFpError,
-                CpuoptUnsafeIgnoreStandardFpcr,
-                CpuoptUnsafeInaccurateNan,
-                CpuoptUnsafeFastmemCheck,
-                CpuoptUnsafeIgnoreGlobalMonitor,
-                CpuoptPageTables,
-                CpuoptBlockLinking,
-                CpuoptReturnStackBuffer,
-                CpuoptFastDispatcher,
-                CpuoptContextElimination,
-                CpuoptConstProp,
-                CpuoptMiscIr,
-                CpuoptReduceMisalignChecks,
-                CpuoptRecompileExclusives,
-                CpuoptIgnoreMemoryAborts,
-            ],
-            Self::Graphics => &[
-                Renderer,
-                VulkanDevice,
-                Resolution,
-                Vsync,
-                ScalingFilter,
-                FsrSharpening,
-                AntiAliasing,
-                AspectRatio,
-                FullscreenMode,
-                GameDisplay,
-                AsyncGpuEmulation,
-                NvidiaDlss,
-                NvidiaDlssQuality,
-                PostShaderEnabled,
-                FrameGen,
-                FrameGenType,
-                FrameGenMultiplier,
-                FrameGenTargetRate,
-                FrameGenFlowScaleAuto,
-                FrameGenFlowScale,
-                FrameGenQueueTarget,
-            ],
-            Self::GraphicsAdvanced => &[
-                GpuAccuracy,
-                DmaAccuracy,
-                GpuFenceBehavior,
-                VramUsageMode,
-                NvdecEmulation,
-                MaxAnisotropy,
-                AccelerateAstc,
-                AstcRecompression,
-                FramePacingMode,
-                UseDiskShaderCache,
-                UseVulkanDriverPipelineCache,
-                UseMeshShaders,
-                PrivateDriverShaderCache,
-                DriverShaderCacheSize,
-                ColdHintMode,
-                UseReactiveFlushing,
-                BarrierFeedbackLoops,
-                SyncMemoryOperations,
-                ForceMaxClock,
-                EnableComputePipelines,
-                UseVideoFramerate,
-                EnableBufferHistory,
-                UseAsyncShaders,
-                AsyncPresentation,
-                SkipCpuInnerInvalidation,
-                FixBloomEffects,
-                EmulateBgr565,
-                GpuUnswizzleEnabled,
-                GpuUnswizzleTextureSize,
-                GpuUnswizzleStreamSize,
-                GpuUnswizzleChunkSize,
-                DynaState,
-                SampleShading,
-                VertexInputDynamicState,
-                Mkw30fps,
-                MkwDynamicFps,
-                Hyrule30fps,
-                HyruleDynamicFps,
-            ],
-            Self::Audio => &[AudioEngine, SoundMode, Volume, AudioMuted],
-            Self::Applets => &[
-                CabinetAppletMode,
-                ControllerAppletMode,
-                DataEraseAppletMode,
-                ErrorAppletMode,
-                NetConnectAppletMode,
-                PlayerSelectAppletMode,
-                SwkbdAppletMode,
-                MiiEditAppletMode,
-                WebAppletMode,
-                ShopAppletMode,
-                PhotoViewerAppletMode,
-                OfflineWebAppletMode,
-                LoginShareAppletMode,
-                WifiWebAuthAppletMode,
-                MyPageAppletMode,
-                EnableOverlay,
-            ],
-            Self::Controllers => &[
-                HomeKey,
-                HomeButton,
-                VibrationEnabled,
-                AccurateVibrations,
-                MotionEnabled,
-                ControllerNavigation,
-                EnableJoyconDriver,
-                EnableProconDriver,
-                EnableSwitch2Driver,
-                Switch2AutoPair,
-                Switch2CombineJoycons,
-                Switch2OpticalMouse,
-                Switch2GyroMouseMode,
-                Switch2GyroActivationMode,
-                Switch2GyroSensitivity,
-                Switch2MouseSensitivity,
-                DisableWgiXinput,
-                EnableRawInput,
-                EnableUdpController,
-                MouseEnabled,
-                KeyboardEnabled,
-                EmulateAnalogKeyboard,
-                EnableRingController,
-                EnableIrSensor,
-                RandomAmiiboId,
-                TasEnable,
-                TasLoop,
-                PauseTasOnLoad,
-                TouchscreenEnabled,
-            ],
-            Self::Debug => &[
-                LogFlushLine,
-                CensorUsername,
-                UseGdbstub,
-                EnableMcpServer,
-                McpAllowWrites,
-                DumpExefs,
-                DumpNso,
-                EnableFsAccessLog,
-                QuestFlag,
-                UseDevKeys,
-                UseDebugAsserts,
-                UseAutoStub,
-                EnableAllControllers,
-                PerformVulkanCheck,
-                DisableWebApplet,
-                DisableMacroJit,
-                DisableMacroHle,
-                RendererDebug,
-                RendererShaderFeedback,
-                EnableNsightAftermath,
-                DisableShaderLoopSafetyChecks,
-                EnableRenderdocHotkey,
-                DisableBufferReorder,
-                GpuLogLevel,
-                GpuLogVulkanCalls,
-                GpuLogShaderDumps,
-                GpuLogMemoryTracking,
-                GpuLogDriverDebug,
-                RecordFrameTimes,
-            ],
+            Self::Emulation => EmulatorSetting::EMULATION_SETTINGS,
+            Self::System => EmulatorSetting::SYSTEM_SETTINGS,
+            Self::Cpu => EmulatorSetting::CPU_SETTINGS,
+            Self::Graphics => EmulatorSetting::GRAPHICS_SETTINGS,
+            Self::GraphicsAdvanced => EmulatorSetting::GRAPHICS_ADVANCED_SETTINGS,
+            Self::Audio => EmulatorSetting::AUDIO_SETTINGS,
+            Self::Applets => EmulatorSetting::APPLETS_SETTINGS,
+            Self::Controllers => EmulatorSetting::CONTROLLERS_SETTINGS,
+            Self::Debug => EmulatorSetting::DEBUG_SETTINGS,
             _ => &[],
         }
     }
@@ -611,12 +426,10 @@ impl Shell {
 
     pub(crate) fn selected_cover_art_index(&self) -> Option<usize> {
         let missing = self.missing_cover_indices();
-        if let Some(path) = &self.cover_art_game
-            && let Some(&index) = missing.iter().find(|&&index| &self.entries()[index].path == path)
-        {
-            return Some(index);
-        }
-        missing.first().copied()
+        let path = self.cover_art_game.as_ref();
+        eglantine_library::resolve_preferred_index(self.entries(), &missing, |entry| {
+            path.is_some_and(|target| &entry.path == target)
+        })
     }
 
     pub(crate) fn entries(&self) -> &[library::LibraryEntry] {
@@ -639,12 +452,10 @@ impl Shell {
     }
 
     pub(crate) fn hidden_shortcuts(&self) -> impl Iterator<Item = ComponentId> + '_ {
-        const SHORTCUTS: [ComponentId; 6] = [
-            ComponentId::Library, ComponentId::Controllers, ComponentId::SavesMods,
-            ComponentId::Content, ComponentId::Settings, ComponentId::Exit,
-        ];
         let available = &self.appearance.package().theme.layout.home_shortcuts;
-        SHORTCUTS.into_iter().filter(|component| !available.contains(component))
+        ComponentId::ALL
+            .into_iter()
+            .filter(|component| !available.contains(component))
     }
 
     pub(crate) fn categories(&self) -> &'static [Category] {
@@ -919,87 +730,81 @@ impl Shell {
                 }
                 rows
             }
-            Screen::Library if self.console == Some(ConsoleId::GameCube) => {
-                let width = self.library_columns();
-                let mut header = Vec::new();
-                if self.has_games_without_cover() {
-                    header.push(Target::CoverArt);
-                }
-                header.push(Target::Fullscreen);
-                let mut tools = vec![
-                    Target::Back,
-                    Target::AddFolder,
-                    Target::OpenGame,
-                    Target::Refresh,
-                    Target::Search,
-                    Target::SortGames,
-                ];
-                if self.alphabetical && !games.is_empty() {
-                    tools.push(Target::Alphabet);
-                }
-                let mut rows = vec![self.rail_targets(), header, tools];
-                rows.extend(games.chunks(width).map(<[_]>::to_vec));
-                if !games.is_empty() {
-                    let mut actions = Vec::new();
-                    if self.can_play_selection() {
-                        actions.push(Target::PlaySelected);
-                    }
-                    actions.push(Target::GameDetails);
-                    actions.push(Target::RefreshMetadata);
-                    rows.push(actions);
-                }
-                rows
-            }
-            Screen::Library if self.console == Some(ConsoleId::Wii) => {
-                let width = self.library_columns();
-                let mut tools = vec![
-                    Target::Back,
-                    Target::AddFolder,
-                    Target::OpenGame,
-                    Target::Refresh,
-                    Target::Search,
-                    Target::SortGames,
-                ];
-                if self.alphabetical && !games.is_empty() {
-                    tools.push(Target::Alphabet);
-                }
-                if self.has_games_without_cover() {
-                    tools.push(Target::CoverArt);
-                }
-                let mut rows = vec![self.rail_targets(), tools];
-                rows.extend(games.chunks(width).map(<[_]>::to_vec));
-                let mut deck = vec![Target::Shortcut(ComponentId::Settings)];
-                if !games.is_empty() {
-                    if self.can_play_selection() {
-                        deck.push(Target::PlaySelected);
-                    }
-                    deck.push(Target::GameDetails);
-                }
-                deck.push(Target::Fullscreen);
-                rows.push(deck);
-                rows
-            }
             Screen::Library => {
                 let width = self.library_columns();
-                let mut tools = if self.console_layout().is_some() {
-                    vec![Target::Back, Target::AddFolder, Target::OpenGame, Target::Refresh, Target::Search]
-                } else {
-                    vec![Target::Back, Target::Search, Target::AddFolder, Target::OpenGame, Target::Refresh]
-                };
-                if self.has_alphabetical_tools() {
-                    tools.push(Target::SortGames);
+                let mut rows = vec![self.rail_targets()];
+                if self.console == Some(ConsoleId::GameCube) {
+                    let mut header = Vec::new();
+                    if self.has_games_without_cover() {
+                        header.push(Target::CoverArt);
+                    }
+                    header.push(Target::Fullscreen);
+                    rows.push(header);
+                }
+                let is_deck = matches!(
+                    self.console,
+                    Some(ConsoleId::Ds | ConsoleId::Nintendo3Ds | ConsoleId::Wii)
+                );
+                let tools = if self.console == Some(ConsoleId::GameCube) || is_deck {
+                    let mut tools = vec![
+                        Target::Back,
+                        Target::AddFolder,
+                        Target::OpenGame,
+                        Target::Refresh,
+                        Target::Search,
+                        Target::SortGames,
+                    ];
                     if self.alphabetical && !games.is_empty() {
                         tools.push(Target::Alphabet);
                     }
-                }
-                let mut rows = vec![self.rail_targets(), tools];
+                    if is_deck && self.has_games_without_cover() {
+                        tools.push(Target::CoverArt);
+                    }
+                    tools
+                } else {
+                    let mut tools = if self.console_layout().is_some() {
+                        vec![Target::Back, Target::AddFolder, Target::OpenGame, Target::Refresh, Target::Search]
+                    } else {
+                        vec![Target::Back, Target::Search, Target::AddFolder, Target::OpenGame, Target::Refresh]
+                    };
+                    if self.has_alphabetical_tools() {
+                        tools.push(Target::SortGames);
+                        if self.alphabetical && !games.is_empty() {
+                            tools.push(Target::Alphabet);
+                        }
+                    }
+                    tools
+                };
+                rows.push(tools);
                 rows.extend(games.chunks(width).map(<[_]>::to_vec));
-                if !games.is_empty() {
-                    rows.push(if self.native_playback() {
-                        vec![Target::PlaySelected, Target::GameOptions, Target::GameDetails]
-                    } else if self.can_play_selection() {
-                        vec![Target::PlaySelected, Target::GameDetails]
-                    } else { vec![Target::GameDetails] });
+                if is_deck {
+                    let mut deck = vec![Target::Shortcut(ComponentId::Settings)];
+                    if !games.is_empty() {
+                        if self.can_play_selection() {
+                            deck.push(Target::PlaySelected);
+                        }
+                        deck.push(Target::GameDetails);
+                    }
+                    deck.push(Target::Fullscreen);
+                    rows.push(deck);
+                } else if !games.is_empty() {
+                    if self.console == Some(ConsoleId::GameCube) {
+                        let mut actions = Vec::new();
+                        if self.can_play_selection() {
+                            actions.push(Target::PlaySelected);
+                        }
+                        actions.push(Target::GameDetails);
+                        actions.push(Target::RefreshMetadata);
+                        rows.push(actions);
+                    } else {
+                        rows.push(if self.native_playback() {
+                            vec![Target::PlaySelected, Target::GameOptions, Target::GameDetails]
+                        } else if self.can_play_selection() {
+                            vec![Target::PlaySelected, Target::GameDetails]
+                        } else {
+                            vec![Target::GameDetails]
+                        });
+                    }
                 }
                 rows
             }
@@ -1084,8 +889,8 @@ impl Shell {
     }
 
     fn on_cheat_key(&mut self, event: &KeyDownEvent) {
-        match event.keystroke.key.as_str() {
-            "enter" => {
+        match apply_text_key(&mut self.cheat_draft, event, 128) {
+            TextKeyResult::Commit => {
                 let code = self.cheat_draft.trim().to_owned();
                 if !code.is_empty() {
                     self.gba_cheats.push(code);
@@ -1094,38 +899,20 @@ impl Shell {
                 self.cheat_draft.clear();
                 self.editing_gba_cheat = false;
             }
-            "escape" => {
+            TextKeyResult::Cancel => {
                 self.cheat_draft.clear();
                 self.editing_gba_cheat = false;
             }
-            "backspace" => {
-                self.cheat_draft.pop();
-            }
-            _ => {
-                if let Some(character) = &event.keystroke.key_char
-                    && self.cheat_draft.len() < 128
-                    && !character.chars().any(char::is_control)
-                {
-                    self.cheat_draft.push_str(character);
-                }
-            }
+            TextKeyResult::Edited | TextKeyResult::Ignored => {}
         }
     }
 
     fn on_cover_query_key(&mut self, event: &KeyDownEvent) {
-        match event.keystroke.key.as_str() {
-            "enter" | "escape" => self.editing_cover_query = false,
-            "backspace" => {
-                self.cover_art_query.pop();
-            }
-            _ => {
-                if let Some(character) = &event.keystroke.key_char
-                    && self.cover_art_query.len() < 512
-                    && !character.chars().any(char::is_control)
-                {
-                    self.cover_art_query.push_str(character);
-                }
-            }
+        if matches!(
+            apply_text_key(&mut self.cover_art_query, event, 512),
+            TextKeyResult::Commit | TextKeyResult::Cancel
+        ) {
+            self.editing_cover_query = false;
         }
     }
 
@@ -1133,19 +920,11 @@ impl Shell {
         let in_catalog = self.overlay == Overlay::Consoles;
         let selected = self.library_selection_path();
         let query = if in_catalog { &mut self.catalog_query } else { &mut self.search };
-        match event.keystroke.key.as_str() {
-            "enter" | "escape" => self.searching = false,
-            "backspace" => {
-                query.pop();
-            }
-            _ => {
-                if let Some(character) = &event.keystroke.key_char
-                    && query.len() < 4096
-                    && !character.chars().any(char::is_control)
-                {
-                    query.push_str(character);
-                }
-            }
+        if matches!(
+            apply_text_key(query, event, 4096),
+            TextKeyResult::Commit | TextKeyResult::Cancel
+        ) {
+            self.searching = false;
         }
         if !in_catalog {
             self.rebuild_library(selected.as_deref());
@@ -1417,30 +1196,164 @@ impl Shell {
                     return;
                 }
             }
-            Target::AddFolder | Target::OpenGame | Target::GameOptions | Target::PlaySelected
-            | Target::Refresh | Target::RefreshMetadata | Target::ToggleAutoMetadata
-            | Target::CoverArt | Target::CoverArtGame(_) | Target::EditCoverQuery
-            | Target::PullSelectedCover | Target::PickCoverFile | Target::PullAllCovers
-            | Target::Search | Target::CatalogSearch | Target::Catalog | Target::Appearance
-            | Target::Console(_) | Target::NativeLibrary | Target::SortGames
-            | Target::Alphabet | Target::Letter(_) | Target::GameDetails
-            | Target::Category(_) | Target::Setting(_) | Target::SettingsPreset | Target::Theme(_)
-            | Target::OpenNand | Target::OpenMods | Target::OpenGameMods | Target::OpenLogs
-            | Target::InstallContent | Target::InstallFirmware | Target::VerifyContent
-            | Target::More | Target::Back => self.activate_frontend_target(target, window, cx),
-            Target::EmulationSettings | Target::PauseGame | Target::Resume
-            | Target::Stop | Target::Restart | Target::Approve
-            | Target::SwkbdSubmit | Target::SwkbdCancel | Target::SwkbdEdit
-            | Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset => {
-                self.activate_session_target(target);
+            Target::AddFolder => self.pick(Picker::Folder, window, cx),
+            Target::OpenGame => self.pick(Picker::Game, window, cx),
+            Target::GameOptions => self.open_game_options(),
+            Target::PlaySelected => {
+                if self.can_play_selection()
+                    && let Some(path) = self.entries().get(self.selected).map(|entry| entry.path.clone())
+                {
+                    self.set_library_selection(self.selected);
+                    self.launch(path, window);
+                }
             }
-            Target::SaveState | Target::LoadState | Target::CycleSaveSlot
-            | Target::ToggleFastForward | Target::RewindStep
-            | Target::ToggleGbaColorCorrection | Target::ToggleGbaBlending
-            | Target::ResetGame | Target::PickGbaBios | Target::ClearGbaBios
-            | Target::ToggleGbaSettingColor | Target::ToggleGbaSettingBlend
-            | Target::AddGbaCheat | Target::ClearGbaCheats => {
-                self.activate_gba_target(target, window, cx);
+            Target::Refresh => self.refresh_metadata(false, window, cx),
+            Target::RefreshMetadata => {
+                self.message = Some("Refreshing game metadata…".into());
+                self.refresh_metadata(true, window, cx);
+            }
+            Target::ToggleAutoMetadata => self.set_auto_metadata(!self.auto_extract_metadata, window, cx),
+            Target::CoverArt => self.open_cover_art(),
+            Target::CoverArtGame(index) => self.select_cover_art_game(index),
+            Target::EditCoverQuery => self.editing_cover_query = true,
+            Target::PullSelectedCover => self.pull_selected_cover(window, cx),
+            Target::PickCoverFile => {
+                if let Some(index) = self.selected_cover_art_index()
+                    && let Some(path) = self.entries().get(index).map(|entry| entry.path.clone())
+                {
+                    self.pick(Picker::CoverArt(path), window, cx);
+                }
+            }
+            Target::PullAllCovers => self.pull_all_missing_covers(window, cx),
+            Target::Search | Target::CatalogSearch => self.searching = true,
+            Target::Catalog => {
+                self.catalog_query.clear();
+                self.open_overlay(Overlay::Consoles, Target::CatalogSearch);
+            }
+            Target::Appearance => self.open_settings(Category::Appearance),
+            Target::Console(console) => self.choose_console(Some(console)),
+            Target::NativeLibrary => self.choose_console(None),
+            Target::SortGames => {
+                let selected = self.library_selection_path();
+                self.alphabetical = !self.alphabetical;
+                self.rebuild_library(selected.as_deref());
+                self.scroll_to_game(self.selected);
+            }
+            Target::Alphabet => {
+                if let Some((letter, _)) = self.letter_index().first() {
+                    self.open_overlay(Overlay::Alphabet, Target::Letter(*letter));
+                }
+            }
+            Target::Letter(letter) => self.jump_to_letter(letter),
+            Target::GameDetails => self.open_game_details(),
+            Target::Category(category) => self.select_category(category),
+            Target::Setting(_) | Target::SettingsPreset => {}
+            Target::Theme(action) => self.appearance.activate(action, &self.dir, window, cx),
+            Target::OpenNand => self.open_directory("nand", cx),
+            Target::OpenMods => self.open_directory("load", cx),
+            Target::OpenGameMods => {
+                if let Some(program_id) = self.selected_program_id().map(str::to_owned) {
+                    self.open_directory(&format!("load/{program_id}"), cx);
+                }
+            }
+            Target::OpenLogs => self.open_directory("log", cx),
+            Target::InstallContent => self.pick(Picker::Content, window, cx),
+            Target::InstallFirmware => self.pick(Picker::Firmware, window, cx),
+            Target::VerifyContent => self.run_content(ContentOperation::VerifyContent, None, window, cx),
+            Target::More => {
+                let component = self.hidden_shortcuts().next();
+                if let Some(component) = component {
+                    self.open_overlay(Overlay::More, Target::Shortcut(component));
+                }
+            }
+            Target::Back => self.back(cx),
+            Target::EmulationSettings if self.session == Session::Running => {
+                self.pause_destination = PauseDestination::EmulationSettings;
+                self.request_pause();
+            }
+            Target::EmulationSettings => self.open_settings(Category::Emulation),
+            Target::PauseGame if self.session == Session::Running => {
+                self.pause_destination = PauseDestination::PauseMenu;
+                self.request_pause();
+            }
+            Target::Resume if self.session == Session::Paused => {
+                match self.client.resume() {
+                    Ok(()) => self.session = Session::Resuming,
+                    Err(error) => self.message = Some(error),
+                }
+            }
+            Target::Stop if self.session == Session::Running => {
+                self.pause_destination = PauseDestination::ConfirmStop;
+                self.request_pause();
+            }
+            Target::Restart | Target::Stop if self.session == Session::Paused => {
+                self.overlay = Overlay::Confirm(target);
+                self.target = Target::Back;
+            }
+            Target::Approve => {
+                if let Overlay::Confirm(action) = self.overlay {
+                    if action != Target::Restart
+                        && let Some(handoff) = self.active_ble_handoff.as_deref()
+                    {
+                        self.controller.resume_native_with_handoff(Some(handoff));
+                        self.controller.set_native_muted(true);
+                    }
+                    let result = if action == Target::Restart { self.client.restart() } else { self.client.stop() };
+                    match result {
+                        Ok(()) => self.session = Session::Closing,
+                        Err(error) => self.message = Some(error),
+                    }
+                }
+            }
+            Target::SwkbdSubmit => self.submit_swkbd(),
+            Target::SwkbdCancel => self.cancel_swkbd(),
+            Target::SwkbdEdit => {
+                if let Some(swkbd) = &mut self.swkbd {
+                    swkbd.dismiss_confirm();
+                }
+            }
+            Target::TasRecordToggle if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_record_toggle() {
+                    self.message = Some(error);
+                }
+            }
+            Target::TasPlayToggle if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_play_toggle() {
+                    self.message = Some(error);
+                }
+            }
+            Target::TasReset if self.client.is_switch_session() => {
+                if let Err(error) = self.client.tas_reset() {
+                    self.message = Some(error);
+                }
+            }
+            Target::PauseGame | Target::Resume | Target::Stop | Target::Restart
+            | Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset => {}
+            Target::CycleSaveSlot if self.session == Session::Paused => {
+                self.gba_save_slot = (self.gba_save_slot % 9) + 1;
+            }
+            Target::SaveState | Target::LoadState | Target::ToggleFastForward
+            | Target::RewindStep | Target::ToggleGbaColorCorrection
+            | Target::ToggleGbaBlending | Target::ResetGame => {
+                self.activate_paused_gba(target);
+            }
+            Target::CycleSaveSlot => {}
+            Target::PickGbaBios => self.pick(Picker::Bios, window, cx),
+            Target::ClearGbaBios => {
+                self.gba_bios_path = None;
+                self.target = Target::PickGbaBios;
+                self.message = Some("Cleared custom GBA BIOS (using HLE BIOS).".into());
+            }
+            Target::ToggleGbaSettingColor => self.gba_color_correction = !self.gba_color_correction,
+            Target::ToggleGbaSettingBlend => self.gba_interframe_blending = !self.gba_interframe_blending,
+            Target::AddGbaCheat => {
+                self.editing_gba_cheat = true;
+                self.cheat_draft.clear();
+            }
+            Target::ClearGbaCheats => {
+                self.gba_cheats.clear();
+                self.target = Target::AddGbaCheat;
+                self.message = Some("Cleared all GBA cheats.".into());
             }
             Target::SettingChoice(_) => unreachable!(),
         }
@@ -1530,219 +1443,41 @@ impl Shell {
         true
     }
 
-    fn activate_frontend_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        match target {
-            Target::AddFolder => self.pick(Picker::Folder, window, cx),
-            Target::OpenGame => self.pick(Picker::Game, window, cx),
-            Target::GameOptions => self.open_game_options(),
-            Target::PlaySelected => {
-                if self.can_play_selection()
-                    && let Some(path) = self.entries().get(self.selected).map(|entry| entry.path.clone())
-                {
-                    self.set_library_selection(self.selected);
-                    self.launch(path, window);
-                }
-            }
-            Target::Refresh => self.refresh_metadata(false, window, cx),
-            Target::RefreshMetadata => {
-                self.message = Some("Refreshing game metadata…".into());
-                self.refresh_metadata(true, window, cx);
-            }
-            Target::ToggleAutoMetadata => self.set_auto_metadata(!self.auto_extract_metadata, window, cx),
-            Target::CoverArt => self.open_cover_art(),
-            Target::CoverArtGame(index) => self.select_cover_art_game(index),
-            Target::EditCoverQuery => self.editing_cover_query = true,
-            Target::PullSelectedCover => self.pull_selected_cover(window, cx),
-            Target::PickCoverFile => {
-                if let Some(index) = self.selected_cover_art_index()
-                    && let Some(path) = self.entries().get(index).map(|entry| entry.path.clone())
-                {
-                    self.pick(Picker::CoverArt(path), window, cx);
-                }
-            }
-            Target::PullAllCovers => self.pull_all_missing_covers(window, cx),
-            Target::Search | Target::CatalogSearch => self.searching = true,
-            Target::Catalog => {
-                self.catalog_query.clear();
-                self.open_overlay(Overlay::Consoles, Target::CatalogSearch);
-            }
-            Target::Appearance => self.open_settings(Category::Appearance),
-            Target::Console(console) => self.choose_console(Some(console)),
-            Target::NativeLibrary => self.choose_console(None),
-            Target::SortGames => {
-                let selected = self.library_selection_path();
-                self.alphabetical = !self.alphabetical;
-                self.rebuild_library(selected.as_deref());
-                self.scroll_to_game(self.selected);
-            }
-            Target::Alphabet => {
-                if let Some((letter, _)) = self.letter_index().first() {
-                    self.open_overlay(Overlay::Alphabet, Target::Letter(*letter));
-                }
-            }
-            Target::Letter(letter) => self.jump_to_letter(letter),
-            Target::GameDetails => self.open_game_details(),
-            Target::Category(category) => self.select_category(category),
-            Target::Setting(_) | Target::SettingsPreset => {}
-            Target::Theme(action) => self.appearance.activate(action, &self.dir, window, cx),
-            Target::OpenNand => self.open_directory("nand", cx),
-            Target::OpenMods => self.open_directory("load", cx),
-            Target::OpenGameMods => {
-                if let Some(program_id) = self.selected_program_id().map(str::to_owned) {
-                    self.open_directory(&format!("load/{program_id}"), cx);
-                }
-            }
-            Target::OpenLogs => self.open_directory("log", cx),
-            Target::InstallContent => self.pick(Picker::Content, window, cx),
-            Target::InstallFirmware => self.pick(Picker::Firmware, window, cx),
-            Target::VerifyContent => self.run_content(ContentOperation::VerifyContent, None, window, cx),
-            Target::More => {
-                let component = self.hidden_shortcuts().next();
-                if let Some(component) = component {
-                    self.open_overlay(Overlay::More, Target::Shortcut(component));
-                }
-            }
-            Target::Back => self.back(cx),
-            _ => unreachable!(),
+    fn activate_paused_gba(&mut self, target: Target) {
+        if self.session != Session::Paused || !self.session_is_gba() {
+            return;
         }
-    }
-
-    fn activate_session_target(&mut self, target: Target) {
-        match target {
-            Target::EmulationSettings if self.session == Session::Running => {
-                self.pause_destination = PauseDestination::EmulationSettings;
-                self.request_pause();
-            }
-            Target::EmulationSettings => self.open_settings(Category::Emulation),
-            Target::PauseGame if self.session == Session::Running => {
-                self.pause_destination = PauseDestination::PauseMenu;
-                self.request_pause();
-            }
-            Target::Resume if self.session == Session::Paused => {
-                match self.client.resume() {
-                    Ok(()) => self.session = Session::Resuming,
-                    Err(error) => self.message = Some(error),
-                }
-            }
-            Target::Stop if self.session == Session::Running => {
-                self.pause_destination = PauseDestination::ConfirmStop;
-                self.request_pause();
-            }
-            Target::Restart | Target::Stop if self.session == Session::Paused => {
-                self.overlay = Overlay::Confirm(target);
-                self.target = Target::Back;
-            }
-            Target::Approve => {
-                if let Overlay::Confirm(action) = self.overlay {
-                    if action != Target::Restart
-                        && let Some(handoff) = self.active_ble_handoff.as_deref()
-                    {
-                        self.controller.resume_native_with_handoff(Some(handoff));
-                        self.controller.set_native_muted(true);
-                    }
-                    let result = if action == Target::Restart { self.client.restart() } else { self.client.stop() };
-                    match result {
-                        Ok(()) => self.session = Session::Closing,
-                        Err(error) => self.message = Some(error),
-                    }
-                }
-            }
-            Target::SwkbdSubmit => self.submit_swkbd(),
-            Target::SwkbdCancel => self.cancel_swkbd(),
-            Target::SwkbdEdit => {
-                if let Some(swkbd) = &mut self.swkbd {
-                    swkbd.dismiss_confirm();
-                }
-            }
-            Target::TasRecordToggle if self.client.is_switch_session() => {
-                if let Err(error) = self.client.tas_record_toggle() {
-                    self.message = Some(error);
-                }
-            }
-            Target::TasPlayToggle if self.client.is_switch_session() => {
-                if let Err(error) = self.client.tas_play_toggle() {
-                    self.message = Some(error);
-                }
-            }
-            Target::TasReset if self.client.is_switch_session() => {
-                if let Err(error) = self.client.tas_reset() {
-                    self.message = Some(error);
-                }
-            }
-            Target::PauseGame | Target::Resume | Target::Stop | Target::Restart
-            | Target::TasRecordToggle | Target::TasPlayToggle | Target::TasReset => {}
-            _ => unreachable!(),
-        }
-    }
-
-    fn activate_gba_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        match target {
-            Target::SaveState if self.session == Session::Paused && self.session_is_gba() => {
+        let (action, result) = match target {
+            Target::SaveState => {
                 let slot = self.gba_save_slot;
-                let result = self.client.save_state(slot);
-                self.queue_gba_action(PendingGbaAction::SaveState(slot), result);
+                (PendingGbaAction::SaveState(slot), self.client.save_state(slot))
             }
-            Target::LoadState if self.session == Session::Paused && self.session_is_gba() => {
+            Target::LoadState => {
                 let slot = self.gba_save_slot;
-                let result = self.client.load_state(slot);
-                self.queue_gba_action(PendingGbaAction::LoadState(slot), result);
+                (PendingGbaAction::LoadState(slot), self.client.load_state(slot))
             }
-            Target::CycleSaveSlot if self.session == Session::Paused => {
-                self.gba_save_slot = (self.gba_save_slot % 9) + 1;
-            }
-            Target::ToggleFastForward if self.session == Session::Paused && self.session_is_gba() => {
+            Target::ToggleFastForward => {
                 let next = !self.gba_fast_forward;
-                let result = self.client.set_fast_forward(next);
-                self.queue_gba_action(PendingGbaAction::FastForward(next), result);
+                (PendingGbaAction::FastForward(next), self.client.set_fast_forward(next))
             }
-            Target::RewindStep if self.session == Session::Paused && self.session_is_gba() => {
-                let result = self.client.rewind_step();
-                self.queue_gba_action(PendingGbaAction::RewindStep, result);
-            }
-            Target::ToggleGbaColorCorrection if self.session == Session::Paused && self.session_is_gba() => {
+            Target::RewindStep => (PendingGbaAction::RewindStep, self.client.rewind_step()),
+            Target::ToggleGbaColorCorrection => {
                 let next = !self.gba_color_correction;
-                let result = self.client.set_video_options(next, self.gba_interframe_blending);
-                self.queue_gba_action(PendingGbaAction::ColorCorrection(next), result);
+                (
+                    PendingGbaAction::ColorCorrection(next),
+                    self.client.set_video_options(next, self.gba_interframe_blending),
+                )
             }
-            Target::ToggleGbaBlending if self.session == Session::Paused && self.session_is_gba() => {
+            Target::ToggleGbaBlending => {
                 let next = !self.gba_interframe_blending;
-                let result = self.client.set_video_options(self.gba_color_correction, next);
-                self.queue_gba_action(PendingGbaAction::Blending(next), result);
+                (
+                    PendingGbaAction::Blending(next),
+                    self.client.set_video_options(self.gba_color_correction, next),
+                )
             }
-            Target::ResetGame if self.session == Session::Paused && self.session_is_gba() => {
-                let result = self.client.reset_game();
-                self.queue_gba_action(PendingGbaAction::ResetGame, result);
-            }
-            Target::PickGbaBios => self.pick(Picker::Bios, window, cx),
-            Target::ClearGbaBios => {
-                self.gba_bios_path = None;
-                self.target = Target::PickGbaBios;
-                self.message = Some("Cleared custom GBA BIOS (using HLE BIOS).".into());
-            }
-            Target::ToggleGbaSettingColor => self.gba_color_correction = !self.gba_color_correction,
-            Target::ToggleGbaSettingBlend => self.gba_interframe_blending = !self.gba_interframe_blending,
-            Target::AddGbaCheat => {
-                self.editing_gba_cheat = true;
-                self.cheat_draft.clear();
-            }
-            Target::ClearGbaCheats => {
-                self.gba_cheats.clear();
-                self.target = Target::AddGbaCheat;
-                self.message = Some("Cleared all GBA cheats.".into());
-            }
-            Target::SaveState
-            | Target::LoadState
-            | Target::CycleSaveSlot
-            | Target::ToggleFastForward
-            | Target::RewindStep
-            | Target::ToggleGbaColorCorrection
-            | Target::ToggleGbaBlending
-            | Target::ResetGame => {}
-            _ => unreachable!(),
-        }
-    }
-
-    fn queue_gba_action(&mut self, action: PendingGbaAction, result: Result<(), String>) {
+            Target::ResetGame => (PendingGbaAction::ResetGame, self.client.reset_game()),
+            _ => return,
+        };
         match result {
             Ok(()) => self.pending_gba_action = Some(action),
             Err(error) => self.message = Some(error),
@@ -1957,39 +1692,36 @@ impl Shell {
             }
             Target::SettingsPreset => {
                 let Some(config) = &mut self.settings else { return };
-                match &self.game_options {
-                    Some(path) if index == SettingsPreset::ALL.len() => match config.clear_game_preset(path) {
+                if let Some(path) = &self.game_options
+                    && index == SettingsPreset::ALL.len()
+                {
+                    match config.clear_game_preset(path) {
                         Ok(()) => {
                             self.message = Some("Cleared game preset overrides (using global settings).".into());
                         }
-                        Err(error) => self.message = Some(error.to_string()),
-                    },
-                    Some(path) => match SettingsPreset::from_index(index) {
-                        Ok(preset) => match config.apply_game_preset(path, preset) {
+                        Err(error) => self.message = Some(error),
+                    }
+                    return;
+                }
+                match SettingsPreset::from_index(index) {
+                    Ok(preset) => {
+                        let result = match &self.game_options {
+                            Some(path) => config.apply_game_preset(path, preset),
+                            None => config.apply_preset(preset),
+                        };
+                        match result {
                             Ok(()) => {
+                                let scope = if self.game_options.is_some() { " for this game" } else { "" };
                                 self.message = Some(format!(
-                                    "Applied {} preset for this game. {}",
+                                    "Applied {} preset{scope}. {}",
                                     preset.label(),
                                     preset.summary()
                                 ));
                             }
-                            Err(error) => self.message = Some(error.to_string()),
-                        },
-                        Err(error) => self.message = Some(error.to_string()),
-                    },
-                    None => match SettingsPreset::from_index(index) {
-                        Ok(preset) => match config.apply_preset(preset) {
-                            Ok(()) => {
-                                self.message = Some(format!(
-                                    "Applied {} preset. {}",
-                                    preset.label(),
-                                    preset.summary()
-                                ));
-                            }
-                            Err(error) => self.message = Some(error.to_string()),
-                        },
-                        Err(error) => self.message = Some(error.to_string()),
-                    },
+                            Err(error) => self.message = Some(error),
+                        }
+                    }
+                    Err(error) => self.message = Some(error.to_string()),
                 }
             }
             Target::ToggleAutoMetadata => self.set_auto_metadata(index == 1, window, cx),
@@ -2017,6 +1749,37 @@ impl Shell {
             self.message = Some("Automatic metadata extraction disabled.".into());
         }
     }
+}
 
+pub(crate) enum TextKeyResult {
+    Ignored,
+    Edited,
+    Commit,
+    Cancel,
+}
 
+pub(crate) fn apply_text_key(
+    buffer: &mut String,
+    event: &KeyDownEvent,
+    max_len: usize,
+) -> TextKeyResult {
+    match event.keystroke.key.as_str() {
+        "enter" => TextKeyResult::Commit,
+        "escape" => TextKeyResult::Cancel,
+        "backspace" => {
+            buffer.pop();
+            TextKeyResult::Edited
+        }
+        _ => {
+            if let Some(character) = &event.keystroke.key_char
+                && buffer.len() < max_len
+                && !character.chars().any(char::is_control)
+            {
+                buffer.push_str(character);
+                TextKeyResult::Edited
+            } else {
+                TextKeyResult::Ignored
+            }
+        }
+    }
 }

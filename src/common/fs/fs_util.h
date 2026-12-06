@@ -82,4 +82,24 @@ concept IsChar = std::same_as<T, char>;
  */
 [[nodiscard]] std::string PathToUTF8String(const std::filesystem::path& path);
 
+/**
+ * Converts a generic path-like value to a native std::filesystem::path.
+ * On Windows, narrow char strings are interpreted as UTF-8 via ToU8String.
+ */
+[[nodiscard]] inline const std::filesystem::path& ToNativePath(
+    const std::filesystem::path& path) noexcept {
+    return path;
+}
+
+template <typename Path>
+    requires(!std::same_as<std::remove_cvref_t<Path>, std::filesystem::path> &&
+             requires { typename Path::value_type; })
+[[nodiscard]] inline std::filesystem::path ToNativePath(const Path& path) {
+    if constexpr (IsChar<typename Path::value_type>) {
+        return std::filesystem::path{ToU8String(path)};
+    } else {
+        return std::filesystem::path{path};
+    }
+}
+
 } // namespace Common::FS

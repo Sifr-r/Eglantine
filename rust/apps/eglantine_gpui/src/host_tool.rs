@@ -3,11 +3,11 @@
 
 use crate::core_worker::{CoreWorker, WORKER_FLAG};
 use crate::emulator_config::CoreBackend;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,10 +53,54 @@ pub(crate) enum Event {
 }
 
 #[derive(Deserialize)]
-struct Envelope {
+struct Envelope<T> {
     version: u32,
     #[serde(flatten)]
-    event: Event,
+    event: T,
+}
+
+pub fn read_protocol_frame<T: DeserializeOwned>(
+    reader: &mut impl BufRead,
+    max_frame: u64,
+    expected_version: u32,
+    label: &str,
+) -> Result<Option<T>, String> {
+    let mut frame = Vec::new();
+    let size = reader
+        .take(max_frame + 1)
+        .read_until(b'\n', &mut frame)
+        .map_err(|error| format!("Could not read {label} event: {error}"))?;
+    if size == 0 {
+        return Ok(None);
+    }
+    if size as u64 > max_frame || frame.last() != Some(&b'\n') {
+        return Err(format!("{label} sent an incomplete or oversized event"));
+    }
+    let parsed: Envelope<T> = serde_json::from_slice(&frame)
+        .map_err(|error| format!("Invalid {label} event: {error}"))?;
+    if parsed.version != expected_version {
+        return Err(format!("{label} protocol version {} is unsupported", parsed.version));
+    }
+    Ok(Some(parsed.event))
+}
+
+pub fn stop_child(
+    child: &mut Child,
+    stdin: Option<ChildStdin>,
+    timeout: Duration,
+    poll_interval: Duration,
+) {
+    drop(stdin);
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(poll_interval),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn worker_for_core(core: CoreBackend) -> CoreWorker {
@@ -132,21 +176,7 @@ pub(crate) fn run(args: &[&OsStr], timeout: Duration, mut event: impl FnMut(Even
 }
 
 fn read_event(reader: &mut impl BufRead) -> Result<Option<Event>, String> {
-    let mut frame = Vec::new();
-    let size = reader.take(MAX_FRAME + 1).read_until(b'\n', &mut frame)
-        .map_err(|error| format!("Could not read emulator tool event: {error}"))?;
-    if size == 0 {
-        return Ok(None);
-    }
-    if size as u64 > MAX_FRAME || frame.last() != Some(&b'\n') {
-        return Err("The emulator tool sent an incomplete or oversized event".into());
-    }
-    let parsed: Envelope = serde_json::from_slice(&frame)
-        .map_err(|error| format!("Invalid emulator tool event: {error}"))?;
-    if parsed.version != 1 {
-        return Err(format!("The emulator tool protocol version {} is unsupported", parsed.version));
-    }
-    Ok(Some(parsed.event))
+    read_protocol_frame(reader, MAX_FRAME, 1, "emulator tool")
 }
 
 #[cfg(test)]

@@ -57,41 +57,73 @@ IR::U1 EvaluateIntCmp(IR::IREmitter& ir, u32 cmp, bool is_signed, const IR::U32&
 }
 
 IR::U1 EvaluateFloatCmp(IR::IREmitter& ir, u32 cmp, const IR::F32& a, const IR::F32& b) {
-    switch (cmp) {
-    case 0:
+    if (cmp == 0) {
         return ir.Imm1(false);
-    case 1:
-        return ir.FPLessThan(a, b, {}, true);
-    case 2:
-        return ir.FPEqual(a, b, {}, true);
-    case 3:
-        return ir.FPLessThanEqual(a, b, {}, true);
-    case 4:
-        return ir.FPGreaterThan(a, b, {}, true);
-    case 5:
-        return ir.FPNotEqual(a, b, {}, true);
-    case 6:
-        return ir.FPGreaterThanEqual(a, b, {}, true);
-    case 7:
+    }
+    if (cmp == 7) {
         return ir.FPOrdered(a, b);
-    case 8:
+    }
+    if (cmp == 8) {
         return ir.FPUnordered(a, b);
-    case 9:
-        return ir.FPLessThan(a, b, {}, false);
-    case 10:
-        return ir.FPEqual(a, b, {}, false);
-    case 11:
-        return ir.FPLessThanEqual(a, b, {}, false);
-    case 12:
-        return ir.FPGreaterThan(a, b, {}, false);
-    case 13:
-        return ir.FPNotEqual(a, b, {}, false);
-    case 14:
-        return ir.FPGreaterThanEqual(a, b, {}, false);
-    case 15:
+    }
+    if (cmp == 15) {
         return ir.Imm1(true);
+    }
+    const bool ordered = cmp < 8;
+    switch (cmp > 8 ? cmp - 8 : cmp) {
+    case 1:
+        return ir.FPLessThan(a, b, {}, ordered);
+    case 2:
+        return ir.FPEqual(a, b, {}, ordered);
+    case 3:
+        return ir.FPLessThanEqual(a, b, {}, ordered);
+    case 4:
+        return ir.FPGreaterThan(a, b, {}, ordered);
+    case 5:
+        return ir.FPNotEqual(a, b, {}, ordered);
+    case 6:
+        return ir.FPGreaterThanEqual(a, b, {}, ordered);
     default:
         return ir.Imm1(false);
+    }
+}
+
+struct MemWidthSpec {
+    u32 bits;
+    bool is_signed;
+    u32 reg_count;
+};
+
+constexpr std::array<MemWidthSpec, 7> kMemWidthTable{{
+    {8, false, 1},
+    {8, true, 1},
+    {16, false, 1},
+    {16, true, 1},
+    {32, false, 1},
+    {64, false, 2},
+    {128, false, 4},
+}};
+
+enum class AtomicOp { IAdd, UMin, UMax, And, Or, Xor, Exchange };
+
+constexpr std::optional<AtomicOp> DecodeAtomicOp(u32 op) noexcept {
+    switch (op) {
+    case 0:
+        return AtomicOp::IAdd;
+    case 1:
+        return AtomicOp::UMin;
+    case 2:
+        return AtomicOp::UMax;
+    case 5:
+        return AtomicOp::And;
+    case 6:
+        return AtomicOp::Or;
+    case 7:
+        return AtomicOp::Xor;
+    case 8:
+        return AtomicOp::Exchange;
+    default:
+        return std::nullopt;
     }
 }
 
@@ -101,17 +133,11 @@ TranslateOutcome AmpereTranslator::Fail(std::string msg) {
     return {.ok = false, .reason = std::move(msg)};
 }
 
-IR::U1 AmpereTranslator::ReadPred(u32 pred_bits) const {
+IR::U1 AmpereTranslator::ReadPred(u32 pred_bits, bool uniform) const {
     const u32 id = pred_bits & 7U;
     const bool neg = (pred_bits & 8U) != 0;
-    const IR::Pred pred = id == 7 ? IR::Pred::PT : static_cast<IR::Pred>(id);
-    return ir.GetPred(pred, neg);
-}
-
-IR::U1 AmpereTranslator::ReadUPred(u32 upred_bits) const {
-    const u32 id = upred_bits & 7U;
-    const bool neg = (upred_bits & 8U) != 0;
-    const IR::Pred pred = id == 7 ? IR::Pred::UPT : IR::UniformPred(id);
+    const IR::Pred pred = id == 7 ? (uniform ? IR::Pred::UPT : IR::Pred::PT)
+                                  : (uniform ? IR::UniformPred(id) : static_cast<IR::Pred>(id));
     return ir.GetPred(pred, neg);
 }
 
@@ -130,25 +156,19 @@ AmpereTranslator::GuardState AmpereTranslator::DecodeGuard(const Instruction& in
     return {.always_true = false, .always_false = false, .cond = ReadPred(bits)};
 }
 
-IR::U32 AmpereTranslator::ReadReg(u32 reg) const {
-    if (reg >= 255) {
-        return ir.Imm32(0U);
+IR::U32 AmpereTranslator::ReadReg(u32 reg, bool uniform) const {
+    if (uniform) {
+        return reg >= 63 ? ir.Imm32(0U) : ir.GetReg(IR::UniformReg(reg));
     }
-    return ir.GetReg(static_cast<IR::Reg>(reg));
+    return reg >= 255 ? ir.Imm32(0U) : ir.GetReg(static_cast<IR::Reg>(reg));
 }
 
-IR::U32 AmpereTranslator::ReadUReg(u32 ureg) const {
-    if (ureg >= 63) {
-        return ir.Imm32(0U);
-    }
-    return ir.GetReg(IR::UniformReg(ureg));
-}
-
-void AmpereTranslator::WriteReg(u32 reg, const IR::U32& value, const GuardState& guard) {
-    if (reg >= 255) {
+void AmpereTranslator::WriteReg(u32 reg, const IR::U32& value, const GuardState& guard,
+                                bool uniform) {
+    if (uniform ? (reg >= 63) : (reg >= 255)) {
         return;
     }
-    const auto dst = static_cast<IR::Reg>(reg);
+    const IR::Reg dst = uniform ? IR::UniformReg(reg) : static_cast<IR::Reg>(reg);
     if (guard.always_true) {
         ir.SetReg(dst, value);
     } else {
@@ -156,23 +176,12 @@ void AmpereTranslator::WriteReg(u32 reg, const IR::U32& value, const GuardState&
     }
 }
 
-void AmpereTranslator::WriteUReg(u32 ureg, const IR::U32& value, const GuardState& guard) {
-    if (ureg >= 63) {
-        return;
-    }
-    const IR::Reg dst = IR::UniformReg(ureg);
-    if (guard.always_true) {
-        ir.SetReg(dst, value);
-    } else {
-        ir.SetReg(dst, IR::U32{ir.Select(guard.cond, value, ir.GetReg(dst))});
-    }
-}
-
-void AmpereTranslator::WritePred(u32 pred_id, const IR::U1& value, const GuardState& guard) {
+void AmpereTranslator::WritePred(u32 pred_id, const IR::U1& value, const GuardState& guard,
+                                 bool uniform) {
     if (pred_id >= 7) {
         return;
     }
-    const auto dst = static_cast<IR::Pred>(pred_id);
+    const IR::Pred dst = uniform ? IR::UniformPred(pred_id) : static_cast<IR::Pred>(pred_id);
     if (guard.always_true) {
         ir.SetPred(dst, value);
     } else {
@@ -180,40 +189,35 @@ void AmpereTranslator::WritePred(u32 pred_id, const IR::U1& value, const GuardSt
     }
 }
 
-void AmpereTranslator::WriteUPred(u32 upred_id, const IR::U1& value, const GuardState& guard) {
-    if (upred_id >= 7) {
+IR::Value AmpereTranslator::ReadVectorReg(u32 base_reg, u32 count) const {
+    switch (count) {
+    case 1:
+        return ReadReg(base_reg);
+    case 2:
+        return ir.CompositeConstruct(ReadReg(base_reg), ReadReg(base_reg + 1));
+    default:
+        return ir.CompositeConstruct(ReadReg(base_reg), ReadReg(base_reg + 1),
+                                     ReadReg(base_reg + 2), ReadReg(base_reg + 3));
+    }
+}
+
+void AmpereTranslator::WriteVectorReg(u32 base_reg, const IR::Value& value, u32 count,
+                                      const GuardState& guard) {
+    if (count == 1) {
+        WriteReg(base_reg, IR::U32{value}, guard);
         return;
     }
-    const IR::Pred dst = IR::UniformPred(upred_id);
-    if (guard.always_true) {
-        ir.SetPred(dst, value);
-    } else {
-        ir.SetPred(dst, IR::U1{ir.Select(guard.cond, value, ir.GetPred(dst))});
+    for (u32 i = 0; i < count; ++i) {
+        WriteReg(base_reg + i, IR::U32{ir.CompositeExtract(value, i)}, guard);
     }
 }
 
-IR::U32 AmpereTranslator::ReadSrcOperand(const Instruction& insn, u32 form, bool uniform_op) {
-    switch (form) {
-    case 1: // Register
-        return uniform_op ? ReadUReg(insn.Bits(32, 8)) : ReadReg(insn.Bits(32, 8));
-    case 4: // 32-bit immediate
-        return ir.Imm32(insn.words[1]);
-    case 5: { // Constant buffer
-        const u32 bank = RemapCbufBank(insn.Bits(54, 5));
-        const u32 offset = insn.Bits(38, 16);
-        return ir.GetCbuf(ir.Imm32(bank), ir.Imm32(offset));
+IR::U64 AmpereTranslator::PackGlobalAddr(const IR::U32& lo, const IR::U32& hi, s32 offset) const {
+    IR::U64 addr = ir.PackUint2x32(ir.CompositeConstruct(lo, hi));
+    if (offset != 0) {
+        addr = ir.IAdd(addr, ir.Imm64(static_cast<s64>(offset)));
     }
-    case 6: // Uniform register in bits(32, 8)
-        return ReadUReg(insn.Bits(32, 8));
-    default:
-        return ir.Imm32(0U);
-    }
-}
-
-IR::F32 AmpereTranslator::ReadFloatSrc(const Instruction& insn, u32 form, bool abs_bit,
-                                       bool neg_bit) {
-    const IR::F32 raw = ir.BitCast<IR::F32>(ReadSrcOperand(insn, form, false));
-    return IR::F32{ir.FPAbsNeg(raw, abs_bit, neg_bit)};
+    return addr;
 }
 
 IR::U32 AmpereTranslator::ReadPackedSrc(const Instruction& insn, u32 bit_offset) {
@@ -222,7 +226,7 @@ IR::U32 AmpereTranslator::ReadPackedSrc(const Instruction& insn, u32 bit_offset)
         return ir.Imm32(0U);
     }
     if (insn.Bits(91, 1) != 0 && bit_offset == 64 && sel < 63) {
-        return ReadUReg(sel);
+        return ReadReg(sel, true);
     }
     return ReadReg(sel);
 }
@@ -234,8 +238,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
     bool abs_bit = false;
     bool neg_bit = false;
     if (which == 0) {
-        const u32 reg = insn.Bits(24, 8);
-        raw = uniform_op ? ReadUReg(reg) : ReadReg(reg);
+        raw = ReadReg(insn.Bits(24, 8), uniform_op);
         if (is_float) {
             abs_bit = insn.Bits(73, 1) != 0;
             neg_bit = insn.Bits(72, 1) != 0;
@@ -255,7 +258,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
                     neg_bit = insn.Bits(63, 1) != 0;
                 }
             } else {
-                raw = ReadUReg(insn.Bits(32, 8));
+                raw = ReadReg(insn.Bits(32, 8), true);
                 if (is_float) {
                     abs_bit = insn.Bits(62, 1) != 0;
                     neg_bit = insn.Bits(63, 1) != 0;
@@ -264,7 +267,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
         } else {
             const bool upper = (which == 1) ? (form == 2 || form == 3 || form == 7) : true;
             const u32 reg = insn.Bits(upper ? 64 : 32, 8);
-            raw = uniform_op ? ReadUReg(reg) : ReadReg(reg);
+            raw = ReadReg(reg, uniform_op);
             if (is_float) {
                 abs_bit = insn.Bits(upper ? 74 : 62, 1) != 0;
                 neg_bit = insn.Bits(upper ? 75 : 63, 1) != 0;
@@ -536,17 +539,11 @@ TranslateOutcome AmpereTranslator::TranslateMov(const Instruction& insn, u32 opc
                                                 const GuardState& guard) {
     const u32 dst = insn.Bits(16, 8);
     if (opcode == 0x2c2) {
-        WriteUReg(dst, ReadReg(insn.Bits(24, 8)), guard);
+        WriteReg(dst, ReadReg(insn.Bits(24, 8)), guard, true);
         return {};
     }
     const bool is_uniform = opcode == 0x282 || opcode == 0x882 || opcode == 0xa82;
-    const u32 form = insn.Bits(9, 3);
-    const IR::U32 val = ReadSrcOperand(insn, form, is_uniform);
-    if (is_uniform) {
-        WriteUReg(dst, val, guard);
-    } else {
-        WriteReg(dst, val, guard);
-    }
+    WriteReg(dst, ReadAluOperand(insn, 1, false, is_uniform), guard, is_uniform);
     return {};
 }
 
@@ -554,17 +551,10 @@ TranslateOutcome AmpereTranslator::TranslateSel(const Instruction& insn, u32 opc
                                                 const GuardState& guard) {
     const bool is_uniform = opcode == 0x287 || opcode == 0x887 || opcode == 0xa87;
     const u32 dst = insn.Bits(16, 8);
-    const u32 form = insn.Bits(9, 3);
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    const IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
-    const u32 sel_pred = insn.Bits(87, 4);
-    const IR::U1 cond = is_uniform ? ReadUPred(sel_pred) : ReadPred(sel_pred);
-    const IR::U32 res{ir.Select(cond, a, b)};
-    if (is_uniform) {
-        WriteUReg(dst, res, guard);
-    } else {
-        WriteReg(dst, res, guard);
-    }
+    const IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    const IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
+    const IR::U1 cond = ReadPred(insn.Bits(87, 4), is_uniform);
+    WriteReg(dst, IR::U32{ir.Select(cond, a, b)}, guard, is_uniform);
     return {};
 }
 
@@ -627,11 +617,7 @@ TranslateOutcome AmpereTranslator::TranslateSpecialReg(const Instruction& insn, 
     default:
         return Fail("unsupported SM86 special register");
     }
-    if (opcode == 0x9c3) {
-        WriteUReg(dst, val, guard);
-    } else {
-        WriteReg(dst, val, guard);
-    }
+    WriteReg(dst, val, guard, opcode == 0x9c3);
     return {};
 }
 
@@ -649,7 +635,7 @@ TranslateOutcome AmpereTranslator::TranslateLdc(const Instruction& insn, u32 opc
     IR::U32 offset = ir.Imm32(base_off);
     if (opcode == 0xabb) {
         if (idx_reg < 63) {
-            offset = ir.IAdd(offset, ReadUReg(idx_reg));
+            offset = ir.IAdd(offset, ReadReg(idx_reg, true));
         }
     } else if (opcode == 0xb82 && idx_reg < 255) {
         offset = ir.IAdd(offset, ReadReg(idx_reg));
@@ -680,23 +666,14 @@ TranslateOutcome AmpereTranslator::TranslateLdc(const Instruction& insn, u32 opc
     case 5: { // B64
         const IR::U32 lo = read_word(0);
         const IR::U32 hi = read_word(4);
-        if (is_uldc) {
-            WriteUReg(dst, lo, guard);
-            WriteUReg(dst + 1, hi, guard);
-        } else {
-            WriteReg(dst, lo, guard);
-            WriteReg(dst + 1, hi, guard);
-        }
+        WriteReg(dst, lo, guard, is_uldc);
+        WriteReg(dst + 1, hi, guard, is_uldc);
         return {};
     }
     default:
         return Fail("unsupported LDC/ULDC width");
     }
-    if (is_uldc) {
-        WriteUReg(dst, val, guard);
-    } else {
-        WriteReg(dst, val, guard);
-    }
+    WriteReg(dst, val, guard, is_uldc);
     return {};
 }
 
@@ -715,9 +692,9 @@ TranslateOutcome AmpereTranslator::TranslateIadd3(const Instruction& insn, u32 o
         return Fail("IADD3 complex carry fallback");
     }
 
-    IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
-    IR::U32 c = is_uniform ? ReadUReg(insn.Bits(64, 8)) : ReadPackedSrc(insn, 64);
+    IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
+    IR::U32 c = is_uniform ? ReadReg(insn.Bits(64, 8), true) : ReadPackedSrc(insn, 64);
 
     if (neg_a) {
         a = ir.BitwiseNot(a);
@@ -731,24 +708,16 @@ TranslateOutcome AmpereTranslator::TranslateIadd3(const Instruction& insn, u32 o
 
     IR::U32 sum = ir.IAdd(ir.IAdd(a, b), c);
     if (x_mode) {
-        const u32 cin_bits = insn.Bits(87, 4);
-        const IR::U1 cin = is_uniform ? ReadUPred(cin_bits) : ReadPred(cin_bits);
+        const IR::U1 cin = ReadPred(insn.Bits(87, 4), is_uniform);
         sum = ir.IAdd(sum, IR::U32{ir.Select(cin, ir.Imm32(1U), ir.Imm32(0U))});
     } else if (neg_a || neg_b || (neg_c && !is_uniform)) {
         const u32 extra = (neg_a ? 1U : 0U) + (neg_b ? 1U : 0U) + ((neg_c && !is_uniform) ? 1U : 0U);
         sum = ir.IAdd(sum, ir.Imm32(extra));
     }
 
-    if (is_uniform) {
-        WriteUReg(dst, sum, guard);
-        if (cout < 7) {
-            WriteUPred(cout, ir.ILessThan(sum, a, false), guard);
-        }
-    } else {
-        WriteReg(dst, sum, guard);
-        if (cout < 7) {
-            WritePred(cout, ir.ILessThan(sum, a, false), guard);
-        }
+    WriteReg(dst, sum, guard, is_uniform);
+    if (cout < 7) {
+        WritePred(cout, ir.ILessThan(sum, a, false), guard, is_uniform);
     }
     return {};
 }
@@ -776,11 +745,7 @@ TranslateOutcome AmpereTranslator::TranslateImad(const Instruction& insn, u32 op
     }
 
     const IR::U32 res = ir.IAdd(ir.IMul(a, b), c);
-    if (is_uniform) {
-        WriteUReg(dst, res, guard);
-    } else {
-        WriteReg(dst, res, guard);
-    }
+    WriteReg(dst, res, guard, is_uniform);
     return {};
 }
 
@@ -795,19 +760,15 @@ TranslateOutcome AmpereTranslator::TranslateLea(const Instruction& insn, u32 opc
     if (hi) {
         return Fail("LEA.HI uses 64-bit shift fallback");
     }
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
+    const IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
     if (neg_b) {
         b = ir.INeg(b);
     }
     const IR::U32 scaled =
         scale == 0 ? a : IR::U32{ir.ShiftLeftLogical(a, ir.Imm32(scale))};
     const IR::U32 res = ir.IAdd(scaled, b);
-    if (is_uniform) {
-        WriteUReg(dst, res, guard);
-    } else {
-        WriteReg(dst, res, guard);
-    }
+    WriteReg(dst, res, guard, is_uniform);
     return {};
 }
 
@@ -815,11 +776,10 @@ TranslateOutcome AmpereTranslator::TranslateLop3(const Instruction& insn, u32 op
                                                  const GuardState& guard) {
     const bool is_uniform = opcode == 0x292 || opcode == 0x892 || opcode == 0xa92;
     const u32 dst = insn.Bits(16, 8);
-    const u32 form = insn.Bits(9, 3);
     const u32 lut = insn.Bits(72, 8);
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    const IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
-    const IR::U32 c = is_uniform ? ReadUReg(insn.Bits(64, 8)) : ReadPackedSrc(insn, 64);
+    const IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    const IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
+    const IR::U32 c = is_uniform ? ReadReg(insn.Bits(64, 8), true) : ReadPackedSrc(insn, 64);
 
     // Evaluate 3-input boolean LUT over bit-slices
     IR::U32 res = ir.Imm32(0U);
@@ -853,18 +813,10 @@ TranslateOutcome AmpereTranslator::TranslateLop3(const Instruction& insn, u32 op
         }
     }
 
-    if (is_uniform) {
-        WriteUReg(dst, res, guard);
-        const u32 pout = insn.Bits(81, 3);
-        if (pout < 7) {
-            WriteUPred(pout, ir.INotEqual(res, ir.Imm32(0U)), guard);
-        }
-    } else {
-        WriteReg(dst, res, guard);
-        const u32 pout = insn.Bits(81, 3);
-        if (pout < 7) {
-            WritePred(pout, ir.INotEqual(res, ir.Imm32(0U)), guard);
-        }
+    WriteReg(dst, res, guard, is_uniform);
+    const u32 pout = insn.Bits(81, 3);
+    if (pout < 7) {
+        WritePred(pout, ir.INotEqual(res, ir.Imm32(0U)), guard, is_uniform);
     }
     return {};
 }
@@ -884,9 +836,9 @@ TranslateOutcome AmpereTranslator::TranslateShf(const Instruction& insn, u32 opc
         return Fail("SHF clamp/64-bit fallback");
     }
     const bool is_signed = dtype == 2;
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    const IR::U32 shift_raw = ReadSrcOperand(insn, form, is_uniform);
-    const IR::U32 c = is_uniform ? ReadUReg(insn.Bits(64, 8)) : ReadPackedSrc(insn, 64);
+    const IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    const IR::U32 shift_raw = ReadAluOperand(insn, 1, false, is_uniform);
+    const IR::U32 c = is_uniform ? ReadReg(insn.Bits(64, 8), true) : ReadPackedSrc(insn, 64);
     const IR::U32 shift = ir.BitwiseAnd(shift_raw, ir.Imm32(31U));
 
     IR::U32 res;
@@ -905,47 +857,33 @@ TranslateOutcome AmpereTranslator::TranslateShf(const Instruction& insn, u32 opc
         const IR::Value parts = ir.UnpackUint2x32(shifted);
         res = IR::U32{ir.CompositeExtract(parts, hi ? 1U : 0U)};
     }
-    if (is_uniform) {
-        WriteUReg(dst, res, guard);
-    } else {
-        WriteReg(dst, res, guard);
-    }
+    WriteReg(dst, res, guard, is_uniform);
     return {};
 }
 
 TranslateOutcome AmpereTranslator::TranslateIsetp(const Instruction& insn, u32 opcode,
                                                   const GuardState& guard) {
     const bool is_uniform = opcode == 0x28c || opcode == 0x88c || opcode == 0xa8c;
-    const u32 form = insn.Bits(9, 3);
     const u32 cmp = insn.Bits(76, 3);
     const bool is_signed = insn.Bits(73, 1) != 0;
     const u32 comb = insn.Bits(74, 2);
-    const IR::U32 a = is_uniform ? ReadUReg(insn.Bits(24, 8)) : ReadReg(insn.Bits(24, 8));
-    const IR::U32 b = ReadSrcOperand(insn, form, is_uniform);
+    const IR::U32 a = ReadReg(insn.Bits(24, 8), is_uniform);
+    const IR::U32 b = ReadAluOperand(insn, 1, false, is_uniform);
     const IR::U1 cmp_res = EvaluateIntCmp(ir, cmp, is_signed, a, b);
-    const u32 accum_bits = insn.Bits(87, 4);
-    const IR::U1 accum = is_uniform ? ReadUPred(accum_bits) : ReadPred(accum_bits);
+    const IR::U1 accum = ReadPred(insn.Bits(87, 4), is_uniform);
     const IR::U1 p_val = EvaluateBoolComb(ir, comb, cmp_res, accum);
     const IR::U1 q_val = EvaluateBoolComb(ir, comb, ir.LogicalNot(cmp_res), accum);
 
-    const u32 dst_p = insn.Bits(81, 3);
-    const u32 dst_q = insn.Bits(84, 3);
-    if (is_uniform) {
-        WriteUPred(dst_p, p_val, guard);
-        WriteUPred(dst_q, q_val, guard);
-    } else {
-        WritePred(dst_p, p_val, guard);
-        WritePred(dst_q, q_val, guard);
-    }
+    WritePred(insn.Bits(81, 3), p_val, guard, is_uniform);
+    WritePred(insn.Bits(84, 3), q_val, guard, is_uniform);
     return {};
 }
 
 TranslateOutcome AmpereTranslator::TranslateIntMisc(const Instruction& insn, u32 opcode,
                                                     const GuardState& guard) {
     const u32 dst = insn.Bits(16, 8);
-    const u32 form = insn.Bits(9, 3);
     const IR::U32 a = ReadReg(insn.Bits(24, 8));
-    const IR::U32 b = ReadSrcOperand(insn, form, false);
+    const IR::U32 b = ReadAluOperand(insn, 1);
 
     switch (opcode) {
     case 0x217:
@@ -1003,9 +941,7 @@ TranslateOutcome AmpereTranslator::TranslatePlop3(const Instruction& insn, u32 o
     const u32 p0 = insn.Bits(81, 3);
     const u32 p1 = insn.Bits(84, 3);
     const u32 lut0 = insn.Bits(16, 8);
-    const auto read_p = [&](u32 bits) -> IR::U1 {
-        return is_uniform ? ReadUPred(bits) : ReadPred(bits);
-    };
+    const auto read_p = [&](u32 bits) -> IR::U1 { return ReadPred(bits, is_uniform); };
     const IR::U1 a = read_p(insn.Bits(87, 4));
     const IR::U1 b = read_p(insn.Bits(77, 4));
     const IR::U1 c = read_p(insn.Bits(64, 4));
@@ -1025,21 +961,11 @@ TranslateOutcome AmpereTranslator::TranslatePlop3(const Instruction& insn, u32 o
     };
 
     if (p0 < 7) {
-        const IR::U1 r0 = eval_lut(lut0);
-        if (is_uniform) {
-            WriteUPred(p0, r0, guard);
-        } else {
-            WritePred(p0, r0, guard);
-        }
+        WritePred(p0, eval_lut(lut0), guard, is_uniform);
     }
     if (p1 < 7) {
         const u32 lut1 = insn.Bits(72, 5) | (insn.Bits(68, 3) << 5);
-        const IR::U1 r1 = eval_lut(lut1);
-        if (is_uniform) {
-            WriteUPred(p1, r1, guard);
-        } else {
-            WritePred(p1, r1, guard);
-        }
+        WritePred(p1, eval_lut(lut1), guard, is_uniform);
     }
     return {};
 }
@@ -1138,7 +1064,7 @@ TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, u32 op
     const u32 op = insn.Bits(74, 6);
     const IR::F32 src =
         opcode == 0xd08
-            ? IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadUReg(insn.Bits(32, 8))),
+            ? IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(32, 8), true)),
                                   insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0)}
             : ReadFloatAluOperand(insn, 1);
     IR::F32 res;
@@ -1177,8 +1103,7 @@ TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, u32 op
 TranslateOutcome AmpereTranslator::TranslateConvert(const Instruction& insn, u32 opcode,
                                                     const GuardState& guard) {
     const u32 dst = insn.Bits(16, 8);
-    const u32 form = insn.Bits(9, 3);
-    const IR::U32 raw = ReadSrcOperand(insn, form, false);
+    const IR::U32 raw = ReadAluOperand(insn, 1);
 
     switch (opcode) {
     case 0x306:
@@ -1239,7 +1164,7 @@ TranslateOutcome AmpereTranslator::TranslateHalfAlu(const Instruction& insn, u32
         return Fail("half ALU modifier fallback");
     }
     const IR::Value a_vec = ir.UnpackHalf2x16(ReadReg(insn.Bits(24, 8)));
-    const IR::Value b_vec = ir.UnpackHalf2x16(ReadSrcOperand(insn, form, false));
+    const IR::Value b_vec = ir.UnpackHalf2x16(ReadAluOperand(insn, 1));
     const IR::F32 a0{ir.CompositeExtract(a_vec, 0)};
     const IR::F32 a1{ir.CompositeExtract(a_vec, 1)};
     const IR::F32 b0{ir.CompositeExtract(b_vec, 0)};
@@ -1305,8 +1230,8 @@ TranslateOutcome AmpereTranslator::TranslateGlobalMem(const Instruction& insn, u
             if ((ureg & 1U) != 0U) {
                 return Fail("LDG/STG uniform register pair unaligned");
             }
-            lo = ReadUReg(ureg);
-            hi = ReadUReg(ureg + 1U);
+            lo = ReadReg(ureg, true);
+            hi = ReadReg(ureg + 1U, true);
             if (base_reg < 255U) {
                 if (insn.Bits(90, 1) != 0U && base_reg >= 254U) {
                     return Fail("LDG/STG 64-bit offset register out of range");
@@ -1328,74 +1253,64 @@ TranslateOutcome AmpereTranslator::TranslateGlobalMem(const Instruction& insn, u
         lo = ReadReg(base_reg);
         hi = ReadReg(base_reg + 1);
     }
-    IR::U64 addr = ir.PackUint2x32(ir.CompositeConstruct(lo, hi));
-    if (imm_offset != 0) {
-        addr = ir.IAdd(addr, ir.Imm64(static_cast<s64>(imm_offset)));
-    }
+    const IR::U64 addr = PackGlobalAddr(lo, hi, imm_offset);
 
+    if (width >= kMemWidthTable.size()) {
+        return Fail(is_load ? "unsupported LDG width" : "unsupported STG width");
+    }
+    const auto& spec = kMemWidthTable[width];
     if (is_load) {
-        const u32 dst = insn.Bits(16, 8);
+        IR::Value v;
         switch (width) {
         case 0:
-            WriteReg(dst, ir.LoadGlobalU8(addr), guard);
+            v = ir.LoadGlobalU8(addr);
             break;
         case 1:
-            WriteReg(dst, ir.LoadGlobalS8(addr), guard);
+            v = ir.LoadGlobalS8(addr);
             break;
         case 2:
-            WriteReg(dst, ir.LoadGlobalU16(addr), guard);
+            v = ir.LoadGlobalU16(addr);
             break;
         case 3:
-            WriteReg(dst, ir.LoadGlobalS16(addr), guard);
+            v = ir.LoadGlobalS16(addr);
             break;
         case 4:
-            WriteReg(dst, ir.LoadGlobal32(addr), guard);
+            v = ir.LoadGlobal32(addr);
             break;
-        case 5: {
-            const IR::Value v = ir.LoadGlobal64(addr);
-            WriteReg(dst, IR::U32{ir.CompositeExtract(v, 0)}, guard);
-            WriteReg(dst + 1, IR::U32{ir.CompositeExtract(v, 1)}, guard);
+        case 5:
+            v = ir.LoadGlobal64(addr);
             break;
-        }
-        case 6: {
-            const IR::Value v = ir.LoadGlobal128(addr);
-            for (u32 i = 0; i < 4; ++i) {
-                WriteReg(dst + i, IR::U32{ir.CompositeExtract(v, i)}, guard);
-            }
+        case 6:
+            v = ir.LoadGlobal128(addr);
             break;
         }
-        default:
-            return Fail("unsupported LDG width");
-        }
+        WriteVectorReg(insn.Bits(16, 8), v, spec.reg_count, guard);
         return {};
     }
 
-    const u32 src = insn.Bits(32, 8);
+    const IR::Value val = ReadVectorReg(insn.Bits(32, 8), spec.reg_count);
     switch (width) {
     case 0:
-        ir.WriteGlobalU8(addr, ReadReg(src));
+        ir.WriteGlobalU8(addr, IR::U32{val});
         break;
     case 1:
-        ir.WriteGlobalS8(addr, ReadReg(src));
+        ir.WriteGlobalS8(addr, IR::U32{val});
         break;
     case 2:
-        ir.WriteGlobalU16(addr, ReadReg(src));
+        ir.WriteGlobalU16(addr, IR::U32{val});
         break;
     case 3:
-        ir.WriteGlobalS16(addr, ReadReg(src));
+        ir.WriteGlobalS16(addr, IR::U32{val});
         break;
     case 4:
-        ir.WriteGlobal32(addr, ReadReg(src));
+        ir.WriteGlobal32(addr, IR::U32{val});
         break;
     case 5:
-        ir.WriteGlobal64(addr, ir.CompositeConstruct(ReadReg(src), ReadReg(src + 1)));
+        ir.WriteGlobal64(addr, val);
         break;
     case 6:
-        ir.WriteGlobal128(addr, ir.CompositeConstruct(ReadReg(src), ReadReg(src + 1),
-                                                      ReadReg(src + 2), ReadReg(src + 3)));
+        ir.WriteGlobal128(addr, val);
         break;
-    default:
-        return Fail("unsupported STG width");
     }
     return {};
 }
@@ -1410,74 +1325,23 @@ TranslateOutcome AmpereTranslator::TranslateSharedMem(const Instruction& insn, u
         addr = ir.ShiftLeftLogical(addr, ir.Imm32(stride + 1));
     }
     if (opcode == 0x988 && insn.Bits(91, 1) != 0) {
-        addr = ir.IAdd(addr, ReadUReg(insn.Bits(64, 8)));
+        addr = ir.IAdd(addr, ReadReg(insn.Bits(64, 8), true));
     } else if (opcode == 0x984 && insn.Bits(91, 1) != 0) {
-        addr = ir.IAdd(addr, ReadUReg(insn.Bits(32, 8)));
+        addr = ir.IAdd(addr, ReadReg(insn.Bits(32, 8), true));
     }
     if (imm_offset != 0) {
         addr = ir.IAdd(addr, ir.Imm32(imm_offset));
     }
 
-    if (opcode == 0x984) {
-        const u32 dst = insn.Bits(16, 8);
-        switch (width) {
-        case 0:
-            WriteReg(dst, IR::U32{ir.LoadShared(8, false, addr)}, guard);
-            break;
-        case 1:
-            WriteReg(dst, IR::U32{ir.LoadShared(8, true, addr)}, guard);
-            break;
-        case 2:
-            WriteReg(dst, IR::U32{ir.LoadShared(16, false, addr)}, guard);
-            break;
-        case 3:
-            WriteReg(dst, IR::U32{ir.LoadShared(16, true, addr)}, guard);
-            break;
-        case 4:
-            WriteReg(dst, IR::U32{ir.LoadShared(32, false, addr)}, guard);
-            break;
-        case 5: {
-            const IR::Value v = ir.LoadShared(64, false, addr);
-            WriteReg(dst, IR::U32{ir.CompositeExtract(v, 0)}, guard);
-            WriteReg(dst + 1, IR::U32{ir.CompositeExtract(v, 1)}, guard);
-            break;
-        }
-        case 6: {
-            const IR::Value v = ir.LoadShared(128, false, addr);
-            for (u32 i = 0; i < 4; ++i) {
-                WriteReg(dst + i, IR::U32{ir.CompositeExtract(v, i)}, guard);
-            }
-            break;
-        }
-        default:
-            return Fail("unsupported LDS width");
-        }
-        return {};
+    if (width >= kMemWidthTable.size()) {
+        return Fail(opcode == 0x984 ? "unsupported LDS width" : "unsupported STS width");
     }
-
-    const u32 src = insn.Bits(32, 8);
-    switch (width) {
-    case 0:
-    case 1:
-        ir.WriteShared(8, addr, ReadReg(src));
-        break;
-    case 2:
-    case 3:
-        ir.WriteShared(16, addr, ReadReg(src));
-        break;
-    case 4:
-        ir.WriteShared(32, addr, ReadReg(src));
-        break;
-    case 5:
-        ir.WriteShared(64, addr, ir.CompositeConstruct(ReadReg(src), ReadReg(src + 1)));
-        break;
-    case 6:
-        ir.WriteShared(128, addr,
-                       ir.CompositeConstruct(ReadReg(src), ReadReg(src + 1), ReadReg(src + 2),
-                                             ReadReg(src + 3)));
-        break;
-    default:
-        return Fail("unsupported STS width");
+    const auto& spec = kMemWidthTable[width];
+    if (opcode == 0x984) {
+        WriteVectorReg(insn.Bits(16, 8), ir.LoadShared(spec.bits, spec.is_signed, addr),
+                       spec.reg_count, guard);
+    } else {
+        ir.WriteShared(spec.bits, addr, ReadVectorReg(insn.Bits(32, 8), spec.reg_count));
     }
     return {};
 }
@@ -1511,33 +1375,34 @@ TranslateOutcome AmpereTranslator::TranslateAtoms(const Instruction& insn, u32 o
     if (insn.Bits(73, 1) != 0) {
         return Fail("64-bit ATOMS");
     }
-    const u32 op = insn.Bits(87, 4);
+    const auto op = DecodeAtomicOp(insn.Bits(87, 4));
+    if (!op) {
+        return Fail("unsupported ATOMS op");
+    }
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
     IR::U32 res;
-    switch (op) {
-    case 0:
+    switch (*op) {
+    case AtomicOp::IAdd:
         res = ir.SharedAtomicIAdd(addr, data);
         break;
-    case 1:
+    case AtomicOp::UMin:
         res = ir.SharedAtomicUMin(addr, data);
         break;
-    case 2:
+    case AtomicOp::UMax:
         res = ir.SharedAtomicUMax(addr, data);
         break;
-    case 5:
+    case AtomicOp::And:
         res = ir.SharedAtomicAnd(addr, data);
         break;
-    case 6:
+    case AtomicOp::Or:
         res = ir.SharedAtomicOr(addr, data);
         break;
-    case 7:
+    case AtomicOp::Xor:
         res = ir.SharedAtomicXor(addr, data);
         break;
-    case 8:
+    case AtomicOp::Exchange:
         res = IR::U32{ir.SharedAtomicExchange(addr, data)};
         break;
-    default:
-        return Fail("unsupported ATOMS op");
     }
     WriteReg(insn.Bits(16, 8), res, guard);
     return {};
@@ -1571,45 +1436,38 @@ TranslateOutcome AmpereTranslator::TranslateAtomsCas(const Instruction& insn,
 
 TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 opcode,
                                                   const GuardState& guard) {
-    const s32 offset = SignExtend24(insn.Bits(40, 24));
-    const u32 op = insn.Bits(87, 4);
-    IR::U64 addr;
-    if (opcode == 0x3a8) {
-        const u32 reg = insn.Bits(24, 8);
-        addr = ir.PackUint2x32(ir.CompositeConstruct(ReadReg(reg), ReadReg(reg + 1)));
-    } else {
-        const u32 ureg = insn.Bits(64, 6);
-        addr = ir.PackUint2x32(ir.CompositeConstruct(ReadUReg(ureg), ReadUReg(ureg + 1)));
+    const auto op = DecodeAtomicOp(insn.Bits(87, 4));
+    if (!op) {
+        return Fail("unsupported ATOMG op");
     }
-    if (offset != 0) {
-        addr = ir.IAdd(addr, ir.Imm64(static_cast<s64>(offset)));
-    }
+    const bool uniform = opcode != 0x3a8;
+    const u32 reg = uniform ? insn.Bits(64, 6) : insn.Bits(24, 8);
+    const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform), ReadReg(reg + 1, uniform),
+                                        SignExtend24(insn.Bits(40, 24)));
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
     IR::U32 res;
-    switch (op) {
-    case 0:
+    switch (*op) {
+    case AtomicOp::IAdd:
         res = IR::U32{ir.GlobalAtomicIAdd(addr, data)};
         break;
-    case 1:
+    case AtomicOp::UMin:
         res = IR::U32{ir.GlobalAtomicUMin(addr, data)};
         break;
-    case 2:
+    case AtomicOp::UMax:
         res = IR::U32{ir.GlobalAtomicUMax(addr, data)};
         break;
-    case 5:
+    case AtomicOp::And:
         res = IR::U32{ir.GlobalAtomicAnd(addr, data)};
         break;
-    case 6:
+    case AtomicOp::Or:
         res = IR::U32{ir.GlobalAtomicOr(addr, data)};
         break;
-    case 7:
+    case AtomicOp::Xor:
         res = IR::U32{ir.GlobalAtomicXor(addr, data)};
         break;
-    case 8:
+    case AtomicOp::Exchange:
         res = IR::U32{ir.GlobalAtomicExchange(addr, data)};
         break;
-    default:
-        return Fail("unsupported ATOMG op");
     }
     WriteReg(insn.Bits(16, 8), res, guard);
     return {};
@@ -1617,22 +1475,17 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
 
 TranslateOutcome AmpereTranslator::TranslateGlobalRed(const Instruction& insn, const GuardState&) {
     const u32 type = insn.Bits(73, 3);
-    const u32 op = insn.Bits(87, 3);
-    const s32 offset = SignExtend24(insn.Bits(40, 24));
+    const auto op = DecodeAtomicOp(insn.Bits(87, 3));
     const bool uniform_addr = insn.Bits(24, 8) == 255;
     const u32 reg = uniform_addr ? insn.Bits(64, 6) : insn.Bits(24, 8);
-    IR::U64 addr = uniform_addr
-                       ? ir.PackUint2x32(ir.CompositeConstruct(ReadUReg(reg), ReadUReg(reg + 1)))
-                       : ir.PackUint2x32(ir.CompositeConstruct(ReadReg(reg), ReadReg(reg + 1)));
-    if (offset != 0) {
-        addr = ir.IAdd(addr, ir.Imm64(static_cast<s64>(offset)));
-    }
+    const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform_addr), ReadReg(reg + 1, uniform_addr),
+                                        SignExtend24(insn.Bits(40, 24)));
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
-    if (type == 3 && op == 0) {
+    if (type == 3 && op == AtomicOp::IAdd) {
         (void)ir.GlobalAtomicF32Add(addr, ir.BitCast<IR::F32>(data));
         return {};
     }
-    if (op == 0 && (type == 0 || type == 1)) {
+    if (op == AtomicOp::IAdd && (type == 0 || type == 1)) {
         (void)ir.GlobalAtomicIAdd(addr, data);
         return {};
     }

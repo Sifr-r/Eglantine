@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <tuple>
 
 #include "common/input.h"
@@ -12,6 +14,129 @@
 #include "input_common/helpers/joycon_protocol/nfc.h"
 
 namespace InputCommon::Joycon {
+namespace {
+
+template <typename StopFn, typename WaitFn, typename StartFn>
+Common::Input::DriverResult ResetToWriteReadyPolling(StopFn&& stop_polling, WaitFn&& wait_until,
+                                                     StartFn&& start_polling) {
+    MCUCommandResponse output{};
+    auto result = stop_polling(output);
+    if (result == Common::Input::DriverResult::Success) {
+        result = wait_until(NFCStatus::Ready);
+    }
+    if (result == Common::Input::DriverResult::Success) {
+        output = {};
+        result = start_polling(output, true);
+    }
+    if (result == Common::Input::DriverResult::Success) {
+        result = wait_until(NFCStatus::WriteReady);
+    }
+    return result;
+}
+
+template <typename SendChunkFn>
+Common::Input::DriverResult SendChunkedPayload(std::span<const u8> buffer, std::size_t& tries,
+                                               std::size_t timeout_limit,
+                                               MCUCommandResponse& output,
+                                               SendChunkFn&& send_chunk,
+                                               bool check_read_data_tag_lost) {
+    Common::Input::DriverResult result{Common::Input::DriverResult::Success};
+    u8 block_id = 1;
+    std::size_t current_position = 0;
+
+    // Send Data. Nfc buffer size is 31, Send the data in smaller packages
+    while (current_position < buffer.size() && tries++ < timeout_limit) {
+        const std::size_t next_position =
+            (std::min)(current_position + sizeof(NFCRequestState::raw_data), buffer.size());
+        const std::size_t block_size = next_position - current_position;
+        const bool is_last_packet = block_size < sizeof(NFCRequestState::raw_data);
+
+        result = send_chunk(output, block_id, is_last_packet,
+                            buffer.subspan(current_position, block_size));
+        if (result != Common::Input::DriverResult::Success) {
+            return result;
+        }
+
+        const auto nfc_status = static_cast<NFCStatus>(output.mcu_data[6]);
+        const bool is_tag_lost_report =
+            output.mcu_report == MCUReport::NFCState ||
+            (check_read_data_tag_lost && output.mcu_report == MCUReport::NFCReadData);
+        if (is_tag_lost_report && nfc_status == NFCStatus::TagLost) {
+            return Common::Input::DriverResult::ErrorReadingData;
+        }
+
+        // Increase position when data is confirmed by the joycon
+        if (output.mcu_report == MCUReport::NFCState &&
+            (output.mcu_data[1] << 8) + output.mcu_data[0] == 0x0500 &&
+            output.mcu_data[3] == block_id) {
+            block_id++;
+            current_position = next_position;
+        }
+    }
+
+    if (current_position < buffer.size()) {
+        return Common::Input::DriverResult::Timeout;
+    }
+
+    return result;
+}
+
+template <typename CrcFn, typename SendMcuFn>
+Common::Input::DriverResult SendNfcRequest(const NFCRequestState& request, CrcFn&& calc_crc,
+                                           SendMcuFn&& send_mcu) {
+    std::array<u8, sizeof(NFCRequestState)> request_data{};
+    std::memcpy(request_data.data(), &request, sizeof(NFCRequestState));
+    request_data[36] = calc_crc(request_data.data(), 36);
+    return send_mcu(request_data);
+}
+
+template <typename PackageT, typename ChunkT>
+std::vector<u8> SerializeMifarePackage(const PackageT& package) {
+    const std::size_t header_size = sizeof(MifareCommandData);
+    std::vector<u8> serialized_data(header_size);
+    std::size_t start_index = 0;
+
+    std::memcpy(serialized_data.data(), &package, header_size);
+    start_index += header_size;
+
+    for (const auto& data_chunk : package.data_chunks) {
+        const std::size_t chunk_size = sizeof(ChunkT);
+        if (data_chunk.command == MifareCmd::None) {
+            continue;
+        }
+        serialized_data.resize(start_index + chunk_size);
+        std::memcpy(serialized_data.data() + start_index, &data_chunk, chunk_size);
+        start_index += chunk_size;
+    }
+
+    return serialized_data;
+}
+
+template <typename PackageT, typename ChunkT>
+PackageT MakeMifarePackage(const MifareUUID& tag_uuid, std::span<const ChunkT> request,
+                           std::size_t extra_bytes, bool clamp_for_short_bytes) {
+    constexpr std::size_t max_chunks = std::tuple_size_v<decltype(PackageT::data_chunks)>;
+    const std::size_t chunk_count = (std::min)(request.size(), max_chunks);
+    const std::size_t counted_chunks = clamp_for_short_bytes ? chunk_count : request.size();
+    PackageT package{
+        .command_data{
+            .unknown1 = 0xd0,
+            .unknown2 = 0x07,
+            .number_of_short_bytes = static_cast<u8>(
+                ((counted_chunks * sizeof(ChunkT)) + sizeof(MifareUUID) + extra_bytes) / 2),
+            .uid = tag_uuid,
+        },
+        .data_chunks = {},
+    };
+
+    for (std::size_t i = 0; i < chunk_count; ++i) {
+        package.data_chunks[i] = request[i];
+    }
+
+    return package;
+}
+
+} // namespace
 
 NfcProtocol::NfcProtocol(std::shared_ptr<JoyconHandle> handle)
     : JoyconCommonProtocol(std::move(handle)) {}
@@ -186,18 +311,12 @@ Common::Input::DriverResult NfcProtocol::WriteAmiibo(std::span<const u8> data) {
         }
     }
     if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStopPollingRequest(output);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::Ready);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStartPollingRequest(output, true);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::WriteReady);
+        result = ResetToWriteReadyPolling(
+            [this](MCUCommandResponse& output) { return SendStopPollingRequest(output); },
+            [this](NFCStatus status) { return WaitUntilNfcIs(status); },
+            [this](MCUCommandResponse& output, bool second_attempt) {
+                return SendStartPollingRequest(output, second_attempt);
+            });
     }
     if (result == Common::Input::DriverResult::Success) {
         result = WriteAmiiboData(tag_uuid, data);
@@ -229,18 +348,12 @@ Common::Input::DriverResult NfcProtocol::ReadMifare(std::span<const MifareReadCh
         result = GetMifareData(tag_uuid, read_request, out_data);
     }
     if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStopPollingRequest(output);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::Ready);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStartPollingRequest(output, true);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::WriteReady);
+        result = ResetToWriteReadyPolling(
+            [this](MCUCommandResponse& output) { return SendStopPollingRequest(output); },
+            [this](NFCStatus status) { return WaitUntilNfcIs(status); },
+            [this](MCUCommandResponse& output, bool second_attempt) {
+                return SendStartPollingRequest(output, second_attempt);
+            });
     }
     return result;
 }
@@ -261,18 +374,12 @@ Common::Input::DriverResult NfcProtocol::WriteMifare(
         result = WriteMifareData(tag_uuid, write_request);
     }
     if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStopPollingRequest(output);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::Ready);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        MCUCommandResponse output{};
-        result = SendStartPollingRequest(output, true);
-    }
-    if (result == Common::Input::DriverResult::Success) {
-        result = WaitUntilNfcIs(NFCStatus::WriteReady);
+        result = ResetToWriteReadyPolling(
+            [this](MCUCommandResponse& output) { return SendStopPollingRequest(output); },
+            [this](NFCStatus status) { return WaitUntilNfcIs(status); },
+            [this](MCUCommandResponse& output, bool second_attempt) {
+                return SendStartPollingRequest(output, second_attempt);
+            });
     }
     return result;
 }
@@ -414,10 +521,8 @@ Common::Input::DriverResult NfcProtocol::WriteAmiiboData(const TagUUID& tag_uuid
     const std::vector<u8> nfc_buffer_data = SerializeWritePackage(nfc_data);
     std::span<const u8> buffer(nfc_buffer_data);
     MCUCommandResponse output{};
-    u8 block_id = 1;
     u8 package_index = 0;
     std::size_t tries = 0;
-    std::size_t current_position = 0;
 
     LOG_INFO(Input, "Writing amiibo data");
 
@@ -453,41 +558,13 @@ Common::Input::DriverResult NfcProtocol::WriteAmiiboData(const TagUUID& tag_uuid
         }
     }
 
-    // Send Data. Nfc buffer size is 31, Send the data in smaller packages
-    while (current_position < buffer.size() && tries++ < timeout_limit) {
-        const std::size_t next_position =
-            (std::min)(current_position + sizeof(NFCRequestState::raw_data), buffer.size());
-        const std::size_t block_size = next_position - current_position;
-        const bool is_last_packet = block_size < sizeof(NFCRequestState::raw_data);
-
-        result = SendWriteDataAmiiboRequest(output, block_id, is_last_packet,
-                                            buffer.subspan(current_position, block_size));
-        if (result != Common::Input::DriverResult::Success) {
-            return result;
-        }
-
-        const auto nfc_status = static_cast<NFCStatus>(output.mcu_data[6]);
-
-        if ((output.mcu_report == MCUReport::NFCReadData ||
-             output.mcu_report == MCUReport::NFCState) &&
-            nfc_status == NFCStatus::TagLost) {
-            return Common::Input::DriverResult::ErrorReadingData;
-        }
-
-        // Increase position when data is confirmed by the joycon
-        if (output.mcu_report == MCUReport::NFCState &&
-            (output.mcu_data[1] << 8) + output.mcu_data[0] == 0x0500 &&
-            output.mcu_data[3] == block_id) {
-            block_id++;
-            current_position = next_position;
-        }
-    }
-
-    if (current_position < buffer.size()) {
-        return Common::Input::DriverResult::Timeout;
-    }
-
-    return result;
+    return SendChunkedPayload(
+        buffer, tries, timeout_limit, output,
+        [this](MCUCommandResponse& out, u8 block_id, bool is_last_packet,
+               std::span<const u8> chunk) {
+            return SendWriteDataAmiiboRequest(out, block_id, is_last_packet, chunk);
+        },
+        true);
 }
 
 Common::Input::DriverResult NfcProtocol::GetMifareData(
@@ -497,45 +574,21 @@ Common::Input::DriverResult NfcProtocol::GetMifareData(
     const auto nfc_data = MakeMifareReadPackage(tag_uuid, read_request);
     const std::vector<u8> nfc_buffer_data = SerializeMifareReadPackage(nfc_data);
     std::span<const u8> buffer(nfc_buffer_data);
-    Common::Input::DriverResult result = Common::Input::DriverResult::Success;
     MCUCommandResponse output{};
-    u8 block_id = 1;
     u8 package_index = 0;
     std::size_t tries = 0;
-    std::size_t current_position = 0;
 
     LOG_INFO(Input, "Reading Mifare data");
 
-    // Send data request. Nfc buffer size is 31, Send the data in smaller packages
-    while (current_position < buffer.size() && tries++ < timeout_limit) {
-        const std::size_t next_position =
-            (std::min)(current_position + sizeof(NFCRequestState::raw_data), buffer.size());
-        const std::size_t block_size = next_position - current_position;
-        const bool is_last_packet = block_size < sizeof(NFCRequestState::raw_data);
-
-        result = SendReadDataMifareRequest(output, block_id, is_last_packet,
-                                           buffer.subspan(current_position, block_size));
-        if (result != Common::Input::DriverResult::Success) {
-            return result;
-        }
-
-        const auto nfc_status = static_cast<NFCStatus>(output.mcu_data[6]);
-
-        if (output.mcu_report == MCUReport::NFCState && nfc_status == NFCStatus::TagLost) {
-            return Common::Input::DriverResult::ErrorReadingData;
-        }
-
-        // Increase position when data is confirmed by the joycon
-        if (output.mcu_report == MCUReport::NFCState &&
-            (output.mcu_data[1] << 8) + output.mcu_data[0] == 0x0500 &&
-            output.mcu_data[3] == block_id) {
-            block_id++;
-            current_position = next_position;
-        }
-    }
-
-    if (current_position < buffer.size()) {
-        return Common::Input::DriverResult::Timeout;
+    auto result = SendChunkedPayload(
+        buffer, tries, timeout_limit, output,
+        [this](MCUCommandResponse& out, u8 block_id, bool is_last_packet,
+               std::span<const u8> chunk) {
+            return SendReadDataMifareRequest(out, block_id, is_last_packet, chunk);
+        },
+        false);
+    if (result != Common::Input::DriverResult::Success) {
+        return result;
     }
 
     // Wait for reply and save the output data
@@ -587,45 +640,21 @@ Common::Input::DriverResult NfcProtocol::WriteMifareData(
     const auto nfc_data = MakeMifareWritePackage(tag_uuid, write_request);
     const std::vector<u8> nfc_buffer_data = SerializeMifareWritePackage(nfc_data);
     std::span<const u8> buffer(nfc_buffer_data);
-    Common::Input::DriverResult result = Common::Input::DriverResult::Success;
     MCUCommandResponse output{};
-    u8 block_id = 1;
     u8 package_index = 0;
     std::size_t tries = 0;
-    std::size_t current_position = 0;
 
     LOG_INFO(Input, "Writing Mifare data");
 
-    // Send data request. Nfc buffer size is 31, Send the data in smaller packages
-    while (current_position < buffer.size() && tries++ < timeout_limit) {
-        const std::size_t next_position =
-            (std::min)(current_position + sizeof(NFCRequestState::raw_data), buffer.size());
-        const std::size_t block_size = next_position - current_position;
-        const bool is_last_packet = block_size < sizeof(NFCRequestState::raw_data);
-
-        result = SendReadDataMifareRequest(output, block_id, is_last_packet,
-                                           buffer.subspan(current_position, block_size));
-        if (result != Common::Input::DriverResult::Success) {
-            return result;
-        }
-
-        const auto nfc_status = static_cast<NFCStatus>(output.mcu_data[6]);
-
-        if (output.mcu_report == MCUReport::NFCState && nfc_status == NFCStatus::TagLost) {
-            return Common::Input::DriverResult::ErrorReadingData;
-        }
-
-        // Increase position when data is confirmed by the joycon
-        if (output.mcu_report == MCUReport::NFCState &&
-            (output.mcu_data[1] << 8) + output.mcu_data[0] == 0x0500 &&
-            output.mcu_data[3] == block_id) {
-            block_id++;
-            current_position = next_position;
-        }
-    }
-
-    if (current_position < buffer.size()) {
-        return Common::Input::DriverResult::Timeout;
+    auto result = SendChunkedPayload(
+        buffer, tries, timeout_limit, output,
+        [this](MCUCommandResponse& out, u8 block_id, bool is_last_packet,
+               std::span<const u8> chunk) {
+            return SendReadDataMifareRequest(out, block_id, is_last_packet, chunk);
+        },
+        false);
+    if (result != Common::Input::DriverResult::Success) {
+        return result;
     }
 
     // Wait for reply and ignore the output data
@@ -674,11 +703,12 @@ Common::Input::DriverResult NfcProtocol::SendStartPollingRequest(MCUCommandRespo
         .crc = {},
     };
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* data, u8 size) { return CalculateMCU_CRC8(data, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendStopPollingRequest(MCUCommandResponse& output) {
@@ -692,11 +722,12 @@ Common::Input::DriverResult NfcProtocol::SendStopPollingRequest(MCUCommandRespon
         .crc = {},
     };
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* data, u8 size) { return CalculateMCU_CRC8(data, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendNextPackageRequest(MCUCommandResponse& output,
@@ -711,11 +742,12 @@ Common::Input::DriverResult NfcProtocol::SendNextPackageRequest(MCUCommandRespon
         .crc = {},
     };
 
-    std::vector<u8> request_data(sizeof(NFCRequestState));
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* data, u8 size) { return CalculateMCU_CRC8(data, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendReadAmiiboRequest(MCUCommandResponse& output,
@@ -737,11 +769,12 @@ Common::Input::DriverResult NfcProtocol::SendReadAmiiboRequest(MCUCommandRespons
         .crc = {},
     };
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* data, u8 size) { return CalculateMCU_CRC8(data, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendWriteAmiiboRequest(MCUCommandResponse& output,
@@ -763,11 +796,12 @@ Common::Input::DriverResult NfcProtocol::SendWriteAmiiboRequest(MCUCommandRespon
         .crc = {},
     };
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* data, u8 size) { return CalculateMCU_CRC8(data, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendWriteDataAmiiboRequest(MCUCommandResponse& output,
@@ -787,11 +821,12 @@ Common::Input::DriverResult NfcProtocol::SendWriteDataAmiiboRequest(MCUCommandRe
     };
     memcpy(request.raw_data.data(), data.data(), data_size);
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* buf, u8 size) { return CalculateMCU_CRC8(buf, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 Common::Input::DriverResult NfcProtocol::SendReadDataMifareRequest(MCUCommandResponse& output,
@@ -810,11 +845,12 @@ Common::Input::DriverResult NfcProtocol::SendReadDataMifareRequest(MCUCommandRes
     };
     memcpy(request.raw_data.data(), data.data(), data_size);
 
-    std::array<u8, sizeof(NFCRequestState)> request_data{};
-    memcpy(request_data.data(), &request, sizeof(NFCRequestState));
-    request_data[36] = CalculateMCU_CRC8(request_data.data(), 36);
-    return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode, request_data,
-                       output);
+    return SendNfcRequest(
+        request, [this](u8* buf, u8 size) { return CalculateMCU_CRC8(buf, size); },
+        [this, &output](std::span<const u8> request_data) {
+            return SendMCUData(ReportMode::NFC_IR_MODE_60HZ, MCUSubCommand::ReadDeviceMode,
+                               request_data, output);
+        });
 }
 
 std::vector<u8> NfcProtocol::SerializeWritePackage(const NFCWritePackage& package) const {
@@ -839,45 +875,11 @@ std::vector<u8> NfcProtocol::SerializeWritePackage(const NFCWritePackage& packag
 }
 
 std::vector<u8> NfcProtocol::SerializeMifareReadPackage(const MifareReadPackage& package) const {
-    const std::size_t header_size = sizeof(MifareCommandData);
-    std::vector<u8> serialized_data(header_size);
-    std::size_t start_index = 0;
-
-    memcpy(serialized_data.data(), &package, header_size);
-    start_index += header_size;
-
-    for (const auto& data_chunk : package.data_chunks) {
-        const std::size_t chunk_size = sizeof(MifareReadChunk);
-        if (data_chunk.command == MifareCmd::None) {
-            continue;
-        }
-        serialized_data.resize(start_index + chunk_size);
-        memcpy(serialized_data.data() + start_index, &data_chunk, chunk_size);
-        start_index += chunk_size;
-    }
-
-    return serialized_data;
+    return SerializeMifarePackage<MifareReadPackage, MifareReadChunk>(package);
 }
 
 std::vector<u8> NfcProtocol::SerializeMifareWritePackage(const MifareWritePackage& package) const {
-    const std::size_t header_size = sizeof(MifareCommandData);
-    std::vector<u8> serialized_data(header_size);
-    std::size_t start_index = 0;
-
-    memcpy(serialized_data.data(), &package, header_size);
-    start_index += header_size;
-
-    for (const auto& data_chunk : package.data_chunks) {
-        const std::size_t chunk_size = sizeof(MifareWriteChunk);
-        if (data_chunk.command == MifareCmd::None) {
-            continue;
-        }
-        serialized_data.resize(start_index + chunk_size);
-        memcpy(serialized_data.data() + start_index, &data_chunk, chunk_size);
-        start_index += chunk_size;
-    }
-
-    return serialized_data;
+    return SerializeMifarePackage<MifareWritePackage, MifareWriteChunk>(package);
 }
 
 NFCWritePackage NfcProtocol::MakeAmiiboWritePackage(const TagUUID& tag_uuid,
@@ -915,44 +917,12 @@ NFCWritePackage NfcProtocol::MakeAmiiboWritePackage(const TagUUID& tag_uuid,
 
 MifareReadPackage NfcProtocol::MakeMifareReadPackage(
     const MifareUUID& tag_uuid, std::span<const MifareReadChunk> read_request) const {
-    MifareReadPackage package{
-        .command_data{
-            .unknown1 = 0xd0,
-            .unknown2 = 0x07,
-            .number_of_short_bytes = static_cast<u8>(
-                ((read_request.size() * sizeof(MifareReadChunk)) + sizeof(MifareUUID)) / 2),
-            .uid = tag_uuid,
-        },
-        .data_chunks = {},
-    };
-
-    for (std::size_t i = 0; i < read_request.size() && i < package.data_chunks.size(); ++i) {
-        package.data_chunks[i] = read_request[i];
-    }
-
-    return package;
+    return MakeMifarePackage<MifareReadPackage, MifareReadChunk>(tag_uuid, read_request, 0, false);
 }
 
 MifareWritePackage NfcProtocol::MakeMifareWritePackage(
     const MifareUUID& tag_uuid, std::span<const MifareWriteChunk> read_request) const {
-    constexpr std::size_t max_chunks = std::tuple_size_v<decltype(MifareWritePackage::data_chunks)>;
-    const std::size_t chunk_count = (std::min)(read_request.size(), max_chunks);
-    MifareWritePackage package{
-        .command_data{
-            .unknown1 = 0xd0,
-            .unknown2 = 0x07,
-            .number_of_short_bytes = static_cast<u8>(
-                ((chunk_count * sizeof(MifareWriteChunk)) + sizeof(MifareUUID) + 2) / 2),
-            .uid = tag_uuid,
-        },
-        .data_chunks = {},
-    };
-
-    for (std::size_t i = 0; i < chunk_count; ++i) {
-        package.data_chunks[i] = read_request[i];
-    }
-
-    return package;
+    return MakeMifarePackage<MifareWritePackage, MifareWriteChunk>(tag_uuid, read_request, 2, true);
 }
 
 NFCDataChunk NfcProtocol::MakeAmiiboChunk(u8 page, u8 size, std::span<const u8> data) const {

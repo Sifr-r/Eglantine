@@ -16,6 +16,48 @@
 #include "input_common/helpers/joycon_protocol/joycon_types.h"
 
 namespace InputCommon {
+namespace {
+
+using ControllerList = std::span<std::shared_ptr<Joycon::JoyconDriver>>;
+using ConstControllerList = std::span<const std::shared_ptr<Joycon::JoyconDriver>>;
+
+ConstControllerList GetListForType(Joycon::ControllerType type, ConstControllerList left,
+                                   ConstControllerList right, ConstControllerList pro) {
+    switch (type) {
+    case Joycon::ControllerType::Left:
+        return left;
+    case Joycon::ControllerType::Right:
+        return right;
+    case Joycon::ControllerType::Pro:
+        return pro;
+    default:
+        return {};
+    }
+}
+
+Common::Input::NfcState TranslateNfcResult(Common::Input::DriverResult result) {
+    switch (result) {
+    case Common::Input::DriverResult::Success:
+        return Common::Input::NfcState::Success;
+    case Common::Input::DriverResult::Disabled:
+        return Common::Input::NfcState::WrongDeviceState;
+    case Common::Input::DriverResult::NotSupported:
+        return Common::Input::NfcState::NotSupported;
+    default:
+        return Common::Input::NfcState::Unknown;
+    }
+}
+
+template <typename Fn>
+Common::Input::NfcState WithJoyconHandle(const std::shared_ptr<Joycon::JoyconDriver>& handle,
+                                         Fn&& fn) {
+    if (handle == nullptr) {
+        return Common::Input::NfcState::Unknown;
+    }
+    return TranslateNfcResult(std::forward<Fn>(fn)(*handle));
+}
+
+} // namespace
 
 Joycons::Joycons(const std::string& input_engine_) : InputEngine(input_engine_) {
     // Avoid conflicting with SDL driver
@@ -37,43 +79,30 @@ Joycons::~Joycons() {
 
 void Joycons::Reset() {
     scan_thread = {};
-    for (const auto& device : left_joycons) {
-        if (!device) {
-            continue;
+    const std::array<ControllerList, 3> lists{left_joycons, right_joycons, pro_controller};
+    for (const auto& list : lists) {
+        for (const auto& device : list) {
+            if (device) {
+                device->Stop();
+            }
         }
-        device->Stop();
-    }
-    for (const auto& device : right_joycons) {
-        if (!device) {
-            continue;
-        }
-        device->Stop();
-    }
-    for (const auto& device : pro_controller) {
-        if (!device) {
-            continue;
-        }
-        device->Stop();
     }
     SDL_hid_exit();
 }
 
 void Joycons::Setup() {
-    u32 port = 0;
     PreSetController(GetIdentifier(0, Joycon::ControllerType::None));
-    for (auto& device : left_joycons) {
-        PreSetController(GetIdentifier(port, Joycon::ControllerType::Left));
-        device = std::make_shared<Joycon::JoyconDriver>(port++);
-    }
-    port = 0;
-    for (auto& device : right_joycons) {
-        PreSetController(GetIdentifier(port, Joycon::ControllerType::Right));
-        device = std::make_shared<Joycon::JoyconDriver>(port++);
-    }
-    port = 0;
-    for (auto& device : pro_controller) {
-        PreSetController(GetIdentifier(port, Joycon::ControllerType::Pro));
-        device = std::make_shared<Joycon::JoyconDriver>(port++);
+    const std::array<std::pair<ControllerList, Joycon::ControllerType>, 3> list_types{{
+        {left_joycons, Joycon::ControllerType::Left},
+        {right_joycons, Joycon::ControllerType::Right},
+        {pro_controller, Joycon::ControllerType::Pro},
+    }};
+    for (const auto& [list, type] : list_types) {
+        u32 port = 0;
+        for (auto& device : list) {
+            PreSetController(GetIdentifier(port, type));
+            device = std::make_shared<Joycon::JoyconDriver>(port++);
+        }
     }
 
     scan_thread = std::jthread([this](std::stop_token stop_token) { ScanThread(stop_token); });
@@ -130,40 +159,22 @@ bool Joycons::IsDeviceNew(SDL_hid_device_info* device_info) const {
     // Check if device already exist
     switch (type) {
     case Joycon::ControllerType::Left:
-        if (!Settings::values.enable_joycon_driver) {
-            return false;
-        }
-        for (const auto& device : left_joycons) {
-            if (is_handle_identical(device)) {
-                return false;
-            }
-        }
-        break;
     case Joycon::ControllerType::Right:
         if (!Settings::values.enable_joycon_driver) {
             return false;
-        }
-        for (const auto& device : right_joycons) {
-            if (is_handle_identical(device)) {
-                return false;
-            }
         }
         break;
     case Joycon::ControllerType::Pro:
         if (!Settings::values.enable_procon_driver) {
             return false;
         }
-        for (const auto& device : pro_controller) {
-            if (is_handle_identical(device)) {
-                return false;
-            }
-        }
         break;
     default:
         return false;
     }
 
-    return true;
+    const auto list = GetListForType(type, left_joycons, right_joycons, pro_controller);
+    return std::ranges::none_of(list, is_handle_identical);
 }
 
 void Joycons::RegisterNewDevice(SDL_hid_device_info* device_info) {
@@ -214,30 +225,10 @@ void Joycons::RegisterNewDevice(SDL_hid_device_info* device_info) {
 
 std::shared_ptr<Joycon::JoyconDriver> Joycons::GetNextFreeHandle(
     Joycon::ControllerType type) const {
-    if (type == Joycon::ControllerType::Left) {
-        const auto unconnected_device =
-            std::ranges::find_if(left_joycons, [](auto& device) { return !device->IsConnected(); });
-        if (unconnected_device != left_joycons.end()) {
-            return *unconnected_device;
-        }
-    }
-    if (type == Joycon::ControllerType::Right) {
-        const auto unconnected_device = std::ranges::find_if(
-            right_joycons, [](auto& device) { return !device->IsConnected(); });
-
-        if (unconnected_device != right_joycons.end()) {
-            return *unconnected_device;
-        }
-    }
-    if (type == Joycon::ControllerType::Pro) {
-        const auto unconnected_device = std::ranges::find_if(
-            pro_controller, [](auto& device) { return !device->IsConnected(); });
-
-        if (unconnected_device != pro_controller.end()) {
-            return *unconnected_device;
-        }
-    }
-    return nullptr;
+    const auto list = GetListForType(type, left_joycons, right_joycons, pro_controller);
+    const auto unconnected_device =
+        std::ranges::find_if(list, [](const auto& device) { return !device->IsConnected(); });
+    return unconnected_device != list.end() ? *unconnected_device : nullptr;
 }
 
 bool Joycons::IsVibrationEnabled(const PadIdentifier& identifier) {
@@ -294,104 +285,87 @@ Common::Input::NfcState Joycons::SupportsNfc(const PadIdentifier& identifier_) c
 };
 
 Common::Input::NfcState Joycons::StartNfcPolling(const PadIdentifier& identifier) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-    return TranslateDriverResult(handle->StartNfcPolling());
+    return WithJoyconHandle(GetHandle(identifier),
+                            [](auto& handle) { return handle.StartNfcPolling(); });
 };
 
 Common::Input::NfcState Joycons::StopNfcPolling(const PadIdentifier& identifier) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-    return TranslateDriverResult(handle->StopNfcPolling());
+    return WithJoyconHandle(GetHandle(identifier),
+                            [](auto& handle) { return handle.StopNfcPolling(); });
 };
 
 Common::Input::NfcState Joycons::ReadAmiiboData(const PadIdentifier& identifier,
                                                 std::vector<u8>& out_data) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-    return TranslateDriverResult(handle->ReadAmiiboData(out_data));
+    return WithJoyconHandle(GetHandle(identifier),
+                            [&out_data](auto& handle) { return handle.ReadAmiiboData(out_data); });
 }
 
 Common::Input::NfcState Joycons::WriteNfcData(const PadIdentifier& identifier,
                                               const std::vector<u8>& data) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-    return TranslateDriverResult(handle->WriteNfcData(data));
+    return WithJoyconHandle(GetHandle(identifier),
+                            [&data](auto& handle) { return handle.WriteNfcData(data); });
 };
 
 Common::Input::NfcState Joycons::ReadMifareData(const PadIdentifier& identifier,
                                                 const Common::Input::MifareRequest& request,
                                                 Common::Input::MifareRequest& data) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-
-    const auto command = static_cast<Joycon::MifareCmd>(request.data[0].command);
-    std::vector<Joycon::MifareReadChunk> read_request{};
-    for (const auto& request_data : request.data) {
-        if (request_data.command == 0) {
-            continue;
-        }
-        Joycon::MifareReadChunk chunk = {
-            .command = command,
-            .sector_key = {},
-            .sector = request_data.sector,
-        };
-        memcpy(chunk.sector_key.data(), request_data.key.data(),
-               sizeof(Joycon::MifareReadChunk::sector_key));
-        read_request.emplace_back(chunk);
-    }
-
-    std::vector<Joycon::MifareReadData> read_data(read_request.size());
-    const auto result = handle->ReadMifareData(read_request, read_data);
-    if (result == Common::Input::DriverResult::Success) {
-        for (std::size_t i = 0; i < read_request.size(); i++) {
-            data.data[i] = {
-                .command = static_cast<u8>(command),
-                .sector = read_data[i].sector,
-                .key = {},
-                .data = read_data[i].data,
+    return WithJoyconHandle(GetHandle(identifier), [&request, &data](auto& handle) {
+        const auto command = static_cast<Joycon::MifareCmd>(request.data[0].command);
+        std::vector<Joycon::MifareReadChunk> read_request{};
+        for (const auto& request_data : request.data) {
+            if (request_data.command == 0) {
+                continue;
+            }
+            Joycon::MifareReadChunk chunk = {
+                .command = command,
+                .sector_key = {},
+                .sector = request_data.sector,
             };
+            memcpy(chunk.sector_key.data(), request_data.key.data(),
+                   sizeof(Joycon::MifareReadChunk::sector_key));
+            read_request.emplace_back(chunk);
         }
-    }
-    return TranslateDriverResult(result);
+
+        std::vector<Joycon::MifareReadData> read_data(read_request.size());
+        const auto result = handle.ReadMifareData(read_request, read_data);
+        if (result == Common::Input::DriverResult::Success) {
+            for (std::size_t i = 0; i < read_request.size(); i++) {
+                data.data[i] = {
+                    .command = static_cast<u8>(command),
+                    .sector = read_data[i].sector,
+                    .key = {},
+                    .data = read_data[i].data,
+                };
+            }
+        }
+        return result;
+    });
 };
 
 Common::Input::NfcState Joycons::WriteMifareData(const PadIdentifier& identifier,
                                                  const Common::Input::MifareRequest& request) {
-    auto handle = GetHandle(identifier);
-    if (handle == nullptr) {
-        return Common::Input::NfcState::Unknown;
-    }
-
-    const auto command = static_cast<Joycon::MifareCmd>(request.data[0].command);
-    std::vector<Joycon::MifareWriteChunk> write_request{};
-    for (const auto& request_data : request.data) {
-        if (request_data.command == 0) {
-            continue;
+    return WithJoyconHandle(GetHandle(identifier), [&request](auto& handle) {
+        const auto command = static_cast<Joycon::MifareCmd>(request.data[0].command);
+        std::vector<Joycon::MifareWriteChunk> write_request{};
+        for (const auto& request_data : request.data) {
+            if (request_data.command == 0) {
+                continue;
+            }
+            Joycon::MifareWriteChunk chunk = {
+                .command = command,
+                .sector_key = {},
+                .sector = request_data.sector,
+                .data = {},
+            };
+            memcpy(chunk.sector_key.data(), request_data.key.data(),
+                   sizeof(Joycon::MifareReadChunk::sector_key));
+            memcpy(chunk.data.data(), request_data.data.data(),
+                   sizeof(Joycon::MifareWriteChunk::data));
+            write_request.emplace_back(chunk);
         }
-        Joycon::MifareWriteChunk chunk = {
-            .command = command,
-            .sector_key = {},
-            .sector = request_data.sector,
-            .data = {},
-        };
-        memcpy(chunk.sector_key.data(), request_data.key.data(),
-               sizeof(Joycon::MifareReadChunk::sector_key));
-        memcpy(chunk.data.data(), request_data.data.data(), sizeof(Joycon::MifareWriteChunk::data));
-        write_request.emplace_back(chunk);
-    }
 
-    return TranslateDriverResult(handle->WriteMifareData(write_request));
+        return handle.WriteMifareData(write_request);
+    });
 };
 
 Common::Input::DriverResult Joycons::SetPollingMode(const PadIdentifier& identifier,
@@ -520,48 +494,13 @@ void Joycons::OnCameraUpdate(std::size_t port, const std::vector<u8>& camera_dat
 }
 
 std::shared_ptr<Joycon::JoyconDriver> Joycons::GetHandle(PadIdentifier identifier) const {
-    auto is_handle_active = [&](std::shared_ptr<Joycon::JoyconDriver> device) {
-        if (!device) {
-            return false;
-        }
-        if (!device->IsConnected()) {
-            return false;
-        }
-        if (device->GetDevicePort() == identifier.port) {
-            return true;
-        }
-        return false;
+    auto is_handle_active = [&](const std::shared_ptr<Joycon::JoyconDriver>& device) {
+        return device && device->IsConnected() && device->GetDevicePort() == identifier.port;
     };
     const auto type = static_cast<Joycon::ControllerType>(identifier.pad);
-
-    if (type == Joycon::ControllerType::Left) {
-        const auto matching_device = std::ranges::find_if(
-            left_joycons, [is_handle_active](auto& device) { return is_handle_active(device); });
-
-        if (matching_device != left_joycons.end()) {
-            return *matching_device;
-        }
-    }
-
-    if (type == Joycon::ControllerType::Right) {
-        const auto matching_device = std::ranges::find_if(
-            right_joycons, [is_handle_active](auto& device) { return is_handle_active(device); });
-
-        if (matching_device != right_joycons.end()) {
-            return *matching_device;
-        }
-    }
-
-    if (type == Joycon::ControllerType::Pro) {
-        const auto matching_device = std::ranges::find_if(
-            pro_controller, [is_handle_active](auto& device) { return is_handle_active(device); });
-
-        if (matching_device != pro_controller.end()) {
-            return *matching_device;
-        }
-    }
-
-    return nullptr;
+    const auto list = GetListForType(type, left_joycons, right_joycons, pro_controller);
+    const auto matching_device = std::ranges::find_if(list, is_handle_active);
+    return matching_device != list.end() ? *matching_device : nullptr;
 }
 
 PadIdentifier Joycons::GetIdentifier(std::size_t port, Joycon::ControllerType type) const {
@@ -601,14 +540,11 @@ std::vector<Common::ParamPackage> Joycons::GetInputDevices() const {
         devices.emplace_back(param);
     };
 
-    for (const auto& controller : left_joycons) {
-        add_entry(controller);
-    }
-    for (const auto& controller : right_joycons) {
-        add_entry(controller);
-    }
-    for (const auto& controller : pro_controller) {
-        add_entry(controller);
+    const std::array<ConstControllerList, 3> lists{left_joycons, right_joycons, pro_controller};
+    for (const auto& list : lists) {
+        for (const auto& controller : list) {
+            add_entry(controller);
+        }
     }
 
     // List dual joycon pairs
@@ -831,16 +767,7 @@ std::string Joycons::JoyconName(Joycon::ControllerType type) const {
 }
 
 Common::Input::NfcState Joycons::TranslateDriverResult(Common::Input::DriverResult result) const {
-    switch (result) {
-    case Common::Input::DriverResult::Success:
-        return Common::Input::NfcState::Success;
-    case Common::Input::DriverResult::Disabled:
-        return Common::Input::NfcState::WrongDeviceState;
-    case Common::Input::DriverResult::NotSupported:
-        return Common::Input::NfcState::NotSupported;
-    default:
-        return Common::Input::NfcState::Unknown;
-    }
+    return TranslateNfcResult(result);
 }
 
 } // namespace InputCommon

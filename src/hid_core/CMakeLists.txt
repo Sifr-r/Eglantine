@@ -140,20 +140,9 @@ add_library(${target_name} STATIC
     resource_manager.h
 )
 
-if (MSVC)
-    target_compile_options(${target_name} PRIVATE
-        /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
-        /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
-        /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
-        /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
-        /we4800 # Implicit conversion from 'type' to bool. Possible information loss
-    )
-else()
-    target_compile_options(${target_name} PRIVATE
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type>
-        $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
+eglantine_enable_conversion_warnings(${target_name} NO_CAST_FN_TYPE)
+if (NOT MSVC)
+    target_compile_options(${target_name} PRIVATE $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
 endif()
 
 create_target_directory_groups(${target_name})

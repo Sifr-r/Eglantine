@@ -13,6 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,6 +94,16 @@ int NiceValueForPriority(Common::ThreadPriority priority) {
 } // Anonymous namespace
 #endif
 
+#if defined(_WIN32) || defined(__linux__)
+namespace {
+enum class CoreGroup {
+    Unrestricted,
+    Performance,
+    Efficiency,
+};
+} // Anonymous namespace
+#endif
+
 #ifdef __ANDROID__
 #include <sys/utsname.h>
 #include <atomic>
@@ -111,12 +122,6 @@ constexpr size_t ANDROID_MINIMUM_PERFORMANCE_CORES = 4;
 constexpr s64 ANDROID_PERFORMANCE_CAPACITY_PERCENT = 50;
 
 constexpr std::chrono::nanoseconds ANDROID_POLICY_POLL_INTERVAL = std::chrono::milliseconds{500};
-
-enum class CoreGroup {
-    Unrestricted,
-    Performance,
-    Efficiency,
-};
 
 struct ThreadPolicy {
     pid_t tid;
@@ -548,8 +553,91 @@ void SelectCurrentThreadCpuSets(const std::vector<ULONG>& ids) {
 
 namespace Common {
 
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 namespace {
+
+bool IsVCachePinningEnabled() {
+    static const int env_override = [] {
+        if (const char* env = std::getenv("EDEN_NX2_VCACHE")) {
+            return env[0] == '0' ? 0 : 1;
+        }
+        return -1;
+    }();
+    if (env_override >= 0) {
+        return env_override != 0;
+    }
+    return Settings::values.prefer_3d_vcache.GetValue();
+}
+
+template <typename Traits>
+class CachePolicyRegistry {
+public:
+    using Topology = typename Traits::Topology;
+    using ThreadId = typename Traits::ThreadId;
+    using PolicyEntry = typename Traits::PolicyEntry;
+
+    struct Registration {
+        ~Registration() {
+            const ThreadId tid = Traits::CurrentThreadId();
+            auto& state = Instance();
+            std::scoped_lock lock{state.mutex_};
+            for (auto it = state.policies_.begin(); it != state.policies_.end(); ++it) {
+                if (it->tid == tid) {
+                    Traits::ReleasePolicy(*it);
+                    state.policies_.erase(it);
+                    break;
+                }
+            }
+        }
+    };
+
+    static CachePolicyRegistry& Instance() {
+        static auto* const instance = new CachePolicyRegistry();
+        return *instance;
+    }
+
+    static void SetCurrentThreadGroup(CoreGroup group) {
+        const auto& topology = Traits::GetTopology();
+        if (!topology.asymmetric) {
+            return;
+        }
+        thread_local Registration registration;
+        (void)&registration;
+        const ThreadId tid = Traits::CurrentThreadId();
+        Traits::ApplyToCurrentThread(topology, group, IsVCachePinningEnabled());
+
+        auto& state = Instance();
+        std::scoped_lock lock{state.mutex_};
+        for (auto& policy : state.policies_) {
+            if (policy.tid == tid) {
+                policy.group = group;
+                return;
+            }
+        }
+        if (auto entry = Traits::CreatePolicy(tid, group)) {
+            state.policies_.push_back(*entry);
+        }
+    }
+
+    static void RefreshAll() {
+        const auto& topology = Traits::GetTopology();
+        if (!topology.asymmetric) {
+            return;
+        }
+        const bool vcache_enabled = IsVCachePinningEnabled();
+        auto& state = Instance();
+        std::scoped_lock lock{state.mutex_};
+        for (const auto& policy : state.policies_) {
+            Traits::ApplyToPolicy(topology, policy, vcache_enabled);
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<PolicyEntry> policies_;
+};
+
+#ifdef _WIN32
 
 struct Win32CacheTopology {
     DWORD_PTR process_mask = 0;
@@ -629,103 +717,65 @@ const Win32CacheTopology& GetWin32CacheTopology() {
     return topology;
 }
 
-bool IsVCachePinningEnabled() {
-    static const int env_override = [] {
-        if (const char* env = std::getenv("EDEN_NX2_VCACHE")) {
-            return env[0] == '0' ? 0 : 1;
-        }
-        return -1;
-    }();
-    if (env_override >= 0) {
-        return env_override != 0;
-    }
-    return Settings::values.prefer_3d_vcache.GetValue();
-}
-
-enum class Win32CoreGroup {
-    Unrestricted,
-    Performance,
-    Efficiency,
-};
-
-struct Win32ThreadPolicy {
-    DWORD tid;
-    HANDLE handle;
-    Win32CoreGroup group;
-};
-
-struct Win32PolicyState {
-    std::mutex mutex;
-    std::vector<Win32ThreadPolicy> policies;
-};
-
-Win32PolicyState& GetWin32PolicyState() {
-    static Win32PolicyState* const state = new Win32PolicyState();
-    return *state;
-}
-
-DWORD_PTR MaskForWin32Group(const Win32CacheTopology& topology, Win32CoreGroup group,
+DWORD_PTR MaskForWin32Group(const Win32CacheTopology& topology, CoreGroup group,
                             bool vcache_enabled) {
-    if (!vcache_enabled || group == Win32CoreGroup::Unrestricted) {
+    if (!vcache_enabled || group == CoreGroup::Unrestricted) {
         return topology.process_mask;
     }
-    return group == Win32CoreGroup::Performance ? topology.performance_mask
-                                                : topology.efficiency_mask;
+    return group == CoreGroup::Performance ? topology.performance_mask : topology.efficiency_mask;
 }
 
-struct Win32PolicyRegistration {
-    ~Win32PolicyRegistration() {
-        const DWORD tid = GetCurrentThreadId();
-        Win32PolicyState& state = GetWin32PolicyState();
-        std::scoped_lock lock{state.mutex};
-        for (auto it = state.policies.begin(); it != state.policies.end(); ++it) {
-            if (it->tid == tid) {
-                if (it->handle != nullptr) {
-                    CloseHandle(it->handle);
-                }
-                state.policies.erase(it);
-                break;
-            }
+struct Win32CacheTraits {
+    using Topology = Win32CacheTopology;
+    using ThreadId = DWORD;
+    struct PolicyEntry {
+        DWORD tid;
+        HANDLE handle;
+        CoreGroup group;
+    };
+
+    static const Topology& GetTopology() {
+        return GetWin32CacheTopology();
+    }
+
+    static ThreadId CurrentThreadId() {
+        return GetCurrentThreadId();
+    }
+
+    static void ApplyToCurrentThread(const Topology& topology, CoreGroup group,
+                                     bool vcache_enabled) {
+        SetThreadAffinityMask(GetCurrentThread(),
+                              MaskForWin32Group(topology, group, vcache_enabled));
+    }
+
+    static void ApplyToPolicy(const Topology& topology, const PolicyEntry& policy,
+                              bool vcache_enabled) {
+        if (policy.handle != nullptr) {
+            SetThreadAffinityMask(policy.handle,
+                                  MaskForWin32Group(topology, policy.group, vcache_enabled));
+        }
+    }
+
+    static std::optional<PolicyEntry> CreatePolicy(ThreadId tid, CoreGroup group) {
+        HANDLE dup_handle = nullptr;
+        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+                            &dup_handle, THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE,
+                            0)) {
+            return PolicyEntry{tid, dup_handle, group};
+        }
+        return std::nullopt;
+    }
+
+    static void ReleasePolicy(PolicyEntry& policy) {
+        if (policy.handle != nullptr) {
+            CloseHandle(policy.handle);
         }
     }
 };
 
-thread_local Win32PolicyRegistration t_win32_policy_registration;
+using ActiveCachePolicyRegistry = CachePolicyRegistry<Win32CacheTraits>;
 
-void SetCurrentThreadWin32Group(Win32CoreGroup group) {
-    const auto& topology = GetWin32CacheTopology();
-    if (!topology.asymmetric) {
-        return;
-    }
-    (void)&t_win32_policy_registration;
-    const DWORD tid = GetCurrentThreadId();
-    SetThreadAffinityMask(GetCurrentThread(),
-                          MaskForWin32Group(topology, group, IsVCachePinningEnabled()));
-
-    Win32PolicyState& state = GetWin32PolicyState();
-    std::scoped_lock lock{state.mutex};
-    for (auto& policy : state.policies) {
-        if (policy.tid == tid) {
-            policy.group = group;
-            return;
-        }
-    }
-    HANDLE dup_handle = nullptr;
-    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &dup_handle,
-                        THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, 0)) {
-        state.policies.push_back(Win32ThreadPolicy{tid, dup_handle, group});
-    }
-}
-
-} // Anonymous namespace
 #elif defined(__linux__) && !defined(__ANDROID__)
-namespace {
-
-enum class LinuxCoreGroup {
-    Unrestricted,
-    Performance,
-    Efficiency,
-};
 
 struct LinuxCacheTopology {
     cpu_set_t process_mask{};
@@ -798,75 +848,52 @@ const LinuxCacheTopology& GetLinuxCacheTopology() {
     return topology;
 }
 
-bool IsVCachePinningEnabled() {
-    static const int env_override = [] {
-        if (const char* env = std::getenv("EDEN_NX2_VCACHE")) {
-            return env[0] == '0' ? 0 : 1;
-        }
-        return -1;
-    }();
-    if (env_override >= 0) {
-        return env_override != 0;
-    }
-    return Settings::values.prefer_3d_vcache.GetValue();
-}
-
-struct LinuxThreadPolicy {
-    pid_t tid;
-    LinuxCoreGroup group;
-};
-
-struct LinuxPolicyState {
-    std::mutex mutex;
-    std::vector<LinuxThreadPolicy> policies;
-};
-
-LinuxPolicyState& GetLinuxPolicyState() {
-    static LinuxPolicyState* const state = new LinuxPolicyState();
-    return *state;
-}
-
-const cpu_set_t& MaskForLinuxGroup(const LinuxCacheTopology& topology, LinuxCoreGroup group,
+const cpu_set_t& MaskForLinuxGroup(const LinuxCacheTopology& topology, CoreGroup group,
                                    bool vcache_enabled) {
-    if (!vcache_enabled || group == LinuxCoreGroup::Unrestricted) {
+    if (!vcache_enabled || group == CoreGroup::Unrestricted) {
         return topology.process_mask;
     }
-    return group == LinuxCoreGroup::Performance ? topology.performance_mask
-                                                : topology.efficiency_mask;
+    return group == CoreGroup::Performance ? topology.performance_mask : topology.efficiency_mask;
 }
 
-struct LinuxPolicyRegistration {
-    ~LinuxPolicyRegistration() {
-        const pid_t tid = gettid();
-        LinuxPolicyState& state = GetLinuxPolicyState();
-        std::scoped_lock lock{state.mutex};
-        std::erase_if(state.policies,
-                      [tid](const LinuxThreadPolicy& policy) { return policy.tid == tid; });
+struct LinuxCacheTraits {
+    using Topology = LinuxCacheTopology;
+    using ThreadId = pid_t;
+    struct PolicyEntry {
+        pid_t tid;
+        CoreGroup group;
+    };
+
+    static const Topology& GetTopology() {
+        return GetLinuxCacheTopology();
     }
+
+    static ThreadId CurrentThreadId() {
+        return gettid();
+    }
+
+    static void ApplyToCurrentThread(const Topology& topology, CoreGroup group,
+                                     bool vcache_enabled) {
+        const auto& mask = MaskForLinuxGroup(topology, group, vcache_enabled);
+        sched_setaffinity(gettid(), sizeof(mask), &mask);
+    }
+
+    static void ApplyToPolicy(const Topology& topology, const PolicyEntry& policy,
+                              bool vcache_enabled) {
+        const auto& mask = MaskForLinuxGroup(topology, policy.group, vcache_enabled);
+        sched_setaffinity(policy.tid, sizeof(mask), &mask);
+    }
+
+    static std::optional<PolicyEntry> CreatePolicy(ThreadId tid, CoreGroup group) {
+        return PolicyEntry{tid, group};
+    }
+
+    static void ReleasePolicy(PolicyEntry&) {}
 };
 
-thread_local LinuxPolicyRegistration t_linux_policy_registration;
+using ActiveCachePolicyRegistry = CachePolicyRegistry<LinuxCacheTraits>;
 
-void SetCurrentThreadLinuxGroup(LinuxCoreGroup group) {
-    const auto& topology = GetLinuxCacheTopology();
-    if (!topology.asymmetric) {
-        return;
-    }
-    (void)&t_linux_policy_registration;
-    const pid_t tid = gettid();
-    const auto& mask = MaskForLinuxGroup(topology, group, IsVCachePinningEnabled());
-    sched_setaffinity(tid, sizeof(mask), &mask);
-
-    LinuxPolicyState& state = GetLinuxPolicyState();
-    std::scoped_lock lock{state.mutex};
-    for (auto& policy : state.policies) {
-        if (policy.tid == tid) {
-            policy.group = group;
-            return;
-        }
-    }
-    state.policies.push_back(LinuxThreadPolicy{tid, group});
-}
+#endif
 
 } // Anonymous namespace
 #endif
@@ -974,12 +1001,12 @@ void SetCurrentThreadToPerformanceCores() {
     }
     SetCurrentThreadCoreGroup(CoreGroup::Performance);
 #elif defined(_WIN32)
-    SetCurrentThreadWin32Group(Win32CoreGroup::Performance);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Performance);
     if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid) {
         SelectCurrentThreadCpuSets(sets.performance);
     }
 #elif defined(__linux__)
-    SetCurrentThreadLinuxGroup(LinuxCoreGroup::Performance);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Performance);
 #endif
 }
 
@@ -991,12 +1018,12 @@ void SetCurrentThreadToEfficiencyCores() {
     }
     SetCurrentThreadCoreGroup(CoreGroup::Efficiency);
 #elif defined(_WIN32)
-    SetCurrentThreadWin32Group(Win32CoreGroup::Efficiency);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Efficiency);
     if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid) {
         SelectCurrentThreadCpuSets(sets.efficiency);
     }
 #elif defined(__linux__)
-    SetCurrentThreadLinuxGroup(LinuxCoreGroup::Efficiency);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Efficiency);
 #endif
 }
 
@@ -1005,12 +1032,12 @@ void SetCurrentThreadToBackgroundWork() {
     ADPF::AddCurrentThread(ADPF::Session::Background);
     SetCurrentThreadCoreGroup(CoreGroup::Unrestricted);
 #elif defined(_WIN32)
-    SetCurrentThreadWin32Group(Win32CoreGroup::Efficiency);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Efficiency);
     if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid) {
         SelectCurrentThreadCpuSets({});
     }
 #elif defined(__linux__)
-    SetCurrentThreadLinuxGroup(LinuxCoreGroup::Efficiency);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Efficiency);
 #endif
 }
 
@@ -1019,12 +1046,12 @@ void SetCurrentThreadToAllCores() {
     ADPF::RemoveCurrentThread();
     SetCurrentThreadCoreGroup(CoreGroup::Unrestricted);
 #elif defined(_WIN32)
-    SetCurrentThreadWin32Group(Win32CoreGroup::Unrestricted);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Unrestricted);
     if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid) {
         SelectCurrentThreadCpuSets({});
     }
 #elif defined(__linux__)
-    SetCurrentThreadLinuxGroup(LinuxCoreGroup::Unrestricted);
+    ActiveCachePolicyRegistry::SetCurrentThreadGroup(CoreGroup::Unrestricted);
 #endif
 }
 
@@ -1048,32 +1075,8 @@ void RefreshThreadPolicies() {
         return gone;
     });
     SnapshotCanaryLocked(state);
-#elif defined(_WIN32)
-    const auto& topology = GetWin32CacheTopology();
-    if (!topology.asymmetric) {
-        return;
-    }
-    const bool vcache_enabled = IsVCachePinningEnabled();
-    Win32PolicyState& state = GetWin32PolicyState();
-    std::scoped_lock lock{state.mutex};
-    for (const auto& policy : state.policies) {
-        if (policy.handle != nullptr) {
-            SetThreadAffinityMask(policy.handle,
-                                  MaskForWin32Group(topology, policy.group, vcache_enabled));
-        }
-    }
-#elif defined(__linux__)
-    const auto& topology = GetLinuxCacheTopology();
-    if (!topology.asymmetric) {
-        return;
-    }
-    const bool vcache_enabled = IsVCachePinningEnabled();
-    LinuxPolicyState& state = GetLinuxPolicyState();
-    std::scoped_lock lock{state.mutex};
-    for (const auto& policy : state.policies) {
-        const auto& mask = MaskForLinuxGroup(topology, policy.group, vcache_enabled);
-        sched_setaffinity(policy.tid, sizeof(mask), &mask);
-    }
+#elif defined(_WIN32) || defined(__linux__)
+    ActiveCachePolicyRegistry::RefreshAll();
 #endif
 }
 

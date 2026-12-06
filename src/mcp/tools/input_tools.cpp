@@ -24,6 +24,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -35,26 +36,26 @@ using VirtualStick = InputCommon::VirtualGamepad::VirtualStick;
 
 /// Button names accepted by the tools, mapped to virtual gamepad buttons.
 constexpr std::array<std::pair<std::string_view, VirtualButton>, 20> kButtons{{
-    {"A", VirtualButton::ButtonA},
-    {"B", VirtualButton::ButtonB},
-    {"X", VirtualButton::ButtonX},
-    {"Y", VirtualButton::ButtonY},
-    {"LSTICK", VirtualButton::StickL},
-    {"RSTICK", VirtualButton::StickR},
-    {"L", VirtualButton::TriggerL},
-    {"R", VirtualButton::TriggerR},
-    {"ZL", VirtualButton::TriggerZL},
-    {"ZR", VirtualButton::TriggerZR},
-    {"PLUS", VirtualButton::ButtonPlus},
-    {"MINUS", VirtualButton::ButtonMinus},
-    {"DLEFT", VirtualButton::ButtonLeft},
-    {"DUP", VirtualButton::ButtonUp},
-    {"DRIGHT", VirtualButton::ButtonRight},
-    {"DDOWN", VirtualButton::ButtonDown},
-    {"SL", VirtualButton::ButtonSL},
-    {"SR", VirtualButton::ButtonSR},
-    {"HOME", VirtualButton::ButtonHome},
-    {"CAPTURE", VirtualButton::ButtonCapture},
+    {kButtonNames[0], VirtualButton::ButtonA},
+    {kButtonNames[1], VirtualButton::ButtonB},
+    {kButtonNames[2], VirtualButton::ButtonX},
+    {kButtonNames[3], VirtualButton::ButtonY},
+    {kButtonNames[4], VirtualButton::StickL},
+    {kButtonNames[5], VirtualButton::StickR},
+    {kButtonNames[6], VirtualButton::TriggerL},
+    {kButtonNames[7], VirtualButton::TriggerR},
+    {kButtonNames[8], VirtualButton::TriggerZL},
+    {kButtonNames[9], VirtualButton::TriggerZR},
+    {kButtonNames[10], VirtualButton::ButtonPlus},
+    {kButtonNames[11], VirtualButton::ButtonMinus},
+    {kButtonNames[12], VirtualButton::ButtonLeft},
+    {kButtonNames[13], VirtualButton::ButtonUp},
+    {kButtonNames[14], VirtualButton::ButtonRight},
+    {kButtonNames[15], VirtualButton::ButtonDown},
+    {kButtonNames[16], VirtualButton::ButtonSL},
+    {kButtonNames[17], VirtualButton::ButtonSR},
+    {kButtonNames[18], VirtualButton::ButtonHome},
+    {kButtonNames[19], VirtualButton::ButtonCapture},
 }};
 
 /// JSON array of every button name in kButtons, for schema enums.
@@ -403,133 +404,75 @@ json ControllerStateJson(ToolContext& ctx, size_t npad) {
 
 /// Registers the button, stick, touch, input sequence and controller state tools.
 void RegisterInputTools(ToolRegistry& registry) {
-    const json button_list = {{"type", "array"},
-                              {"items", {{"type", "string"}, {"enum", ButtonEnum()}}},
-                              {"minItems", 1},
-                              {"maxItems", 8}};
+    const json button_list = ArrProp(EnumProp(ButtonEnum()), {}, 1, 8);
 
-    registry.Add(Tool{
-        .name = "press_buttons",
-        .title = "Press buttons",
-        .description = "Press and release controller buttons together (e.g. [\"A\"] or "
-                       "[\"ZL\",\"ZR\"]). hold_ms is wall-clock: games read input once per frame, "
-                       "so keep it >= 50 ms (default 120). Physical controllers keep working; the "
-                       "last pressed source wins per button.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"buttons", button_list},
-                           {"hold_ms", {{"type", "integer"}, {"minimum", 16}, {"maximum", 10000}}},
-                           {"repeat", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}},
-                           {"gap_ms", {{"type", "integer"}, {"minimum", 16}, {"maximum", 10000}}},
-                           {"player", PlayerSchema()}}},
-                         {"required", {"buttons"}},
-                         {"additionalProperties", false}},
-        .annotations = {},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = PressButtons,
-    });
+    registry.Add(MakeTool(
+        "press_buttons", "Press buttons",
+        "Press and release controller buttons together (e.g. [\"A\"] or "
+        "[\"ZL\",\"ZR\"]). hold_ms is wall-clock: games read input once per frame, "
+        "so keep it >= 50 ms (default 120). Physical controllers keep working; the "
+        "last pressed source wins per button.",
+        ObjSchema({{"buttons", button_list},
+                   {"hold_ms", IntProp({}, 16, 10000)},
+                   {"repeat", IntProp({}, 1, 50)},
+                   {"gap_ms", IntProp({}, 16, 10000)},
+                   {"player", PlayerSchema()}},
+                  {"buttons"}),
+        Flags::kWriteGame, PressButtons));
 
-    registry.Add(Tool{
-        .name = "set_stick",
-        .title = "Move a stick",
-        .description = "Set the left or right stick to (x, y) in -1..1 (up is +y). With hold_ms "
-                       "it returns to center afterwards; without, it stays there until moved again.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"stick", {{"type", "string"}, {"enum", {"left", "right"}}}},
-                           {"x", {{"type", "number"}, {"minimum", -1}, {"maximum", 1}}},
-                           {"y", {{"type", "number"}, {"minimum", -1}, {"maximum", 1}}},
-                           {"hold_ms", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}}},
-                           {"player", PlayerSchema()}}},
-                         {"required", {"stick", "x", "y"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = SetStick,
-    });
+    registry.Add(MakeTool(
+        "set_stick", "Move a stick",
+        "Set the left or right stick to (x, y) in -1..1 (up is +y). With hold_ms "
+        "it returns to center afterwards; without, it stays there until moved again.",
+        ObjSchema({{"stick", EnumProp({"left", "right"})},
+                   {"x", NumProp({}, -1, 1)},
+                   {"y", NumProp({}, -1, 1)},
+                   {"hold_ms", IntProp({}, 0, 30000)},
+                   {"player", PlayerSchema()}},
+                  {"stick", "x", "y"}),
+        Flags::kWriteGame, SetStick));
 
-    registry.Add(Tool{
-        .name = "input_sequence",
-        .title = "Run an input sequence",
-        .description = "Run timed steps in order, each pressing buttons and/or holding sticks for "
-                       "hold_ms then waiting wait_ms (max 200 steps, 60 s total). For "
-                       "frame-exact input, use TAS tools instead (coming).",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"steps", InputStepsSchema()}, {"player", PlayerSchema()}}},
-                         {"required", {"steps"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = InputSequence,
-    });
+    registry.Add(MakeTool(
+        "input_sequence", "Run an input sequence",
+        "Run timed steps in order, each pressing buttons and/or holding sticks for "
+        "hold_ms then waiting wait_ms (max 200 steps, 60 s total). For "
+        "frame-exact input, use TAS tools instead (coming).",
+        ObjSchema({{"steps", InputStepsSchema()}, {"player", PlayerSchema()}}, {"steps"}),
+        Flags::kWriteGame, InputSequence));
 
-    registry.Add(Tool{
-        .name = "release_all",
-        .title = "Release all inputs",
-        .description = "Release every virtual button and center both sticks on all players.",
-        .annotations = {.idempotent = true},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = ReleaseAll,
-    });
+    registry.Add(MakeTool(
+        "release_all", "Release all inputs",
+        "Release every virtual button and center both sticks on all players.",
+        Flags::kWriteGame.Idempotent(), ReleaseAll));
 
-    const json coord = {{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
-    const json point = {{"type", "array"}, {"items", coord}, {"minItems", 2}, {"maxItems", 2},
-                        {"description", "[x, y] in 0..1 of the screen (0,0 = top left)."}};
-    registry.Add(Tool{
-        .name = "tap",
-        .title = "Tap the touch screen",
-        .description = "Touch the console screen at (x, y) in 0..1 (top left = 0,0) for hold_ms "
-                       "(handheld touch screen; many menus accept it).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"x", coord},
-                           {"y", coord},
-                           {"hold_ms", {{"type", "integer"}, {"minimum", 16}, {"maximum", 10000}}},
-                           {"repeat", {{"type", "integer"}, {"minimum", 1}, {"maximum", 20}}},
-                           {"gap_ms", {{"type", "integer"}, {"minimum", 16}, {"maximum", 5000}}}}},
-                         {"required", {"x", "y"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = Tap,
-    });
-    registry.Add(Tool{
-        .name = "swipe",
-        .title = "Swipe the touch screen",
-        .description = "Drag one finger from 'from' to 'to' (0..1 coordinates) over duration_ms.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"from", point},
-                           {"to", point},
-                           {"duration_ms", {{"type", "integer"}, {"minimum", 32}, {"maximum", 10000}}},
-                           {"hold_end_ms", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}}}}},
-                         {"required", {"from", "to"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = Swipe,
-    });
+    const json coord = NumProp({}, 0, 1);
+    const json point = ArrProp(coord, "[x, y] in 0..1 of the screen (0,0 = top left).", 2, 2);
+    registry.Add(MakeTool(
+        "tap", "Tap the touch screen",
+        "Touch the console screen at (x, y) in 0..1 (top left = 0,0) for hold_ms "
+        "(handheld touch screen; many menus accept it).",
+        ObjSchema({{"x", coord},
+                   {"y", coord},
+                   {"hold_ms", IntProp({}, 16, 10000)},
+                   {"repeat", IntProp({}, 1, 20)},
+                   {"gap_ms", IntProp({}, 16, 5000)}},
+                  {"x", "y"}),
+        Flags::kWriteGame, Tap));
+    registry.Add(MakeTool(
+        "swipe", "Swipe the touch screen",
+        "Drag one finger from 'from' to 'to' (0..1 coordinates) over duration_ms.",
+        ObjSchema({{"from", point},
+                   {"to", point},
+                   {"duration_ms", IntProp({}, 32, 10000)},
+                   {"hold_end_ms", IntProp({}, 0, 5000)}},
+                  {"from", "to"}),
+        Flags::kWriteGame, Swipe));
 
-    registry.Add(Tool{
-        .name = "get_controller_state",
-        .title = "Controller state",
-        .description = "Buttons pressed and stick positions as the game currently sees them, plus "
-                       "whether the controller is connected. Use it to verify input landed.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"player", PlayerSchema()}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = ControllerState,
-    });
+    registry.Add(MakeTool(
+        "get_controller_state", "Controller state",
+        "Buttons pressed and stick positions as the game currently sees them, plus "
+        "whether the controller is connected. Use it to verify input landed.",
+        ObjSchema({{"player", PlayerSchema()}}), Flags::kReadOnlyGame, ControllerState));
 }
 
 } // namespace Mcp

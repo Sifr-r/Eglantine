@@ -8,19 +8,12 @@
 
 #include <SDL3/SDL.h>
 
+#include "gpui_ipc/gpui_embed_env.h"
+
 namespace GpuiEmbed {
 
-struct Viewport {
-    int x{0};
-    int y{0};
-    int width{1280};
-    int height{720};
-};
-
-struct ParentConfig {
-    std::uintptr_t parent_hwnd{0};
-    Viewport viewport{};
-};
+using Viewport = GpuiIpc::Viewport;
+using ParentConfig = GpuiIpc::ParentConfig;
 
 [[nodiscard]] std::optional<ParentConfig> ReadParentFromEnv();
 [[nodiscard]] SDL_WindowFlags CreateFlags(bool embedded);

@@ -6,11 +6,9 @@
 
 #pragma once
 
-#include <array>
 #include <memory>
-#include <mutex>
-#include <vector>
 
+#include "audio_core/audio_session_base.h"
 #include "audio_core/renderer/audio_device.h"
 
 namespace Core {
@@ -25,7 +23,8 @@ constexpr size_t MaxInSessions = 4;
  * Manages all audio in sessions.
  */
 /// Shared with every open session, so a session closed after the service still finds it.
-class Manager : public std::enable_shared_from_this<Manager> {
+class Manager : public std::enable_shared_from_this<Manager>,
+                public AudioSessionManagerBase<In, MaxInSessions> {
 public:
     explicit Manager(Core::System& system);
     ~Manager();
@@ -55,16 +54,6 @@ public:
     Result LinkToManager();
 
     /**
-     * Start the audio in manager.
-     */
-    void Start();
-
-    /**
-     * Callback function, called by the audio manager when the audio in event is signalled.
-     */
-    void BufferReleaseAndRegister();
-
-    /**
      * Get a list of audio in device names.
      *
      * @param names     - Output container to write names to.
@@ -74,29 +63,10 @@ public:
      */
     u32 GetDeviceNames(std::span<Renderer::AudioDevice::AudioDeviceName> names, bool filter);
 
-    /// Core system
-    Core::System& system;
-    /// Array of session ids
-    std::array<size_t, MaxInSessions> session_ids{};
-    /// Array of resource user ids
-    std::array<size_t, MaxInSessions> applet_resource_user_ids{};
-    /// Pointer to each open session
-    std::array<std::shared_ptr<In>, MaxInSessions> sessions{};
-    /// The number of free sessions
-    size_t num_free_sessions{};
-    /// The next session id to be taken
-    size_t next_session_id{};
-    /// The next session id to be freed
-    size_t free_session_id{};
-    /// Whether this is linked to the audio manager
-    bool linked_to_manager{};
-    /// Whether the sessions have been started
-    bool sessions_started{};
-    /// Protect state due to audio manager callback
-    std::mutex mutex{};
-
 private:
     friend class In;
+    template <typename, typename, typename, bool>
+    friend class ::AudioCore::AudioSessionBase;
 
     void ReleaseSessionIdLocked(size_t session_id);
 };

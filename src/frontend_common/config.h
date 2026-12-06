@@ -78,21 +78,11 @@ protected:
     void ReadTouchscreenValues();
     void ReadMotionTouchValues();
 
-    // Read functions bases off the respective config section names.
-    void ReadAudioValues();
+    // Read functions for sections with custom logic.
     void ReadControlValues();
-    void ReadCoreValues();
     void ReadDataStorageValues();
     void ReadDebuggingValues();
-    void ReadServiceValues();
     void ReadDisabledAddOnValues();
-    void ReadMiscellaneousValues();
-    void ReadCpuValues();
-    void ReadRendererValues();
-    void ReadSystemValues();
-    void ReadWebServiceValues();
-    void ReadNetworkValues();
-    void ReadLibraryAppletValues();
 
     // Read platform specific sections
     virtual void ReadHidbusValues() = 0;
@@ -109,20 +99,11 @@ protected:
     void SaveTouchscreenValues();
     void SaveMotionTouchValues();
 
-    // Save functions based off the respective config section names.
-    void SaveAudioValues();
+    // Save functions for sections with custom logic.
     void SaveControlValues();
-    void SaveCoreValues();
     void SaveDataStorageValues();
     void SaveDebuggingValues();
-    void SaveNetworkValues();
     void SaveDisabledAddOnValues();
-    void SaveMiscellaneousValues();
-    void SaveCpuValues();
-    void SaveRendererValues();
-    void SaveSystemValues();
-    void SaveWebServiceValues();
-    void SaveLibraryAppletValues();
 
     // Save platform specific sections
     virtual void SaveHidbusValues() = 0;
@@ -218,6 +199,11 @@ protected:
     const bool global;
 
 private:
+    template <typename T, typename ParseFn>
+    T ReadSettingWithDefault(const std::string& key, const std::optional<T>& default_value,
+                             T fallback_when_no_default, bool default_flag_fallback,
+                             ParseFn&& parse_fn);
+
     void WritePreparedSetting(const std::string& key, const std::string& adjusted_value,
                               const std::optional<std::string>& adjusted_default_value,
                               const std::optional<bool>& use_global);

@@ -17,6 +17,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -181,63 +182,40 @@ ToolResult Act(ToolContext& ctx, const json& args) {
 void RegisterActTools(ToolRegistry& registry) {
     json event_filter = FilterProperties();
     event_filter.erase("since_seq");
-    event_filter["timeout_ms"] = {{"type", "integer"}, {"minimum", 0}, {"maximum", 60000},
-                                  {"description", "How long to wait for it (default 10000)."}};
+    event_filter["timeout_ms"] = TimeoutProp(0, 60000, "How long to wait for it (default 10000).");
 
     json timeline_filter = FilterProperties();
     timeline_filter.erase("since_seq");
-    timeline_filter["limit"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", 500},
-                                {"description", "Max events (default 60)."}};
+    timeline_filter["limit"] = LimitProp(1, 500, "Max events (default 60).");
 
-    registry.Add(Tool{
-        .name = "act",
-        .title = "Act and observe",
-        .description =
-            "One call for 'do something and show me what happened': runs optional input steps "
-            "(same format as input_sequence), waits (for a timeline event, then N guest frames, "
-            "then ms; default 10 frames), and returns what you ask for in capture: a screenshot, "
-            "the timeline events since the call started (logs at warning+ by default), controller "
-            "state, perf. Without input it needs no writes or control lease, so it doubles as "
-            "'wait and look'.",
-        .input_schema =
-            {{"type", "object"},
-             {"properties",
-              {{"input", InputStepsSchema()},
-               {"player", PlayerSchema()},
-               {"wait",
-                {{"type", "object"},
-                 {"properties",
-                  {{"event",
-                    {{"type", "object"},
-                     {"properties", event_filter},
-                     {"additionalProperties", false},
-                     {"description", "Wait for the first timeline event matching these filters."}}},
-                   {"frames", {{"type", "integer"}, {"minimum", 0}, {"maximum", 3600},
-                               {"description", "Guest frames to wait (frame-locked, not wall time)."}}},
-                   {"frames_timeout_ms", {{"type", "integer"}, {"minimum", 0}, {"maximum", 120000}}},
-                   {"screen", {{"type", "array"}, {"items", {{"type", "string"}}},
-                               {"description", "Wait until screen_state is one of these labels."}}},
-                   {"screen_timeout_ms", {{"type", "integer"}, {"minimum", 0}, {"maximum", 600000}}},
-                   {"ms", {{"type", "integer"}, {"minimum", 0}, {"maximum", 60000}}}}},
-                 {"additionalProperties", false}}},
-               {"capture",
-                {{"type", "array"},
-                 {"items",
-                  {{"type", "string"},
-                   {"enum", {"screenshot", "timeline", "controller", "perf", "screen_state",
-                             "probes"}}}},
-                 {"description", "Default [screenshot, timeline, perf]."}}},
-               {"timeline",
-                {{"type", "object"},
-                 {"properties", timeline_filter},
-                 {"additionalProperties", false},
-                 {"description", "Filters for the captured timeline events."}}},
-               {"max_width", {{"type", "integer"}, {"minimum", 160}, {"maximum", 3840},
-                              {"description", "Screenshot width cap (default 960)."}}}}},
-             {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = Act,
-    });
+    registry.Add(MakeTool(
+        "act", "Act and observe",
+        "One call for 'do something and show me what happened': runs optional input steps "
+        "(same format as input_sequence), waits (for a timeline event, then N guest frames, "
+        "then ms; default 10 frames), and returns what you ask for in capture: a screenshot, "
+        "the timeline events since the call started (logs at warning+ by default), controller "
+        "state, perf. Without input it needs no writes or control lease, so it doubles as "
+        "'wait and look'.",
+        ObjSchema({
+            {"input", InputStepsSchema()},
+            {"player", PlayerSchema()},
+            {"wait", ObjSchema({
+                         {"event", ObjSchema(std::move(event_filter), {},
+                                             "Wait for the first timeline event matching these filters.")},
+                         {"frames", IntProp("Guest frames to wait (frame-locked, not wall time).", 0, 3600)},
+                         {"frames_timeout_ms", TimeoutProp(0, 120000)},
+                         {"screen", ArrProp(StrProp(), "Wait until screen_state is one of these labels.")},
+                         {"screen_timeout_ms", TimeoutProp(0, 600000)},
+                         {"ms", IntProp({}, 0, 60000)},
+                     })},
+            {"capture", ArrProp(EnumProp({"screenshot", "timeline", "controller", "perf",
+                                          "screen_state", "probes"}),
+                                "Default [screenshot, timeline, perf].")},
+            {"timeline", ObjSchema(std::move(timeline_filter), {},
+                                   "Filters for the captured timeline events.")},
+            {"max_width", MaxWidthProp(160, 3840, "Screenshot width cap (default 960).")},
+        }),
+        Flags::kNone.Game(), Act));
 }
 
 } // namespace Mcp

@@ -13,6 +13,7 @@
 #include "core/hle/service/unimplemented_registry.h"
 #include "mcp/context.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 
 namespace Mcp {
 
@@ -65,27 +66,17 @@ ToolResult UnimplementedCommands(ToolContext&, const json& args) {
 
 /// Registers the bring-up debugging tools.
 void RegisterDebugTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "unimplemented_commands",
-        .title = "Unimplemented service commands",
-        .description = "Service (IPC) commands the running software called that the emulator does "
-                       "not implement, aggregated with call counts, whether they were auto-stubbed, "
-                       "and the first call's request words. The starting point for working out what "
-                       "a Switch 2 stub should return.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"service_prefix",
-                            {{"type", "string"}, {"description", "e.g. 'nx2:' or 'appletOE'"}}},
-                           {"sort", {{"type", "string"}, {"enum", {"first_seen", "count"}}}},
-                           {"backtraces", {{"type", "boolean"},
-                                           {"description", "Include the caller's backtrace at the "
-                                                           "first call (default true)."}}},
-                           {"reset", {{"type", "boolean"},
-                                      {"description", "Clear the list after returning it."}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = false, .idempotent = false},
-        .handler = UnimplementedCommands,
-    });
+    registry.Add(MakeTool(
+        "unimplemented_commands", "Unimplemented service commands",
+        "Service (IPC) commands the running software called that the emulator does "
+        "not implement, aggregated with call counts, whether they were auto-stubbed, "
+        "and the first call's request words. The starting point for working out what "
+        "a Switch 2 stub should return.",
+        ObjSchema({{"service_prefix", StrProp("e.g. 'nx2:' or 'appletOE'")},
+                   {"sort", EnumProp({"first_seen", "count"})},
+                   {"backtraces", BoolProp("Include the caller's backtrace at the first call (default true).")},
+                   {"reset", BoolProp("Clear the list after returning it.")}}),
+        Flags::kNone, UnimplementedCommands));
 }
 
 } // namespace Mcp

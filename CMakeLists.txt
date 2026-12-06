@@ -86,22 +86,10 @@ cmake_dependent_option(ENABLE_ISPC_KERNELS "Enable ISPC multi-ISA SIMD kernels w
 cmake_dependent_option(ENABLE_INTEL_XESS "Enable Intel XeSS dynamic runtime upscaler" ON "NOT ANDROID AND ARCHITECTURE_x86_64" OFF)
 
 # Handle specific -Werror downgrades safely across platforms
-if(ENABLE_WERROR)
-    if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        if(CMAKE_C_FLAGS MATCHES "-Werror=unused")
-            string(REPLACE "-Werror=unused" "-Wno-error=unused" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
-        endif()
-        if(CMAKE_CXX_FLAGS MATCHES "-Werror=unused")
-            string(REPLACE "-Werror=unused" "-Wno-error=unused" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-        endif()
-
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=unused -Wno-error=unused-function")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-error=unused -Wno-error=unused-function")
-    elseif(MSVC)
-        # Windows Specifically
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /wd4100 /wd4101")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /wd4100 /wd4101")
-    endif()
+if(ENABLE_WERROR AND MSVC)
+    # Windows Specifically
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /wd4100 /wd4101")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /wd4100 /wd4101")
 endif()
 
 
@@ -647,19 +635,6 @@ if (NOT YUZU_STATIC_ROOM AND NOT (YUZU_USE_BUNDLED_FFMPEG OR YUZU_USE_EXTERNAL_F
     set_property(GLOBAL APPEND PROPERTY CPM_PACKAGE_NAMES FFmpeg)
     set_property(GLOBAL APPEND PROPERTY CPM_PACKAGE_SHAS "unknown (system)")
     set_property(GLOBAL APPEND PROPERTY CPM_PACKAGE_URLS "https://github.com/FFmpeg/FFmpeg")
-endif()
-
-if (WIN32 AND YUZU_CRASH_DUMPS)
-    message(STATUS "YUZU_CRASH_DUMPS is unimplemented on Windows. Check back later.")
-    # set(BREAKPAD_VER "breakpad-c89f9dd")
-    # download_bundled_external("breakpad/" ${BREAKPAD_VER} "breakpad-win" BREAKPAD_PREFIX "c89f9dd")
-
-    # set(BREAKPAD_CLIENT_INCLUDE_DIR "${BREAKPAD_PREFIX}/include")
-    # set(BREAKPAD_CLIENT_LIBRARY "${BREAKPAD_PREFIX}/lib/libbreakpad_client.lib")
-
-    # add_library(libbreakpad_client INTERFACE IMPORTED)
-    # target_link_libraries(libbreakpad_client INTERFACE "${BREAKPAD_CLIENT_LIBRARY}")
-    # target_include_directories(libbreakpad_client INTERFACE "${BREAKPAD_CLIENT_INCLUDE_DIR}")
 endif()
 
 # Include source code

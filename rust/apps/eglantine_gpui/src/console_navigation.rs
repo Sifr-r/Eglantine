@@ -142,7 +142,13 @@ impl Shell {
     pub(crate) fn has_alphabetical_tools(&self) -> bool {
         matches!(
             self.console,
-            Some(ConsoleId::GameBoyAdvance | ConsoleId::GameCube | ConsoleId::Wii)
+            Some(
+                ConsoleId::GameBoyAdvance
+                    | ConsoleId::Ds
+                    | ConsoleId::Nintendo3Ds
+                    | ConsoleId::GameCube
+                    | ConsoleId::Wii
+            )
         )
     }
 

@@ -13,6 +13,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 
 namespace Mcp {
 
@@ -109,47 +110,30 @@ ToolResult QuitEmulator(ToolContext& ctx, const json&) {
 
 /// Registers the control lease tools and quit_emulator.
 void RegisterControlTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "control_status",
-        .title = "Who controls the emulator",
-        .description = "Whether another agent currently holds the control lease. State-changing "
-                       "tools (boot, pause, stop, input, quit...) need it; read-only tools never do.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = ControlStatus,
-    });
-    registry.Add(Tool{
-        .name = "acquire_control",
-        .title = "Take control of the emulator",
-        .description = "Take the control lease so no other agent changes emulator state while you "
-                       "work. Not needed for a single agent: the first state-changing call takes it "
-                       "automatically. Every controlled call renews it; it expires after ttl_s "
-                       "seconds of inactivity (default 120). Fails if another agent holds it.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"label", {{"type", "string"}, {"maxLength", 80},
-                                      {"description", "Your name, shown to other agents."}}},
-                           {"ttl_s", {{"type", "integer"}, {"minimum", 10}, {"maximum", 3600}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.idempotent = true},
-        .handler = AcquireControl,
-    });
-    registry.Add(Tool{
-        .name = "release_control",
-        .title = "Release control",
-        .description = "Give up the control lease so other agents can drive the emulator.",
-        .annotations = {.idempotent = true},
-        .handler = ReleaseControl,
-    });
-    registry.Add(Tool{
-        .name = "quit_emulator",
-        .title = "Close the emulator",
-        .description = "Stop the running game (without the confirmation prompt) and close the "
-                       "emulator. Use before rebuilding, since the executable can't be replaced "
-                       "while it runs. The MCP server shuts down with it.",
-        .annotations = {.destructive = true},
-        .requires_control = true,
-        .handler = QuitEmulator,
-    });
+    registry.Add(MakeTool(
+        "control_status", "Who controls the emulator",
+        "Whether another agent currently holds the control lease. State-changing "
+        "tools (boot, pause, stop, input, quit...) need it; read-only tools never do.",
+        Flags::kReadOnly, ControlStatus));
+    registry.Add(MakeTool(
+        "acquire_control", "Take control of the emulator",
+        "Take the control lease so no other agent changes emulator state while you "
+        "work. Not needed for a single agent: the first state-changing call takes it "
+        "automatically. Every controlled call renews it; it expires after ttl_s "
+        "seconds of inactivity (default 120). Fails if another agent holds it.",
+        ObjSchema({{"label", StrProp("Your name, shown to other agents.", std::nullopt, 80)},
+                   {"ttl_s", IntProp({}, 10, 3600)}}),
+        Flags::kNone.Idempotent(), AcquireControl));
+    registry.Add(MakeTool(
+        "release_control", "Release control",
+        "Give up the control lease so other agents can drive the emulator.",
+        Flags::kNone.Idempotent(), ReleaseControl));
+    registry.Add(MakeTool(
+        "quit_emulator", "Close the emulator",
+        "Stop the running game (without the confirmation prompt) and close the "
+        "emulator. Use before rebuilding, since the executable can't be replaced "
+        "while it runs. The MCP server shuts down with it.",
+        Flags::kControl.Destructive(), QuitEmulator));
 }
 
 } // namespace Mcp

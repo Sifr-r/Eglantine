@@ -10,6 +10,7 @@
 
 #include <fmt/format.h>
 
+#include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
@@ -20,48 +21,79 @@
 #include "mcp/server.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
 
+namespace {
+constexpr std::array<std::string_view, 6> kLogLevelNames{
+    "trace", "debug", "info", "warning", "error", "critical",
+};
+} // namespace
+
+const char* LogLevelName(u8 level) {
+    return level < kLogLevelNames.size() ? kLogLevelNames[level].data() : "?";
+}
+
+std::optional<int> ParseLogLevel(std::string_view name) {
+    for (int i = 0; i < static_cast<int>(kLogLevelNames.size()); ++i) {
+        if (kLogLevelNames[i] == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
 /// An event as JSON; log events also get their level name.
-json EventJson(const Event& e) {
+json EventJson(const Event& e, bool include_time) {
     json out{{"seq", e.seq},
-             {"t_ms", static_cast<double>(e.time_us) / 1000.0},
              {"frame", e.frame},
              {"kind", EventKindName(e.kind)},
              {"source", e.source},
              {"msg", e.message}};
+    if (include_time) {
+        out["t_ms"] = static_cast<double>(e.time_us) / 1000.0;
+    }
     if (e.kind == EventKind::Log) {
-        static constexpr const char* levels[] = {"trace", "debug", "info",
-                                                 "warning", "error", "critical"};
-        out["level"] = e.level < std::size(levels) ? levels[e.level] : "?";
+        out["level"] = LogLevelName(e.level);
     }
     return out;
+}
+
+Timeline::Query ParseTimelineQuery(u64 since_seq, std::string_view kinds_csv,
+                                   std::string_view min_level, std::string_view source_prefix,
+                                   std::string_view contains) {
+    Timeline::Query q;
+    q.since_seq = since_seq;
+    for (size_t start = 0; start < kinds_csv.size();) {
+        const size_t comma = std::min(kinds_csv.find(',', start), kinds_csv.size());
+        if (const auto kind = EventKindFromName(kinds_csv.substr(start, comma - start))) {
+            q.kinds.push_back(*kind);
+        }
+        start = comma + 1;
+    }
+    q.source_prefix = source_prefix;
+    q.contains = contains;
+    if (!min_level.empty()) {
+        if (const auto level = ParseLogLevel(min_level)) {
+            q.min_level = *level;
+        }
+    }
+    return q;
 }
 
 /// Shared filter arguments for timeline and wait_for.
 json FilterProperties() {
     return json{
-        {"since_seq",
-         {{"type", "integer"},
-          {"minimum", 0},
-          {"description", "Only events with seq greater than this (use the previous next_seq)."}}},
-        {"kinds",
-         {{"type", "array"},
-          {"items",
-           {{"type", "string"},
-            {"enum", {"log", "state", "input", "mark", "ipc", "svc", "unimpl", "watch", "crash",
-                      "frame", "break"}}}},
-          {"description", "Event kinds to include (default: all)."}}},
-        {"min_level",
-         {{"type", "string"},
-          {"enum", {"trace", "debug", "info", "warning", "error", "critical"}},
-          {"description", "Minimum level for log events."}}},
-        {"source_prefix",
-         {{"type", "string"},
-          {"description", "Source prefix, e.g. a log class like 'Service.NVDRV' or 'Render'."}}},
-        {"contains", {{"type", "string"}, {"description", "Substring the message must contain."}}},
+        {"since_seq", IntProp("Only events with seq greater than this (use the previous next_seq).", 0)},
+        {"kinds", ArrProp(EnumProp({"log", "state", "input", "mark", "ipc", "svc", "unimpl",
+                                    "watch", "crash", "frame", "break"}),
+                          "Event kinds to include (default: all).")},
+        {"min_level", EnumProp({"trace", "debug", "info", "warning", "error", "critical"},
+                               "Minimum level for log events.")},
+        {"source_prefix", StrProp("Source prefix, e.g. a log class like 'Service.NVDRV' or 'Render'.")},
+        {"contains", StrProp("Substring the message must contain.")},
     };
 }
 
@@ -77,13 +109,8 @@ Timeline::Query ParseQuery(const json& args) {
         }
     }
     if (args.contains("min_level")) {
-        static constexpr std::string_view levels[] = {"trace", "debug", "info",
-                                                      "warning", "error", "critical"};
-        const auto name = args["min_level"].get<std::string>();
-        for (int i = 0; i < static_cast<int>(std::size(levels)); ++i) {
-            if (levels[i] == name) {
-                q.min_level = i;
-            }
+        if (const auto level = ParseLogLevel(args["min_level"].get<std::string>())) {
+            q.min_level = *level;
         }
     }
     q.source_prefix = args.value("source_prefix", "");
@@ -128,15 +155,6 @@ u64 WaitFrames(u64 frames, std::chrono::milliseconds timeout, std::stop_token st
 
 namespace {
 
-/// Lowercase hex string of the bytes, two digits each, no separators.
-std::string HexBytes(std::span<const u8> bytes) {
-    std::string out;
-    for (const u8 b : bytes) {
-        out += fmt::format("{:02x}", b);
-    }
-    return out;
-}
-
 /// status: frontend and build version, MCP state, and when a game runs its ids, title, frame and
 /// docked mode. Perf is added whenever the host has a valid sample.
 ToolResult Status(ToolContext& ctx, const json&) {
@@ -158,7 +176,7 @@ ToolResult Status(ToolContext& ctx, const json&) {
         if (system.GetGameName(title) == Loader::ResultStatus::Success) {
             out["title"] = title;
         }
-        out["build_id"] = HexBytes(system.GetApplicationProcessBuildID());
+        out["build_id"] = Common::HexToString(system.GetApplicationProcessBuildID(), false);
         out["frame"] = PresentedFrames();
         out["docked"] = Settings::IsDockedMode();
     }
@@ -238,77 +256,46 @@ ToolResult SetLogFilter(ToolContext&, const json& args) {
 
 /// Registers status, timeline, wait_for, mark and set_log_filter.
 void RegisterCoreTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "status",
-        .title = "Emulator status",
-        .description = "Whether a game is running or paused, its program id, title and build id, "
-                       "the current guest frame, performance, emulator version, and whether MCP "
-                       "writes are enabled. Call this first.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = Status,
-    });
+    registry.Add(MakeTool(
+        "status", "Emulator status",
+        "Whether a game is running or paused, its program id, title and build id, "
+        "the current guest frame, performance, emulator version, and whether MCP "
+        "writes are enabled. Call this first.",
+        Flags::kReadOnly, Status));
 
     json timeline_props = FilterProperties();
-    timeline_props["limit"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", 2000},
-                               {"description", "Max events to return (default 200)."}};
-    registry.Add(Tool{
-        .name = "timeline",
-        .title = "Read the event timeline",
-        .description =
-            "Everything the emulator recorded (log lines, state changes, agent marks, and later "
-            "IPC/SVC/memory-watch events), oldest first, each with seq, time, guest frame and "
-            "source. Pass the returned next_seq back as since_seq to continue without gaps. "
-            "'dropped' reports events overwritten before you read them.",
-        .input_schema = {{"type", "object"},
-                         {"properties", timeline_props},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = ReadTimeline,
-    });
+    timeline_props["limit"] = LimitProp(1, 2000, "Max events to return (default 200).");
+    registry.Add(MakeTool(
+        "timeline", "Read the event timeline",
+        "Everything the emulator recorded (log lines, state changes, agent marks, and later "
+        "IPC/SVC/memory-watch events), oldest first, each with seq, time, guest frame and "
+        "source. Pass the returned next_seq back as since_seq to continue without gaps. "
+        "'dropped' reports events overwritten before you read them.",
+        ObjSchema(std::move(timeline_props)), Flags::kReadOnly, ReadTimeline));
 
     json wait_props = FilterProperties();
-    wait_props["timeout_ms"] = {{"type", "integer"}, {"minimum", 0}, {"maximum", 120000},
-                                {"description", "How long to wait (default 10000)."}};
-    registry.Add(Tool{
-        .name = "wait_for",
-        .title = "Wait for an event",
-        .description = "Block until a timeline event matching the filters occurs (by default only "
-                       "events after this call starts), or until timeout_ms. Use this instead of "
-                       "polling, e.g. wait for a log line, a crash or a state change.",
-        .input_schema = {{"type", "object"}, {"properties", wait_props}, {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .handler = WaitFor,
-    });
+    wait_props["timeout_ms"] = TimeoutProp(0, 120000, "How long to wait (default 10000).");
+    registry.Add(MakeTool(
+        "wait_for", "Wait for an event",
+        "Block until a timeline event matching the filters occurs (by default only "
+        "events after this call starts), or until timeout_ms. Use this instead of "
+        "polling, e.g. wait for a log line, a crash or a state change.",
+        ObjSchema(std::move(wait_props)), Flags::kReadOnlyOnce, WaitFor));
 
-    registry.Add(Tool{
-        .name = "mark",
-        .title = "Add a timeline marker",
-        .description = "Insert a labelled marker into the timeline to bracket an experiment "
-                       "(e.g. 'before pressing A'). Returns its seq.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"label", {{"type", "string"}, {"minLength", 1}, {"maxLength", 500}}}}},
-                         {"required", {"label"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = false, .idempotent = false},
-        .handler = Mark,
-    });
+    registry.Add(MakeTool(
+        "mark", "Add a timeline marker",
+        "Insert a labelled marker into the timeline to bracket an experiment "
+        "(e.g. 'before pressing A'). Returns its seq.",
+        ObjSchema({{"label", StrProp({}, 1, 500)}}, {"label"}), Flags::kNone, Mark));
 
-    registry.Add(Tool{
-        .name = "set_log_filter",
-        .title = "Set the log filter",
-        .description = "Change which log classes/levels are emitted, using the emulator's filter "
-                       "syntax: space-separated '<Class[.Sub]>:<Level>' rules applied left to "
-                       "right, e.g. '*:Info Service.NVDRV:Debug Render.Vulkan:Warning'. Levels: "
-                       "Trace, Debug, Info, Warning, Error, Critical. Returns the previous filter.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"filter", {{"type", "string"}, {"minLength", 1}}}}},
-                         {"required", {"filter"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = false, .idempotent = true},
-        .requires_control = true,
-        .handler = SetLogFilter,
-    });
+    registry.Add(MakeTool(
+        "set_log_filter", "Set the log filter",
+        "Change which log classes/levels are emitted, using the emulator's filter "
+        "syntax: space-separated '<Class[.Sub]>:<Level>' rules applied left to "
+        "right, e.g. '*:Info Service.NVDRV:Debug Render.Vulkan:Warning'. Levels: "
+        "Trace, Debug, Info, Warning, Error, Critical. Returns the previous filter.",
+        ObjSchema({{"filter", StrProp({}, 1)}}, {"filter"}), Flags::kControl.Idempotent(),
+        SetLogFilter));
 }
 
 

@@ -13,6 +13,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -156,5 +157,15 @@ private:
 
 /// Builds a JSON-RPC 2.0 error response object.
 json JsonRpcError(const json& id, int code, std::string message);
+
+/// Constant-time string comparison for bearer tokens.
+[[nodiscard]] bool ConstantTimeEquals(std::string_view actual,
+                                      std::string_view expected) noexcept;
+
+/// Checks Host, Origin, and optional Bearer Authorization header.
+/// Returns 200 on success, 403 for disallowed Host or Origin, or 401 for missing/invalid token.
+[[nodiscard]] int CheckHttpAuthorization(const std::string& host, const std::string& origin,
+                                         std::string_view authorization,
+                                         std::string_view bearer_token);
 
 } // namespace Mcp

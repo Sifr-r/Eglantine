@@ -3,6 +3,7 @@
 
 #include "emulation/gba/bus.h"
 #include "emulation/gba/types.h"
+#include "emulation/handheld_common/endian.h"
 
 #include <algorithm>
 #include <cstring>
@@ -13,27 +14,6 @@ namespace {
 std::size_t VramOffset(std::uint32_t addr) {
     const std::size_t off = static_cast<std::size_t>(addr) & 0x1FFFFu;
     return (off >= 0x18000u) ? (off - 0x8000u) : off;
-}
-
-std::uint16_t LoadLe16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8);
-}
-
-std::uint32_t LoadLe32(const std::uint8_t* p) {
-    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
-           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
-}
-
-void StoreLe16(std::uint8_t* p, std::uint16_t v) {
-    p[0] = static_cast<std::uint8_t>(v & 0xFFu);
-    p[1] = static_cast<std::uint8_t>(v >> 8);
-}
-
-void StoreLe32(std::uint8_t* p, std::uint32_t v) {
-    p[0] = static_cast<std::uint8_t>(v & 0xFFu);
-    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
-    p[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
-    p[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
 }
 
 } // namespace
@@ -113,217 +93,178 @@ bool Bus::Tick(std::uint32_t cycles) {
     return ppu_ev.frame_complete;
 }
 
-std::uint8_t Bus::ReadU8(std::uint32_t addr) {
-    switch (addr >> 24) {
+template <typename T>
+T Bus::Read(std::uint32_t addr) {
+    const std::uint32_t aligned = addr & ~static_cast<std::uint32_t>(sizeof(T) - 1u);
+    switch (aligned >> 24) {
     case 0x00:
-        return bios.ReadU8(addr, cpu_pc);
+        if constexpr (sizeof(T) == 1) {
+            return bios.ReadU8(aligned, cpu_pc);
+        } else if constexpr (sizeof(T) == 2) {
+            return bios.ReadU16(aligned, cpu_pc);
+        } else {
+            return bios.ReadU32(aligned, cpu_pc);
+        }
     case 0x02:
-        return ewram[static_cast<std::size_t>(addr) & (EwramSize - 1u)];
+        return Emulation::Handheld::ReadLe<T>(
+            &ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)]);
     case 0x03:
-        return iwram[static_cast<std::size_t>(addr) & (IwramSize - 1u)];
-    case 0x04: {
-        const std::uint16_t half = ReadIoU16(addr & ~1u);
-        return ((addr & 1u) == 0) ? static_cast<std::uint8_t>(half & 0xFFu)
-                                  : static_cast<std::uint8_t>(half >> 8);
-    }
+        return Emulation::Handheld::ReadLe<T>(
+            &iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)]);
+    case 0x04:
+        if constexpr (sizeof(T) == 1) {
+            const std::uint16_t half = ReadIoU16(aligned & ~1u);
+            return ((aligned & 1u) == 0) ? static_cast<std::uint8_t>(half & 0xFFu)
+                                         : static_cast<std::uint8_t>(half >> 8);
+        } else if constexpr (sizeof(T) == 2) {
+            return ReadIoU16(aligned);
+        } else {
+            const std::uint32_t lo = ReadIoU16(aligned);
+            const std::uint32_t hi = ReadIoU16(aligned + 2u);
+            return lo | (hi << 16);
+        }
     case 0x05:
-        return ppu.palette_ram[static_cast<std::size_t>(addr) & 0x3FFu];
+        return Emulation::Handheld::ReadLe<T>(
+            &ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu]);
     case 0x06:
-        return ppu.vram[VramOffset(addr)];
+        return Emulation::Handheld::ReadLe<T>(&ppu.vram[VramOffset(aligned)]);
     case 0x07:
-        return ppu.oam[static_cast<std::size_t>(addr) & 0x3FFu];
+        return Emulation::Handheld::ReadLe<T>(
+            &ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu]);
     case 0x08:
     case 0x09:
     case 0x0A:
     case 0x0B:
     case 0x0C:
     case 0x0D:
-        if (cartridge.IsEepromAccess(addr)) {
-            return static_cast<std::uint8_t>(cartridge.ReadEeprom() & 0xFFu);
+        if constexpr (sizeof(T) == 1) {
+            if (cartridge.IsEepromAccess(aligned)) {
+                return static_cast<std::uint8_t>(cartridge.ReadEeprom() & 0xFFu);
+            }
+            return cartridge.ReadRomU8(aligned & 0x01FFFFFFu);
+        } else if constexpr (sizeof(T) == 2) {
+            if (cartridge.IsEepromAccess(aligned)) {
+                return cartridge.ReadEeprom();
+            }
+            return cartridge.ReadRomU16(aligned & 0x01FFFFFFu);
+        } else {
+            return cartridge.ReadRomU32(aligned & 0x01FFFFFFu);
         }
-        return cartridge.ReadRomU8(addr & 0x01FFFFFFu);
+    case 0x0E:
+    case 0x0F: {
+        const std::uint8_t b = cartridge.ReadBackupU8(aligned);
+        if constexpr (sizeof(T) == 1) {
+            return b;
+        } else if constexpr (sizeof(T) == 2) {
+            return static_cast<std::uint16_t>(b * 0x0101u);
+        } else {
+            return static_cast<std::uint32_t>(b) * 0x01010101u;
+        }
+    }
+    default:
+        if constexpr (sizeof(T) == 1) {
+            return static_cast<std::uint8_t>((open_bus_latch >> ((aligned & 3u) * 8u)) & 0xFFu);
+        } else if constexpr (sizeof(T) == 2) {
+            return static_cast<std::uint16_t>((open_bus_latch >> ((aligned & 2u) * 8u)) & 0xFFFFu);
+        } else {
+            return open_bus_latch;
+        }
+    }
+}
+
+template <typename T>
+void Bus::Write(std::uint32_t addr, T val) {
+    const std::uint32_t aligned = addr & ~static_cast<std::uint32_t>(sizeof(T) - 1u);
+    switch (aligned >> 24) {
+    case 0x02:
+        Emulation::Handheld::WriteLe<T>(
+            &ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)], val);
+        break;
+    case 0x03:
+        Emulation::Handheld::WriteLe<T>(
+            &iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)], val);
+        break;
+    case 0x04:
+        if constexpr (sizeof(T) == 1) {
+            WriteIoU8(aligned, val);
+        } else if constexpr (sizeof(T) == 2) {
+            WriteIoU16(aligned, val);
+        } else {
+            WriteIoU32(aligned, val);
+        }
+        break;
+    case 0x05:
+        if constexpr (sizeof(T) == 1) {
+            const std::size_t i = static_cast<std::size_t>(aligned) & 0x3FEu;
+            ppu.palette_ram[i] = val;
+            ppu.palette_ram[i + 1] = val;
+        } else {
+            Emulation::Handheld::WriteLe<T>(
+                &ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu], val);
+        }
+        break;
+    case 0x06:
+        if constexpr (sizeof(T) == 1) {
+            const std::size_t off = VramOffset(aligned & ~1u);
+            const std::size_t obj_limit = ((ppu.dispcnt & 0x7u) >= 3u) ? 0x14000u : 0x10000u;
+            if (off < obj_limit) {
+                ppu.vram[off] = val;
+                ppu.vram[off + 1] = val;
+            }
+        } else {
+            Emulation::Handheld::WriteLe<T>(&ppu.vram[VramOffset(aligned)], val);
+        }
+        break;
+    case 0x07:
+        if constexpr (sizeof(T) != 1) {
+            Emulation::Handheld::WriteLe<T>(
+                &ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu], val);
+        }
+        break;
+    case 0x08:
+    case 0x09:
+        if constexpr (sizeof(T) == 2) {
+            cartridge.WriteGpio(aligned & 0x01FFFFFFu, val);
+        }
+        break;
+    case 0x0D:
+        if constexpr (sizeof(T) == 2) {
+            if (cartridge.IsEepromAccess(aligned)) {
+                cartridge.WriteEeprom(val);
+            }
+        }
+        break;
     case 0x0E:
     case 0x0F:
-        return cartridge.ReadBackupU8(addr);
+        cartridge.WriteBackupU8(aligned, static_cast<std::uint8_t>(val));
+        break;
     default:
-        return static_cast<std::uint8_t>((open_bus_latch >> ((addr & 3u) * 8u)) & 0xFFu);
+        break;
     }
+}
+
+std::uint8_t Bus::ReadU8(std::uint32_t addr) {
+    return Read<std::uint8_t>(addr);
 }
 
 std::uint16_t Bus::ReadU16(std::uint32_t addr) {
-    const std::uint32_t aligned = addr & ~1u;
-    switch (aligned >> 24) {
-    case 0x00:
-        return bios.ReadU16(aligned, cpu_pc);
-    case 0x02:
-        return LoadLe16(&ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)]);
-    case 0x03:
-        return LoadLe16(&iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)]);
-    case 0x04:
-        return ReadIoU16(aligned);
-    case 0x05:
-        return LoadLe16(&ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu]);
-    case 0x06:
-        return LoadLe16(&ppu.vram[VramOffset(aligned)]);
-    case 0x07:
-        return LoadLe16(&ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu]);
-    case 0x08:
-    case 0x09:
-    case 0x0A:
-    case 0x0B:
-    case 0x0C:
-    case 0x0D:
-        if (cartridge.IsEepromAccess(aligned)) {
-            return cartridge.ReadEeprom();
-        }
-        return cartridge.ReadRomU16(aligned & 0x01FFFFFFu);
-    case 0x0E:
-    case 0x0F:
-        return static_cast<std::uint16_t>(cartridge.ReadBackupU8(aligned) * 0x0101u);
-    default:
-        return static_cast<std::uint16_t>((open_bus_latch >> ((aligned & 2u) * 8u)) & 0xFFFFu);
-    }
+    return Read<std::uint16_t>(addr);
 }
 
 std::uint32_t Bus::ReadU32(std::uint32_t addr) {
-    const std::uint32_t aligned = addr & ~3u;
-    switch (aligned >> 24) {
-    case 0x00:
-        return bios.ReadU32(aligned, cpu_pc);
-    case 0x02:
-        return LoadLe32(&ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)]);
-    case 0x03:
-        return LoadLe32(&iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)]);
-    case 0x04: {
-        const std::uint32_t lo = ReadIoU16(aligned);
-        const std::uint32_t hi = ReadIoU16(aligned + 2u);
-        return lo | (hi << 16);
-    }
-    case 0x05:
-        return LoadLe32(&ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu]);
-    case 0x06:
-        return LoadLe32(&ppu.vram[VramOffset(aligned)]);
-    case 0x07:
-        return LoadLe32(&ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu]);
-    case 0x08:
-    case 0x09:
-    case 0x0A:
-    case 0x0B:
-    case 0x0C:
-    case 0x0D:
-        return cartridge.ReadRomU32(aligned & 0x01FFFFFFu);
-    case 0x0E:
-    case 0x0F:
-        return static_cast<std::uint32_t>(cartridge.ReadBackupU8(aligned)) * 0x01010101u;
-    default:
-        return open_bus_latch;
-    }
+    return Read<std::uint32_t>(addr);
 }
 
 void Bus::WriteU8(std::uint32_t addr, std::uint8_t val) {
-    switch (addr >> 24) {
-    case 0x02:
-        ewram[static_cast<std::size_t>(addr) & (EwramSize - 1u)] = val;
-        break;
-    case 0x03:
-        iwram[static_cast<std::size_t>(addr) & (IwramSize - 1u)] = val;
-        break;
-    case 0x04:
-        WriteIoU8(addr, val);
-        break;
-    case 0x05: {
-        const std::size_t i = static_cast<std::size_t>(addr) & 0x3FEu;
-        ppu.palette_ram[i] = val;
-        ppu.palette_ram[i + 1] = val;
-        break;
-    }
-    case 0x06: {
-        const std::size_t off = VramOffset(addr & ~1u);
-        const std::size_t obj_limit = ((ppu.dispcnt & 0x7u) >= 3u) ? 0x14000u : 0x10000u;
-        if (off < obj_limit) {
-            ppu.vram[off] = val;
-            ppu.vram[off + 1] = val;
-        }
-        break;
-    }
-    case 0x07:
-        break;
-    case 0x0E:
-    case 0x0F:
-        cartridge.WriteBackupU8(addr, val);
-        break;
-    default:
-        break;
-    }
+    Write<std::uint8_t>(addr, val);
 }
 
 void Bus::WriteU16(std::uint32_t addr, std::uint16_t val) {
-    const std::uint32_t aligned = addr & ~1u;
-    switch (aligned >> 24) {
-    case 0x02:
-        StoreLe16(&ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)], val);
-        break;
-    case 0x03:
-        StoreLe16(&iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)], val);
-        break;
-    case 0x04:
-        WriteIoU16(aligned, val);
-        break;
-    case 0x05:
-        StoreLe16(&ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu], val);
-        break;
-    case 0x06:
-        StoreLe16(&ppu.vram[VramOffset(aligned)], val);
-        break;
-    case 0x07:
-        StoreLe16(&ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu], val);
-        break;
-    case 0x08:
-    case 0x09:
-        cartridge.WriteGpio(aligned & 0x01FFFFFFu, val);
-        break;
-    case 0x0D:
-        if (cartridge.IsEepromAccess(aligned)) {
-            cartridge.WriteEeprom(val);
-        }
-        break;
-    case 0x0E:
-    case 0x0F:
-        cartridge.WriteBackupU8(aligned, static_cast<std::uint8_t>(val));
-        break;
-    default:
-        break;
-    }
+    Write<std::uint16_t>(addr, val);
 }
 
 void Bus::WriteU32(std::uint32_t addr, std::uint32_t val) {
-    const std::uint32_t aligned = addr & ~3u;
-    switch (aligned >> 24) {
-    case 0x02:
-        StoreLe32(&ewram[static_cast<std::size_t>(aligned) & (EwramSize - 1u)], val);
-        break;
-    case 0x03:
-        StoreLe32(&iwram[static_cast<std::size_t>(aligned) & (IwramSize - 1u)], val);
-        break;
-    case 0x04:
-        WriteIoU32(aligned, val);
-        break;
-    case 0x05:
-        StoreLe32(&ppu.palette_ram[static_cast<std::size_t>(aligned) & 0x3FFu], val);
-        break;
-    case 0x06:
-        StoreLe32(&ppu.vram[VramOffset(aligned)], val);
-        break;
-    case 0x07:
-        StoreLe32(&ppu.oam[static_cast<std::size_t>(aligned) & 0x3FFu], val);
-        break;
-    case 0x0E:
-    case 0x0F:
-        cartridge.WriteBackupU8(aligned, static_cast<std::uint8_t>(val));
-        break;
-    default:
-        break;
-    }
+    Write<std::uint32_t>(addr, val);
 }
 
 std::uint16_t Bus::ReadIoU16(std::uint32_t addr) const {

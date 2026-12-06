@@ -13,19 +13,30 @@ pub enum SwkbdTextCheckKind {
     Confirm,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SwkbdShowRequest {
+    #[serde(default)]
     pub inline_mode: bool,
     pub request_id: u64,
+    #[serde(default)]
     pub header_text: String,
+    #[serde(default)]
     pub sub_text: String,
+    #[serde(default)]
     pub guide_text: String,
+    #[serde(default)]
     pub ok_text: String,
+    #[serde(default)]
     pub initial_text: String,
+    #[serde(default)]
     pub min_length: u32,
+    #[serde(default)]
     pub max_length: u32,
+    #[serde(default)]
     pub password: bool,
+    #[serde(default)]
     pub multiline: bool,
+    #[serde(default)]
     pub disable_cancel: bool,
 }
 

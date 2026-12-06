@@ -64,37 +64,7 @@ impl From<PresetError> for String {
 impl SettingsPreset {
     pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Debugging];
 
-    pub const MANAGED_SETTINGS: &'static [EmulatorSetting] = &[
-        EmulatorSetting::ConsoleMode,
-        EmulatorSetting::CpuAccuracy,
-        EmulatorSetting::Resolution,
-        EmulatorSetting::Vsync,
-        EmulatorSetting::ScalingFilter,
-        EmulatorSetting::AntiAliasing,
-        EmulatorSetting::AsyncGpuEmulation,
-        EmulatorSetting::GpuAccuracy,
-        EmulatorSetting::DmaAccuracy,
-        EmulatorSetting::GpuFenceBehavior,
-        EmulatorSetting::VramUsageMode,
-        EmulatorSetting::MaxAnisotropy,
-        EmulatorSetting::AstcRecompression,
-        EmulatorSetting::UseDiskShaderCache,
-        EmulatorSetting::UseReactiveFlushing,
-        EmulatorSetting::BarrierFeedbackLoops,
-        EmulatorSetting::SyncMemoryOperations,
-        EmulatorSetting::UseAsyncShaders,
-        EmulatorSetting::AsyncPresentation,
-        EmulatorSetting::LogFlushLine,
-        EmulatorSetting::UseDebugAsserts,
-        EmulatorSetting::DisableMacroJit,
-        EmulatorSetting::DisableMacroHle,
-        EmulatorSetting::RendererDebug,
-        EmulatorSetting::RendererShaderFeedback,
-        EmulatorSetting::EnableRenderdocHotkey,
-        EmulatorSetting::DisableBufferReorder,
-        EmulatorSetting::GpuLogLevel,
-        EmulatorSetting::RecordFrameTimes,
-    ];
+    pub const MANAGED_SETTINGS: &'static [EmulatorSetting] = MANAGED_SETTINGS;
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -180,133 +150,58 @@ impl SettingsPreset {
     }
 }
 
-const LOW_ENTRIES: &[(EmulatorSetting, &str)] = &[
-    (EmulatorSetting::ConsoleMode, "0"),
-    (EmulatorSetting::CpuAccuracy, "2"),
-    (EmulatorSetting::Resolution, "2"),
-    (EmulatorSetting::Vsync, "3"),
-    (EmulatorSetting::ScalingFilter, "1"),
-    (EmulatorSetting::AntiAliasing, "0"),
-    (EmulatorSetting::AsyncGpuEmulation, "true"),
-    (EmulatorSetting::GpuAccuracy, "0"),
-    (EmulatorSetting::DmaAccuracy, "1"),
-    (EmulatorSetting::GpuFenceBehavior, "1"),
-    (EmulatorSetting::VramUsageMode, "0"),
-    (EmulatorSetting::MaxAnisotropy, "1"),
-    (EmulatorSetting::AstcRecompression, "1"),
-    (EmulatorSetting::UseDiskShaderCache, "true"),
-    (EmulatorSetting::UseReactiveFlushing, "false"),
-    (EmulatorSetting::BarrierFeedbackLoops, "false"),
-    (EmulatorSetting::SyncMemoryOperations, "false"),
-    (EmulatorSetting::UseAsyncShaders, "true"),
-    (EmulatorSetting::AsyncPresentation, "true"),
-    (EmulatorSetting::LogFlushLine, "false"),
-    (EmulatorSetting::UseDebugAsserts, "false"),
-    (EmulatorSetting::DisableMacroJit, "false"),
-    (EmulatorSetting::DisableMacroHle, "false"),
-    (EmulatorSetting::RendererDebug, "false"),
-    (EmulatorSetting::RendererShaderFeedback, "false"),
-    (EmulatorSetting::EnableRenderdocHotkey, "false"),
-    (EmulatorSetting::DisableBufferReorder, "false"),
-    (EmulatorSetting::GpuLogLevel, "0"),
-    (EmulatorSetting::RecordFrameTimes, "false"),
-];
+macro_rules! define_presets {
+    ($(($setting:ident, $low:literal, $medium:literal, $high:literal, $debugging:literal)),* $(,)?) => {
+        const MANAGED_SETTINGS: &[EmulatorSetting] = &[
+            $(EmulatorSetting::$setting),*
+        ];
+        const LOW_ENTRIES: &[(EmulatorSetting, &str)] = &[
+            $((EmulatorSetting::$setting, $low)),*
+        ];
+        const MEDIUM_ENTRIES: &[(EmulatorSetting, &str)] = &[
+            $((EmulatorSetting::$setting, $medium)),*
+        ];
+        const HIGH_ENTRIES: &[(EmulatorSetting, &str)] = &[
+            $((EmulatorSetting::$setting, $high)),*
+        ];
+        const DEBUGGING_ENTRIES: &[(EmulatorSetting, &str)] = &[
+            $((EmulatorSetting::$setting, $debugging)),*
+        ];
+    };
+}
 
-const MEDIUM_ENTRIES: &[(EmulatorSetting, &str)] = &[
-    (EmulatorSetting::ConsoleMode, "1"),
-    (EmulatorSetting::CpuAccuracy, "0"),
-    (EmulatorSetting::Resolution, "3"),
-    (EmulatorSetting::Vsync, "2"),
-    (EmulatorSetting::ScalingFilter, "5"),
-    (EmulatorSetting::AntiAliasing, "1"),
-    (EmulatorSetting::AsyncGpuEmulation, "true"),
-    (EmulatorSetting::GpuAccuracy, "0"),
-    (EmulatorSetting::DmaAccuracy, "0"),
-    (EmulatorSetting::GpuFenceBehavior, "2"),
-    (EmulatorSetting::VramUsageMode, "0"),
-    (EmulatorSetting::MaxAnisotropy, "0"),
-    (EmulatorSetting::AstcRecompression, "2"),
-    (EmulatorSetting::UseDiskShaderCache, "true"),
-    (EmulatorSetting::UseReactiveFlushing, "true"),
-    (EmulatorSetting::BarrierFeedbackLoops, "true"),
-    (EmulatorSetting::SyncMemoryOperations, "false"),
-    (EmulatorSetting::UseAsyncShaders, "true"),
-    (EmulatorSetting::AsyncPresentation, "true"),
-    (EmulatorSetting::LogFlushLine, "false"),
-    (EmulatorSetting::UseDebugAsserts, "false"),
-    (EmulatorSetting::DisableMacroJit, "false"),
-    (EmulatorSetting::DisableMacroHle, "false"),
-    (EmulatorSetting::RendererDebug, "false"),
-    (EmulatorSetting::RendererShaderFeedback, "false"),
-    (EmulatorSetting::EnableRenderdocHotkey, "false"),
-    (EmulatorSetting::DisableBufferReorder, "false"),
-    (EmulatorSetting::GpuLogLevel, "0"),
-    (EmulatorSetting::RecordFrameTimes, "false"),
-];
-
-const HIGH_ENTRIES: &[(EmulatorSetting, &str)] = &[
-    (EmulatorSetting::ConsoleMode, "1"),
-    (EmulatorSetting::CpuAccuracy, "1"),
-    (EmulatorSetting::Resolution, "6"),
-    (EmulatorSetting::Vsync, "2"),
-    (EmulatorSetting::ScalingFilter, "6"),
-    (EmulatorSetting::AntiAliasing, "2"),
-    (EmulatorSetting::AsyncGpuEmulation, "true"),
-    (EmulatorSetting::GpuAccuracy, "1"),
-    (EmulatorSetting::DmaAccuracy, "0"),
-    (EmulatorSetting::GpuFenceBehavior, "3"),
-    (EmulatorSetting::VramUsageMode, "1"),
-    (EmulatorSetting::MaxAnisotropy, "5"),
-    (EmulatorSetting::AstcRecompression, "0"),
-    (EmulatorSetting::UseDiskShaderCache, "true"),
-    (EmulatorSetting::UseReactiveFlushing, "true"),
-    (EmulatorSetting::BarrierFeedbackLoops, "true"),
-    (EmulatorSetting::SyncMemoryOperations, "false"),
-    (EmulatorSetting::UseAsyncShaders, "false"),
-    (EmulatorSetting::AsyncPresentation, "false"),
-    (EmulatorSetting::LogFlushLine, "false"),
-    (EmulatorSetting::UseDebugAsserts, "false"),
-    (EmulatorSetting::DisableMacroJit, "false"),
-    (EmulatorSetting::DisableMacroHle, "false"),
-    (EmulatorSetting::RendererDebug, "false"),
-    (EmulatorSetting::RendererShaderFeedback, "false"),
-    (EmulatorSetting::EnableRenderdocHotkey, "false"),
-    (EmulatorSetting::DisableBufferReorder, "false"),
-    (EmulatorSetting::GpuLogLevel, "0"),
-    (EmulatorSetting::RecordFrameTimes, "false"),
-];
-
-const DEBUGGING_ENTRIES: &[(EmulatorSetting, &str)] = &[
-    (EmulatorSetting::ConsoleMode, "1"),
-    (EmulatorSetting::CpuAccuracy, "4"),
-    (EmulatorSetting::Resolution, "3"),
-    (EmulatorSetting::Vsync, "2"),
-    (EmulatorSetting::ScalingFilter, "1"),
-    (EmulatorSetting::AntiAliasing, "0"),
-    (EmulatorSetting::AsyncGpuEmulation, "false"),
-    (EmulatorSetting::GpuAccuracy, "1"),
-    (EmulatorSetting::DmaAccuracy, "2"),
-    (EmulatorSetting::GpuFenceBehavior, "3"),
-    (EmulatorSetting::VramUsageMode, "0"),
-    (EmulatorSetting::MaxAnisotropy, "1"),
-    (EmulatorSetting::AstcRecompression, "0"),
-    (EmulatorSetting::UseDiskShaderCache, "false"),
-    (EmulatorSetting::UseReactiveFlushing, "true"),
-    (EmulatorSetting::BarrierFeedbackLoops, "true"),
-    (EmulatorSetting::SyncMemoryOperations, "true"),
-    (EmulatorSetting::UseAsyncShaders, "false"),
-    (EmulatorSetting::AsyncPresentation, "false"),
-    (EmulatorSetting::LogFlushLine, "true"),
-    (EmulatorSetting::UseDebugAsserts, "true"),
-    (EmulatorSetting::DisableMacroJit, "true"),
-    (EmulatorSetting::DisableMacroHle, "true"),
-    (EmulatorSetting::RendererDebug, "true"),
-    (EmulatorSetting::RendererShaderFeedback, "true"),
-    (EmulatorSetting::EnableRenderdocHotkey, "true"),
-    (EmulatorSetting::DisableBufferReorder, "true"),
-    (EmulatorSetting::GpuLogLevel, "2"),
-    (EmulatorSetting::RecordFrameTimes, "true"),
-];
+define_presets!(
+    // Setting, Low, Medium, High, Debugging
+    (ConsoleMode, "0", "1", "1", "1"),
+    (CpuAccuracy, "2", "0", "1", "4"),
+    (Resolution, "2", "3", "6", "3"),
+    (Vsync, "3", "2", "2", "2"),
+    (ScalingFilter, "1", "5", "6", "1"),
+    (AntiAliasing, "0", "1", "2", "0"),
+    (AsyncGpuEmulation, "true", "true", "true", "false"),
+    (GpuAccuracy, "0", "0", "1", "1"),
+    (DmaAccuracy, "1", "0", "0", "2"),
+    (GpuFenceBehavior, "1", "2", "3", "3"),
+    (VramUsageMode, "0", "0", "1", "0"),
+    (MaxAnisotropy, "1", "0", "5", "1"),
+    (AstcRecompression, "1", "2", "0", "0"),
+    (UseDiskShaderCache, "true", "true", "true", "false"),
+    (UseReactiveFlushing, "false", "true", "true", "true"),
+    (BarrierFeedbackLoops, "false", "true", "true", "true"),
+    (SyncMemoryOperations, "false", "false", "false", "true"),
+    (UseAsyncShaders, "true", "true", "false", "false"),
+    (AsyncPresentation, "true", "true", "false", "false"),
+    (LogFlushLine, "false", "false", "false", "true"),
+    (UseDebugAsserts, "false", "false", "false", "true"),
+    (DisableMacroJit, "false", "false", "false", "true"),
+    (DisableMacroHle, "false", "false", "false", "true"),
+    (RendererDebug, "false", "false", "false", "true"),
+    (RendererShaderFeedback, "false", "false", "false", "true"),
+    (EnableRenderdocHotkey, "false", "false", "false", "true"),
+    (DisableBufferReorder, "false", "false", "false", "true"),
+    (GpuLogLevel, "0", "0", "0", "2"),
+    (RecordFrameTimes, "false", "false", "false", "true"),
+);
 
 #[cfg(test)]
 mod tests {

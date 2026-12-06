@@ -107,6 +107,30 @@ u64 ComputeDeltaMicroseconds(std::chrono::steady_clock::time_point& last_timesta
     return delta_us;
 }
 
+template <typename Slot>
+void ResetSlotInputState(Slot& slot, bool horizontal_hold) {
+    slot.horizontal_hold = horizontal_hold;
+    slot.left_buttons = 0;
+    slot.right_buttons = 0;
+    slot.left_gyro_trigger = false;
+    slot.right_gyro_trigger = false;
+    slot.dual_roll_steer_x.reset();
+}
+
+void SyncMouseButton(Mouse* mouse_engine, MouseButton button, bool want_pressed, bool& prev_pressed,
+                     bool& changed) {
+    if (want_pressed == prev_pressed) {
+        return;
+    }
+    if (want_pressed) {
+        mouse_engine->PressMouseButton(button);
+    } else {
+        mouse_engine->ReleaseButton(button);
+    }
+    prev_pressed = want_pressed;
+    changed = true;
+}
+
 } // namespace
 
 struct Switch2Controllers::CallbackGate {
@@ -321,12 +345,7 @@ void Switch2Controllers::RegisterDriver(std::shared_ptr<Switch2::Switch2Driver> 
             if (target_slot.has_value()) {
                 auto& slot = slots[*target_slot];
                 slot.secondary = driver;
-                slot.horizontal_hold = false;
-                slot.left_buttons = 0;
-                slot.right_buttons = 0;
-                slot.left_gyro_trigger = false;
-                slot.right_gyro_trigger = false;
-                slot.dual_roll_steer_x.reset();
+                ResetSlotInputState(slot, false);
                 slot.primary->SetHorizontalHold(false);
                 slot.secondary->SetHorizontalHold(false);
             } else {
@@ -403,35 +422,20 @@ void Switch2Controllers::UnregisterDriver(const std::string& address) {
             if (slot.secondary) {
                 slot.primary = std::move(slot.secondary);
                 slot.secondary.reset();
-                const auto remaining_type = slot.primary->GetControllerType();
-                slot.horizontal_hold = (remaining_type == Switch2::ControllerType::Left ||
-                                        remaining_type == Switch2::ControllerType::Right);
-                slot.primary->SetHorizontalHold(slot.horizontal_hold);
-                slot.left_buttons = 0;
-                slot.right_buttons = 0;
-                slot.left_gyro_trigger = false;
-                slot.right_gyro_trigger = false;
-                slot.dual_roll_steer_x.reset();
-                if (remaining_type == Switch2::ControllerType::Left) {
-                    remaining_left_address = slot.primary->GetAddress();
-                } else {
-                    slot.last_left_stick_x = 0.0f;
-                }
             } else {
                 slot = LogicalSlot{};
             }
         } else if (slot.secondary && slot.secondary->GetAddress() == address) {
             removed_driver = std::move(slot.secondary);
             slot.secondary.reset();
+        }
+
+        if (slot.primary) {
             const auto remaining_type = slot.primary->GetControllerType();
-            slot.horizontal_hold = (remaining_type == Switch2::ControllerType::Left ||
-                                    remaining_type == Switch2::ControllerType::Right);
-            slot.primary->SetHorizontalHold(slot.horizontal_hold);
-            slot.left_buttons = 0;
-            slot.right_buttons = 0;
-            slot.left_gyro_trigger = false;
-            slot.right_gyro_trigger = false;
-            slot.dual_roll_steer_x.reset();
+            const bool horizontal_hold = (remaining_type == Switch2::ControllerType::Left ||
+                                          remaining_type == Switch2::ControllerType::Right);
+            ResetSlotInputState(slot, horizontal_hold);
+            slot.primary->SetHorizontalHold(horizontal_hold);
             if (remaining_type == Switch2::ControllerType::Left) {
                 remaining_left_address = slot.primary->GetAddress();
             } else {
@@ -759,33 +763,12 @@ void Switch2Controllers::HandleDriverInputReport(const std::string& address,
                                         (optical_mouse.active && optical_mouse.right_button);
 
                 bool changed = false;
-                if (want_left != prev_mouse_left) {
-                    if (want_left) {
-                        mouse_engine->PressMouseButton(MouseButton::Left);
-                    } else {
-                        mouse_engine->ReleaseButton(MouseButton::Left);
-                    }
-                    prev_mouse_left = want_left;
-                    changed = true;
-                }
-                if (want_middle != prev_mouse_middle) {
-                    if (want_middle) {
-                        mouse_engine->PressMouseButton(MouseButton::Wheel);
-                    } else {
-                        mouse_engine->ReleaseButton(MouseButton::Wheel);
-                    }
-                    prev_mouse_middle = want_middle;
-                    changed = true;
-                }
-                if (want_right != prev_mouse_right) {
-                    if (want_right) {
-                        mouse_engine->PressMouseButton(MouseButton::Right);
-                    } else {
-                        mouse_engine->ReleaseButton(MouseButton::Right);
-                    }
-                    prev_mouse_right = want_right;
-                    changed = true;
-                }
+                SyncMouseButton(mouse_engine, MouseButton::Left, want_left, prev_mouse_left,
+                                changed);
+                SyncMouseButton(mouse_engine, MouseButton::Wheel, want_middle, prev_mouse_middle,
+                                changed);
+                SyncMouseButton(mouse_engine, MouseButton::Right, want_right, prev_mouse_right,
+                                changed);
                 if (optical_mouse.active && optical_mouse.scroll_y != 0.0f) {
                     mouse_engine->MouseWheelChange(
                         0, static_cast<int>(std::lround(optical_mouse.scroll_y * 30.0f)));
@@ -1302,12 +1285,7 @@ bool Switch2Controllers::SplitSlot(std::size_t slot_index) {
 
         auto second = std::move(slot.secondary);
         slot.secondary.reset();
-        slot.horizontal_hold = true;
-        slot.left_buttons = 0;
-        slot.right_buttons = 0;
-        slot.left_gyro_trigger = false;
-        slot.right_gyro_trigger = false;
-        slot.dual_roll_steer_x.reset();
+        ResetSlotInputState(slot, true);
         if (slot.primary->GetControllerType() != Switch2::ControllerType::Left) {
             slot.last_left_stick_x = 0.0f;
         }
@@ -1375,12 +1353,7 @@ bool Switch2Controllers::MergeSlots(std::size_t first_slot, std::size_t second_s
         }
         slot1.secondary = std::move(slot2.primary);
         slot2 = LogicalSlot{};
-        slot1.horizontal_hold = false;
-        slot1.left_buttons = 0;
-        slot1.right_buttons = 0;
-        slot1.left_gyro_trigger = false;
-        slot1.right_gyro_trigger = false;
-        slot1.dual_roll_steer_x.reset();
+        ResetSlotInputState(slot1, false);
         slot1.primary->SetHorizontalHold(false);
         slot1.secondary->SetHorizontalHold(false);
 

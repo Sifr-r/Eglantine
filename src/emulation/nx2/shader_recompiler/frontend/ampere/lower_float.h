@@ -13,9 +13,8 @@ inline StepOutcome LowerF2F(LoweringState& s) {
     if (s.insn.words[2] != 0x00200800 || s.insn.Bits(24, 8) || (s.insn.words[1] & ~0xc00000ffU)) {
         return s.Fail("native scalar float conversion mode");
     }
-    s.Emit(s.Base(0x5ca8000000000000ULL) | (u64{1} << 8) | (u64{2} << 10) |
-           (u64{s.insn.Bits(32, 8)} << 20) | (u64{s.insn.Bits(62, 1)} << 49) |
-           (u64{s.insn.Bits(63, 1)} << 45));
+    s.EmitF2F(s.DestReg(), s.insn.Bits(32, 8), 1, 2,
+              (u64{s.insn.Bits(62, 1)} << 49) | (u64{s.insn.Bits(63, 1)} << 45));
     return StepOutcome::Continue;
 }
 
@@ -33,12 +32,10 @@ inline StepOutcome LowerF2FP(LoweringState& s) {
     if (merge) {
         s.MovPred(250, a);
     } else {
-        s.Emit(0x5ca8000000000000ULL | s.predicate | 250 | (u64{1} << 8) | (u64{2} << 10) |
-               (u64{a} << 20));
+        s.EmitF2F(250, a, 1, 2);
     }
-    s.Emit(0x5ca8000000000000ULL | s.predicate | 251 | (u64{1} << 8) | (u64{2} << 10) |
-           (u64{b} << 20));
-    s.Emit(s.Base(0x5c18000000000000ULL) | (u64{250} << 8) | (u64{251} << 20) | (u64{16} << 39));
+    s.EmitF2F(251, b, 1, 2);
+    s.EmitIscadd(s.DestReg(), 250, 251, 16);
     return StepOutcome::Continue;
 }
 
@@ -81,30 +78,27 @@ inline void EmitHfma2ReluClamp(LoweringState& s) {
     // Clamp the rounded binary16 lanes, preserving +inf and canonicalizing NaN without saturating to 1.
     s.SavePredicate();
     for (u32 lane = 0; lane < 2; ++lane) {
-        s.Emit(0x3828000000070000ULL | 251 | (u64{254} << 8) | (u64{lane * 16} << 20));
-        s.Emit(0x0400000000070000ULL | 251 | (u64{251} << 8) | (u64{0xffff} << 20));
-        s.Emit(0x0400000000070000ULL | 252 | (u64{251} << 8) | (u64{0x7fff} << 20));
+        s.EmitShrImm(251, 254, lane * 16);
+        s.EmitLop32I(251, 251, 0xffff);
+        s.EmitLop32I(252, 251, 0x7fff);
         s.MovImm(250, 0x7c00);
-        s.Emit(0x5b60000000070000ULL | 7 | (u64{6} << 3) | (u64{250} << 8) | (u64{252} << 20) |
-               (u64{7} << 39) | (u64{1} << 49));
-        s.Emit(0x3828000000070000ULL | 252 | (u64{251} << 8) | (u64{15} << 20));
+        s.EmitIsetp(6, 250, 252, 0, 7, u64{1} << 49);
+        s.EmitShrImm(252, 251, 15);
         s.MovImm(250, 1);
-        s.Emit(0x5c10000000070000ULL | 252 | (u64{252} << 8) | (u64{250} << 20) | (u64{1} << 48));
-        s.Emit(0x5c40000000070000ULL | 251 | (u64{251} << 8) | (u64{252} << 20) | (u64{7} << 48));
+        s.EmitIAdd(252, 252, 250, u64{1} << 48);
+        s.EmitLop(251, 251, 252, u64{7} << 48);
         s.MovImm(250, 0x7fff);
-        s.Emit(0x5ca0000000070000ULL | 251 | (u64{250} << 8) | (u64{251} << 20) | (u64{6} << 39));
+        s.EmitSel(251, 250, 251, 6);
         if (lane == 0) {
-            s.Emit(s.Base(0x5c98000000000000ULL) | (u64{251} << 20) | (u64{15} << 39));
+            s.MovPred(s.DestReg(), 251);
         } else {
-            s.Emit(0x3848000000070000ULL | 251 | (u64{251} << 8) | (u64{16} << 20));
-            s.Emit(s.Base(0x5c40000000000000ULL) | (s.dest << 8) | (u64{251} << 20) |
-                   (u64{1} << 41) | (u64{7} << 48));
+            s.EmitShlImm(251, 251, 16);
+            s.EmitLop(s.DestReg(), s.DestReg(), 251, (u64{1} << 41) | (u64{7} << 48));
         }
     }
     s.RestorePredicate();
     if (s.insn.Bits(87, 4) != 7) {
-        s.Emit(s.Base(0x5ca0000000000000ULL) | (s.dest << 8) | (u64{254} << 20) |
-               (u64{s.insn.Bits(87, 4)} << 39));
+        s.EmitSel(s.DestReg(), s.DestReg(), 254, s.insn.Bits(87, 4));
     }
 }
 
@@ -129,16 +123,14 @@ inline StepOutcome LowerHfma2(LoweringState& s) {
         // H0_NH1 swaps the FP16 halves and negates the new low half.
         s.Emit(0x36f8000000000000ULL | s.predicate | 251 | (u64{b.reg} << 8) | (u64{16} << 20) |
                (u64{b.reg} << 39));
-        s.Emit(0x0400000000000000ULL | s.predicate | 251 | (u64{251} << 8) | (u64{0x8000} << 20) |
-               (u64{2} << 53));
+        s.EmitLop32I(251, 251, 0x8000, 2);
         b.reg = 251;
     }
     if (b.absolute || c.absolute || (a.absolute && a.reg >= 248)) {
         return s.Fail("native half fused multiply-add absolute source");
     }
     if (a.absolute) {
-        s.Emit(0x0400000000000000ULL | s.predicate | 250 | (u64{a.reg} << 8) |
-               (u64{a.swizzle == 1 ? 0x7fffffffU : 0x7fff7fffU} << 20));
+        s.EmitLop32I(250, a.reg, a.swizzle == 1 ? 0x7fffffffU : 0x7fff7fffU);
         a.reg = 250;
         a.absolute = false;
     }
@@ -192,30 +184,28 @@ inline StepOutcome LowerHmnmx2(LoweringState& s) {
         const u32 target = lane == 0 ? 252 : 250;
         s.Emit(0x5c60000000000000ULL | s.predicate | target | (u64{250} << 8) | (u64{251} << 20) |
                (u64{s.insn.Bits(87, 3)} << 39) | (u64{s.insn.Bits(90, 1)} << 42));
-        s.Emit(0x5ca8000000000000ULL | s.predicate | target | (u64{1} << 8) | (u64{2} << 10) |
-               (u64{target} << 20));
+        s.EmitF2F(target, target, 1, 2);
     }
-    s.Emit(s.Base(0x5c18000000000000ULL) | (u64{250} << 8) | (u64{252} << 20) | (u64{16} << 39));
+    s.EmitIscadd(s.DestReg(), 250, 252, 16);
     return StepOutcome::Continue;
 }
 
 inline StepOutcome LowerHsetp2(LoweringState& s) {
     u64 source = u64{250} << 20;
-    if (s.opcode == 0x234) {
-        if ((s.insn.words[1] & 0x0fffff00U) || s.insn.Bits(64, 5)) {
+    const u64 mods = (u64{s.insn.Bits(60, 2)} << 28) | (u64{s.insn.Bits(62, 1)} << 30) |
+                     (u64{s.insn.Bits(63, 1)} << 31);
+    if (s.opcode == 0x234 || s.opcode == 0x634) {
+        if (s.insn.Bits(64, 5) || (s.opcode == 0x234 && (s.insn.words[1] & 0x0fffff00U))) {
             return s.Fail("native half comparison mode");
         }
-        source = (u64{s.insn.Bits(32, 8)} << 20) | (u64{s.insn.Bits(60, 2)} << 28) |
-                 (u64{s.insn.Bits(62, 1)} << 30) | (u64{s.insn.Bits(63, 1)} << 31);
-    } else if (s.opcode == 0x634) {
-        if (s.insn.Bits(64, 5)) {
-            return s.Fail("native half comparison mode");
+        if (s.opcode == 0x234) {
+            source = (u64{s.insn.Bits(32, 8)} << 20) | mods;
+        } else {
+            if (s.Materialize(2, 255, 250, false, false) == 255) {
+                return StepOutcome::Continue;
+            }
+            source |= mods;
         }
-        if (s.Materialize(2, 255, 250, false, false) == 255) {
-            return StepOutcome::Continue;
-        }
-        source |= (u64{s.insn.Bits(60, 2)} << 28) | (u64{s.insn.Bits(62, 1)} << 30) |
-                  (u64{s.insn.Bits(63, 1)} << 31);
     } else {
         s.MovImm(250, s.insn.words[1]);
     }
@@ -300,13 +290,10 @@ inline StepOutcome LowerFmnmx(LoweringState& s) {
            (u64{s.insn.Bits(87, 3)} << 39) | (u64{s.insn.Bits(90, 1)} << 42) |
            (u64{s.insn.Bits(80, 1)} << 44));
     if (propagate_nan) {
-        s.Emit(s.Base(0x5c40000000000000ULL) | (s.dest << 8) | (u64{252} << 20) | (u64{7} << 48));
-        s.Emit(0x0400000000000000ULL | s.predicate | 252 | (u64{252} << 8) |
-               (u64{0xffffffffU} << 20) | (u64{2} << 53));
-        s.Emit(0x0400000000000000ULL | s.predicate | 252 | (u64{252} << 8) |
-               (u64{0x7fffffffU} << 20));
-        s.Emit(s.Base(0x5c40000000000000ULL) | (s.dest << 8) | (u64{252} << 20) | (u64{1} << 41) |
-               (u64{7} << 48));
+        s.EmitLop(s.DestReg(), s.DestReg(), 252, u64{7} << 48);
+        s.EmitLop32I(252, 252, 0xffffffffU, 2);
+        s.EmitLop32I(252, 252, 0x7fffffffU);
+        s.EmitLop(s.DestReg(), s.DestReg(), 252, (u64{1} << 41) | (u64{7} << 48));
     }
     return StepOutcome::Continue;
 }
@@ -329,12 +316,12 @@ inline StepOutcome LowerMufu(LoweringState& s) {
         if (s.opcode != 0x308 || s.insn.Bits(60, 2) > 1) {
             return s.Fail("native half special-function source");
         }
-        s.Emit(0x5ca8000000000000ULL | s.predicate | 250 | (u64{2} << 8) | (u64{1} << 10) |
-               (u64{s.insn.Bits(32, 8)} << 20) | (u64{s.insn.Bits(60, 1)} << 41) |
-               (u64{s.insn.Bits(63, 1)} << 45) | (u64{s.insn.Bits(62, 1)} << 49));
+        s.EmitF2F(250, s.insn.Bits(32, 8), 2, 1,
+                  (u64{s.insn.Bits(60, 1)} << 41) | (u64{s.insn.Bits(63, 1)} << 45) |
+                      (u64{s.insn.Bits(62, 1)} << 49));
         if (turns) to_radians(250);
         s.Emit(0x5080000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{operation} << 20));
-        s.Emit(s.Base(0x5ca8000000000000ULL) | (u64{1} << 8) | (u64{2} << 10) | (u64{250} << 20));
+        s.EmitF2F(s.DestReg(), 250, 1, 2);
     } else {
         u32 src = s.opcode == 0xd08 ? s.UniformRegister(s.insn.Bits(32, 8)) : s.Operand(1);
         if (src == ~0U) {
@@ -433,8 +420,7 @@ inline StepOutcome LowerF2I(LoweringState& s) {
                (s.dest << 20) | (u64{1} << 50));
     }
     if (!is_signed && !small && !short_trunc && !unsigned_byte) {
-        s.Emit(s.Base(0x5c40000000000000ULL) | (s.dest << 8) | (u64{251} << 20) | (u64{1} << 41) |
-               (u64{7} << 48));
+        s.EmitLop(s.DestReg(), s.DestReg(), 251, (u64{1} << 41) | (u64{7} << 48));
     }
     return StepOutcome::Continue;
 }
@@ -460,18 +446,15 @@ inline StepOutcome LowerF2IP(LoweringState& s) {
     s.MovPred(251, 250);
     if (s.insn.Bits(24, 8) != 255) {
         convert_byte(s.insn.Bits(24, 8));
-        s.Emit(0x3848000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{8} << 20));
-        s.Emit(0x5c40000000000000ULL | s.predicate | 251 | (u64{251} << 8) | (u64{250} << 20) |
-               (u64{1} << 41) | (u64{7} << 48));
+        s.EmitShlImm(250, 250, 8);
+        s.EmitLop(251, 251, 250, (u64{1} << 41) | (u64{7} << 48));
     }
     if (s.insn.Bits(64, 8) != 255) {
         s.MovImm(252, 0xffff0000U);
-        s.Emit(0x5c40000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(64, 8)} << 8) |
-               (u64{252} << 20) | (u64{7} << 48));
-        s.Emit(0x5c40000000000000ULL | s.predicate | 251 | (u64{251} << 8) | (u64{250} << 20) |
-               (u64{1} << 41) | (u64{7} << 48));
+        s.EmitLop(250, s.insn.Bits(64, 8), 252, u64{7} << 48);
+        s.EmitLop(251, 251, 250, (u64{1} << 41) | (u64{7} << 48));
     }
-    s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{251} << 20));
+    s.MovPred(s.DestReg(), 251);
     return StepOutcome::Continue;
 }
 
@@ -481,8 +464,7 @@ inline StepOutcome LowerI2FSmall(LoweringState& s) {
     const bool uniform = s.opcode == 0xd06;
     if ((s.insn.words[2] & ~0x400U) == (uniform ? 0x08101000U : 0x00101000U) &&
         !(s.insn.words[1] & 0xefffff00U) && source != ~0U) {
-        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{1} << 10) | (is_signed << 13) |
-               (u64{source} << 20) | (u64{s.insn.Bits(60, 2) * 2} << 41));
+        s.EmitI2F(source, 1, is_signed, 0, s.insn.Bits(60, 2) * 2);
         return StepOutcome::Continue;
     }
     if ((s.insn.words[2] & ~0x400U) != (uniform ? 0x08001000U : 0x1000U) ||
@@ -490,8 +472,7 @@ inline StepOutcome LowerI2FSmall(LoweringState& s) {
         source == ~0U) {
         return s.Fail("native byte-to-float conversion mode");
     }
-    s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (is_signed << 13) |
-           (u64{source} << 20) | (u64{s.insn.Bits(60, 2)} << 41));
+    s.EmitI2F(source, 0, is_signed, 0, s.insn.Bits(60, 2));
     return StepOutcome::Continue;
 }
 
@@ -542,9 +523,7 @@ inline std::optional<StepOutcome> TryLowerFloatOrConversionOp(LoweringState& s) 
             s.insn.Bits(24, 8) || (s.insn.Bits(32, 8) & 1) || s.insn.Bits(32, 8) >= 254) {
             return s.Fail("native 64-bit integer-to-float mode");
         }
-        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{3} << 10) |
-               (u64{s.insn.Bits(74, 1)} << 13) | (u64{s.insn.Bits(32, 8)} << 20) |
-               (u64{s.insn.Bits(78, 2)} << 39));
+        s.EmitI2F(s.insn.Bits(32, 8), 3, s.insn.Bits(74, 1), s.insn.Bits(78, 2));
         return StepOutcome::Continue;
     case 0x243:
         return LowerF2IP(s);
@@ -552,37 +531,30 @@ inline std::optional<StepOutcome> TryLowerFloatOrConversionOp(LoweringState& s) 
         return LowerF2I(s);
     case 0x306: case 0xd06:
         return LowerI2FSmall(s);
-    case 0x906:
-        if ((s.insn.words[2] & ~0xc400U) != 0x00201000) {
-            return s.Fail("native immediate integer-to-float mode");
+    case 0x906: case 0xb06: case 0x245: case 0x845: case 0xa45: case 0xc45: {
+        u32 src = 0;
+        if (s.opcode == 0x906) {
+            if ((s.insn.words[2] & ~0xc400U) != 0x00201000) {
+                return s.Fail("native immediate integer-to-float mode");
+            }
+            s.MovImm(250, s.insn.words[1]);
+            src = 250;
+        } else if (s.opcode == 0xb06) {
+            if ((s.insn.words[2] & ~0xc400U) != 0x00201000 || (s.insn.words[1] & 0x3800003fU)) {
+                return s.Fail("native cbuf integer-to-float mode");
+            }
+            src = s.Materialize(2, 0, 250, false, false);
+            if (!s.operand_error.empty()) {
+                return s.Fail(s.operand_error);
+            }
+        } else {
+            if ((s.insn.words[2] & ~(0x400U | 0xc000U | (s.opcode == 0xc45 ? 0x08000000U : 0U))) !=
+                0x00201000) {
+                return s.Fail("native packed integer-to-float format");
+            }
+            src = s.Operand(1, false);
         }
-        s.MovImm(250, s.insn.words[1]);
-        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
-               (u64{s.insn.Bits(74, 1)} << 13) | (u64{250} << 20) |
-               (u64{s.insn.Bits(78, 2)} << 39));
-        return StepOutcome::Continue;
-    case 0xb06: {
-        if ((s.insn.words[2] & ~0xc400U) != 0x00201000 || (s.insn.words[1] & 0x3800003fU)) {
-            return s.Fail("native cbuf integer-to-float mode");
-        }
-        const u32 src = s.Materialize(2, 0, 250, false, false);
-        if (!s.operand_error.empty()) {
-            return s.Fail(s.operand_error);
-        }
-        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
-               (u64{s.insn.Bits(74, 1)} << 13) | (u64{src} << 20) |
-               (u64{s.insn.Bits(78, 2)} << 39));
-        return StepOutcome::Continue;
-    }
-    case 0x245: case 0x845: case 0xa45: case 0xc45: {
-        if ((s.insn.words[2] & ~(0x400U | 0xc000U | (s.opcode == 0xc45 ? 0x08000000U : 0U))) !=
-            0x00201000) {
-            return s.Fail("native packed integer-to-float format");
-        }
-        const u32 src = s.Operand(1, false);
-        s.Emit(s.Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
-               (u64{s.insn.Bits(74, 1)} << 13) | (u64{src} << 20) |
-               (u64{s.insn.Bits(78, 2)} << 39));
+        s.EmitI2F(src, 2, s.insn.Bits(74, 1), s.insn.Bits(78, 2));
         return StepOutcome::Continue;
     }
     default:

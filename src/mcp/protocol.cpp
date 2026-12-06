@@ -41,6 +41,16 @@ HttpResponse Empty(int status) {
     return HttpResponse{status, "", "", {}};
 }
 
+bool HasValidBearerHeader(std::string_view header, std::string_view expected_token) noexcept {
+    constexpr std::string_view prefix = "Bearer ";
+    if (header.size() < prefix.size() || header.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    return ConstantTimeEquals(header.substr(prefix.size()), expected_token);
+}
+
+} // namespace
+
 bool ConstantTimeEquals(std::string_view actual, std::string_view expected) noexcept {
     if (expected.empty()) {
         return actual.empty();
@@ -56,15 +66,21 @@ bool ConstantTimeEquals(std::string_view actual, std::string_view expected) noex
     return diff == 0;
 }
 
-bool HasValidBearerHeader(std::string_view header, std::string_view expected_token) noexcept {
-    constexpr std::string_view prefix = "Bearer ";
-    if (header.size() < prefix.size() || header.substr(0, prefix.size()) != prefix) {
-        return false;
+int CheckHttpAuthorization(const std::string& host, const std::string& origin,
+                           std::string_view authorization, std::string_view bearer_token) {
+    if (!host.empty() && !Protocol::IsAllowedHost(host)) {
+        LOG_WARNING(Debug_MCP, "Rejected request for host {}", host);
+        return 403;
     }
-    return ConstantTimeEquals(header.substr(prefix.size()), expected_token);
+    if (!origin.empty() && !Protocol::IsAllowedOrigin(origin)) {
+        LOG_WARNING(Debug_MCP, "Rejected request from origin {}", origin);
+        return 403;
+    }
+    if (!bearer_token.empty() && !HasValidBearerHeader(authorization, bearer_token)) {
+        return 401;
+    }
+    return 200;
 }
-
-} // namespace
 
 json JsonRpcError(const json& id, int code, std::string message) {
     return json{{"jsonrpc", "2.0"},
@@ -138,19 +154,11 @@ HttpResponse Protocol::Handle(const HttpRequest& request) {
     if (request.path != "/mcp") {
         return Empty(404);
     }
-    if (const auto host = request.Header("host"); host && !IsAllowedHost(*host)) {
-        LOG_WARNING(Debug_MCP, "Rejected request for host {}", *host);
-        return Empty(403);
-    }
-    if (const auto origin = request.Header("origin"); origin && !IsAllowedOrigin(*origin)) {
-        LOG_WARNING(Debug_MCP, "Rejected request from origin {}", *origin);
-        return Empty(403);
-    }
-    if (!options.bearer_token.empty()) {
-        const auto auth = request.Header("authorization");
-        if (!auth || !HasValidBearerHeader(*auth, options.bearer_token)) {
-            return Empty(401);
-        }
+    const int auth_status = CheckHttpAuthorization(
+        request.Header("host").value_or(""), request.Header("origin").value_or(""),
+        request.Header("authorization").value_or(""), options.bearer_token);
+    if (auth_status != 200) {
+        return Empty(auth_status);
     }
     if (request.method == "POST") {
         return HandlePost(request);

@@ -213,19 +213,7 @@ add_library(${target_name} STATIC
     sink/sink_stream.h
 )
 
-if (MSVC)
-    target_compile_options(${target_name} PRIVATE
-        /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
-        /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
-        /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
-        /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
-        /we4800 # Implicit conversion from 'type' to bool. Possible information loss
-    )
-else()
-    target_compile_options(${target_name} PRIVATE
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>)
-endif()
+eglantine_enable_conversion_warnings(${target_name})
 
 target_include_directories(${target_name} PRIVATE ${OPUS_INCLUDE_DIRS})
 target_link_libraries(${target_name} PUBLIC common ${core_target} Opus::opus)

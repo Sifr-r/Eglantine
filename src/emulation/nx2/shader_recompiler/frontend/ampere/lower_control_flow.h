@@ -217,8 +217,7 @@ inline StepOutcome LowerIpa(LoweringState& s) {
                    (u64{s.insn.Bits(64, 8)} << 30) | (u64{s.insn.Bits(78, 1)} << 55));
             return StepOutcome::Continue;
         }
-        s.Emit(0x1c00000000000000ULL | s.predicate | 250 | (u64{index_register} << 8) |
-               (u64{s.insn.Bits(64, 8) * 4} << 20));
+        s.EmitIAdd32I(250, index_register, s.insn.Bits(64, 8) * 4);
         s.Emit(s.Base(0xe000000000000000ULL) | (u64{250} << 8) | (u64{255} << 20) |
                (u64{s.insn.Bits(64, 8)} << 30) | (u64{1} << 38) | (u64{s.insn.Bits(78, 1)} << 55));
         return StepOutcome::Continue;
@@ -240,7 +239,7 @@ inline StepOutcome LowerGeometryOut(LoweringState& s) {
     const u32 a = s.insn.Bits(24, 8);
     if (type == 0) {
         if (s.dest != 255) {
-            s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{a} << 20));
+            s.MovPred(s.DestReg(), a);
         }
         return StepOutcome::Continue;
     }
@@ -261,8 +260,7 @@ inline StepOutcome LowerIsbe(LoweringState& s) {
             return s.Fail("native geometry ISBERD mode");
         }
         if (s.dest != 255) {
-            s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) |
-                   (u64{s.insn.Bits(24, 8)} << 20));
+            s.MovPred(s.DestReg(), s.insn.Bits(24, 8));
         }
         return StepOutcome::Continue;
     }

@@ -26,6 +26,7 @@
 
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
+#include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/stb.h"
 #include "core/arm/debug.h"
@@ -40,6 +41,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 #include "video_core/capture.h"
 #include "video_core/gpu.h"
@@ -255,39 +257,16 @@ double Similarity(const std::vector<u8>& a, const std::vector<u8>& b,
 
 /// Lowercase hex string of the bytes, two digits each.
 std::string ToHex(const std::vector<u8>& v) {
-    std::string s;
-    s.reserve(v.size() * 2);
-    for (const u8 b : v) {
-        s += fmt::format("{:02x}", b);
-    }
-    return s;
+    return Common::HexToString(v, false);
 }
 
 /// Empty on malformed input (routes and labels come from editable JSON files).
 std::vector<u8> FromHex(const std::string& s) {
-    const auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') {
-            return c - '0';
-        }
-        if (c >= 'a' && c <= 'f') {
-            return c - 'a' + 10;
-        }
-        if (c >= 'A' && c <= 'F') {
-            return c - 'A' + 10;
-        }
-        return -1;
-    };
-    std::vector<u8> v;
-    v.reserve(s.size() / 2);
-    for (size_t i = 0; i + 1 < s.size(); i += 2) {
-        const int hi = nibble(s[i]);
-        const int lo = nibble(s[i + 1]);
-        if (hi < 0 || lo < 0) {
-            return {};
-        }
-        v.push_back(static_cast<u8>(hi << 4 | lo));
+    if (s.size() % 2 != 0 ||
+        !std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isxdigit(c) != 0; })) {
+        return {};
     }
-    return v;
+    return Common::HexStringToVector(s, false);
 }
 
 /// Whether `v` is a non-empty string of an even number of hex digits.
@@ -296,7 +275,8 @@ bool IsHexString(const json& v) {
         return false;
     }
     const std::string& s = v.get_ref<const std::string&>();
-    return !s.empty() && s.size() % 2 == 0 && !FromHex(s).empty();
+    return !s.empty() && s.size() % 2 == 0 &&
+           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
 }
 
 /// How well the current frame matches one screen label.
@@ -434,28 +414,15 @@ json ReadProbe(ToolContext& ctx, const std::string& name, const json& probe) {
     if (!address) {
         return json{{"name", name}, {"error", error}};
     }
-    const std::string type = probe.value("type", "u32");
-    const size_t size = type == "u8" || type == "s8"     ? 1
-                        : type == "u16" || type == "s16" ? 2
-                        : type == "u64" || type == "s64" || type == "f64" ? 8
-                                                                         : 4;
+    const ValueType type = ParseValueType(probe.value("type", "u32"));
+    const size_t size = ValueTypeSize(type);
     auto& memory = ctx.system->ApplicationMemory();
     if (!memory.IsValidVirtualAddressRange(*address, size)) {
         return json{{"name", name}, {"error", fmt::format("{:#x} unmapped", *address)}};
     }
-    u64 bits = 0;
-    memory.ReadBlockUnsafe(*address, &bits, size);
-    json value;
-    if (type == "f32") {
-        value = std::bit_cast<f32>(static_cast<u32>(bits));
-    } else if (type == "f64") {
-        value = std::bit_cast<f64>(bits);
-    } else if (type.starts_with("s")) {
-        const int shift = 64 - static_cast<int>(size) * 8;
-        value = static_cast<s64>(bits << shift) >> shift;
-    } else {
-        value = bits;
-    }
+    u8 buf[8]{};
+    memory.ReadBlockUnsafe(*address, buf, size);
+    const json value = ValueJson(LoadValueBits(buf, type), type);
     json out{{"name", name}, {"value", value}, {"address", fmt::format("{:#x}", *address)}};
     if (probe.contains("meanings") && probe["meanings"].contains(value.dump())) {
         out["meaning"] = probe["meanings"][value.dump()];
@@ -1736,188 +1703,109 @@ std::optional<std::vector<u8>> RawCapturePng(ToolContext& ctx, u32 max_width, st
 
 /// Registers the screen label, probe, raw screenshot and route tools.
 void RegisterGameStateTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "screen_label",
-        .title = "Label the current screen",
-        .description =
-            "Teach the server what the current screen is (e.g. 'title', 'continue_menu', "
-            "'loading', 'gameplay') for this game: stores a small fingerprint (more calls add "
-            "samples to the same label). Afterwards screen_state / act / routes recognise it "
-            "without screenshots. region limits matching to part of the screen.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}},
-                           {"region", RegionSchema()},
-                           {"threshold", {{"type", "number"}, {"minimum", 0.5}, {"maximum", 1}}},
-                           {"replace", {{"type", "boolean"}}}}},
-                         {"required", {"name"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = ScreenLabel,
-    });
-    registry.Add(Tool{
-        .name = "screen_state",
-        .title = "Which screen is this?",
-        .description = "Matches the current frame against this game's labelled screens and returns "
-                       "the best label (or 'unknown') with scores. A few words instead of an image.",
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ScreenState,
-    });
-    registry.Add(Tool{
-        .name = "screen_labels",
-        .title = "Screen labels",
-        .description = "This game's screen labels (samples, threshold, region); remove one by name.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"remove", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = ScreenLabels,
-    });
-    registry.Add(Tool{
-        .name = "screenshot_raw",
-        .title = "Raw capture-layer screenshot",
-        .description = "The game's last frame from the capture layer: 1280x720, without "
-                       "post-processing/upscaling (for comparisons), and it works when the window "
-                       "is hidden or the game paused.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"max_width", {{"type", "integer"}, {"minimum", 160}, {"maximum", 1280}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ScreenshotRaw,
-    });
-    registry.Add(Tool{
-        .name = "probe_save",
-        .title = "Save a memory probe",
-        .description =
-            "Name a game variable so it can be read in one call: address is 'Module+0xOFF' "
-            "(survives ASLR), a pointer chain 'Module+0xOFF->0x10->0x8', or absolute '0x...' "
-            "(changes every boot). meanings maps values to names (e.g. {\"3\": \"title\"}). Find "
-            "candidates with scan_start/scan_next and watch_add.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}},
-                           {"address", {{"type", "string"}}},
-                           {"type", {{"type", "string"},
-                                     {"enum", {"u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "f32", "f64"}}}},
-                           {"meanings", {{"type", "object"}}},
-                           {"note", {{"type", "string"}}}}},
-                         {"required", {"name", "address"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = ProbeSave,
-    });
-    registry.Add(Tool{
-        .name = "probe_read",
-        .title = "Read memory probes",
-        .description = "Current values (and meanings) of this game's saved probes, all or by name; "
-                       "remove deletes one.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"names", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-                           {"remove", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ProbeRead,
-    });
-    registry.Add(Tool{
-        .name = "route_save",
-        .title = "Save a route",
-        .description =
-            "Save a named recipe for this game, e.g. 'to_gameplay': steps of input, waits for "
-            "frames/ms, for a labelled screen (wait_screen) or a probe value (wait_probe), with "
-            "repeat_until to press until the wait holds. Run it with route_run.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}},
-                           {"description", {{"type", "string"}}},
-                           {"steps", RouteStepsSchema()}}},
-                         {"required", {"name", "steps"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = RouteSave,
-    });
-    registry.Add(Tool{
-        .name = "route_list",
-        .title = "List routes",
-        .description = "This game's saved routes (with their steps, or only counts with "
-                       "summary:true) and the file they live in; remove deletes one. Routes are "
-                       "stored per game under <config>/mcp/routes/<program id>.json.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"summary", {{"type", "boolean"}}}, {"remove", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = RouteList,
-    });
-    registry.Add(Tool{
-        .name = "route_run",
-        .title = "Run a route",
-        .description = "Run a saved route by name (or inline steps) and report each step (attempts, "
-                       "screen reached, checkpoint scores, skips/re-presses), plus a final "
-                       "screenshot unless screenshot:false. background:true returns at once: follow "
-                       "it with route_status, the status bar, or timeline events from source "
-                       "'route' ('... completed' / '... failed').",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}}},
-                           {"steps", RouteStepsSchema()},
-                           {"screenshot", {{"type", "boolean"}}},
-                           {"background", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = RouteRun,
-    });
-    registry.Add(Tool{
-        .name = "route_status",
-        .title = "Route progress",
-        .description = "Progress of the running (or last) route: state, step/total, what it is "
-                       "waiting for, and per-step results of a background run.",
-        .annotations = {.read_only = true},
-        .handler = RouteStatus,
-    });
-    registry.Add(Tool{
-        .name = "route_stop",
-        .title = "Stop the background route",
-        .description = "Stop a route started with background:true.",
-        .requires_control = true,
-        .handler = RouteStop,
-    });
-    registry.Add(Tool{
-        .name = "route_record_start",
-        .title = "Record a route",
-        .description =
-            "Start recording what is played (any input source) into a route named name. Every "
-            "frame's input is kept, plus a screen fingerprint whenever input starts. Pause briefly "
-            "on each screen before pressing: input after a settled screen becomes a checkpoint "
-            "(replay waits for that screen, then presses), input during motion is replayed on "
-            "timing. Stop with route_record_stop.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}}}},
-                         {"required", {"name"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = RouteRecordStart,
-    });
-    registry.Add(Tool{
-        .name = "route_record_stop",
-        .title = "Stop recording and save the route",
-        .description = "Stop recording, turn it into route steps (checkpoints + timed input + an "
-                       "end-screen check) and save it for this game (unless save:false). Returns "
-                       "the outline. Replay with route_run.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"save", {{"type", "boolean"}}},
-                           {"description", {{"type", "string"}}},
-                           {"threshold", {{"type", "number"}, {"minimum", 0.5}, {"maximum", 1},
-                                          {"description", "Checkpoint match threshold (default 0.85)."}}}}},
-                         {"additionalProperties", false}},
-        .handler = RouteRecordStop,
-    });
+    registry.Add(MakeTool(
+        "screen_label", "Label the current screen",
+        "Teach the server what the current screen is (e.g. 'title', 'continue_menu', "
+        "'loading', 'gameplay') for this game: stores a small fingerprint (more calls add "
+        "samples to the same label). Afterwards screen_state / act / routes recognise it "
+        "without screenshots. region limits matching to part of the screen.",
+        ObjSchema({{"name", NameProp({}, 64)},
+                   {"region", RegionSchema()},
+                   {"threshold", NumProp({}, 0.5, 1)},
+                   {"replace", BoolProp()}},
+                  {"name"}),
+        Flags::kNone.Game(), ScreenLabel));
+    registry.Add(MakeTool(
+        "screen_state", "Which screen is this?",
+        "Matches the current frame against this game's labelled screens and returns "
+        "the best label (or 'unknown') with scores. A few words instead of an image.",
+        Flags::kReadOnlyOnce.Game(), ScreenState));
+    registry.Add(MakeTool(
+        "screen_labels", "Screen labels",
+        "This game's screen labels (samples, threshold, region); remove one by name.",
+        ObjSchema({{"remove", StrProp()}}), Flags::kNone.Game(), ScreenLabels));
+    registry.Add(MakeTool(
+        "screenshot_raw", "Raw capture-layer screenshot",
+        "The game's last frame from the capture layer: 1280x720, without "
+        "post-processing/upscaling (for comparisons), and it works when the window "
+        "is hidden or the game paused.",
+        ObjSchema({{"max_width", MaxWidthProp(160, 1280)}}),
+        Flags::kReadOnlyOnce.Game(), ScreenshotRaw));
+    registry.Add(MakeTool(
+        "probe_save", "Save a memory probe",
+        "Name a game variable so it can be read in one call: address is 'Module+0xOFF' "
+        "(survives ASLR), a pointer chain 'Module+0xOFF->0x10->0x8', or absolute '0x...' "
+        "(changes every boot). meanings maps values to names (e.g. {\"3\": \"title\"}). Find "
+        "candidates with scan_start/scan_next and watch_add.",
+        ObjSchema({{"name", NameProp({}, 64)},
+                   {"address", StrProp()},
+                   {"type", EnumProp(ValueTypeEnum())},
+                   {"meanings", {{"type", "object"}}},
+                   {"note", StrProp()}},
+                  {"name", "address"}),
+        Flags::kNone.Game(), ProbeSave));
+    registry.Add(MakeTool(
+        "probe_read", "Read memory probes",
+        "Current values (and meanings) of this game's saved probes, all or by name; "
+        "remove deletes one.",
+        ObjSchema({{"names", ArrProp(StrProp())}, {"remove", StrProp()}}),
+        Flags::kReadOnlyOnce.Game(), ProbeRead));
+    registry.Add(MakeTool(
+        "route_save", "Save a route",
+        "Save a named recipe for this game, e.g. 'to_gameplay': steps of input, waits for "
+        "frames/ms, for a labelled screen (wait_screen) or a probe value (wait_probe), with "
+        "repeat_until to press until the wait holds. Run it with route_run.",
+        ObjSchema({{"name", NameProp({}, 64)},
+                   {"description", StrProp()},
+                   {"steps", RouteStepsSchema()}},
+                  {"name", "steps"}),
+        Flags::kNone.Game(), RouteSave));
+    registry.Add(MakeTool(
+        "route_list", "List routes",
+        "This game's saved routes (with their steps, or only counts with "
+        "summary:true) and the file they live in; remove deletes one. Routes are "
+        "stored per game under <config>/mcp/routes/<program id>.json.",
+        ObjSchema({{"summary", BoolProp()}, {"remove", StrProp()}}),
+        Flags::kNone.Game(), RouteList));
+    registry.Add(MakeTool(
+        "route_run", "Run a route",
+        "Run a saved route by name (or inline steps) and report each step (attempts, "
+        "screen reached, checkpoint scores, skips/re-presses), plus a final "
+        "screenshot unless screenshot:false. background:true returns at once: follow "
+        "it with route_status, the status bar, or timeline events from source "
+        "'route' ('... completed' / '... failed').",
+        ObjSchema({{"name", StrProp()},
+                   {"steps", RouteStepsSchema()},
+                   {"screenshot", BoolProp()},
+                   {"background", BoolProp()}}),
+        Flags::kWriteGame, RouteRun));
+    registry.Add(MakeTool(
+        "route_status", "Route progress",
+        "Progress of the running (or last) route: state, step/total, what it is "
+        "waiting for, and per-step results of a background run.",
+        Flags::kReadOnlyOnce, RouteStatus));
+    registry.Add(MakeTool(
+        "route_stop", "Stop the background route",
+        "Stop a route started with background:true.",
+        Flags::kControl, RouteStop));
+    registry.Add(MakeTool(
+        "route_record_start", "Record a route",
+        "Start recording what is played (any input source) into a route named name. Every "
+        "frame's input is kept, plus a screen fingerprint whenever input starts. Pause briefly "
+        "on each screen before pressing: input after a settled screen becomes a checkpoint "
+        "(replay waits for that screen, then presses), input during motion is replayed on "
+        "timing. Stop with route_record_stop.",
+        ObjSchema({{"name", NameProp({}, 64)}}, {"name"}),
+        Flags::kNone.Game(), RouteRecordStart));
+    registry.Add(MakeTool(
+        "route_record_stop", "Stop recording and save the route",
+        "Stop recording, turn it into route steps (checkpoints + timed input + an "
+        "end-screen check) and save it for this game (unless save:false). Returns "
+        "the outline. Replay with route_run.",
+        ObjSchema({{"save", BoolProp()},
+                   {"description", StrProp()},
+                   {"threshold", NumProp("Checkpoint match threshold (default 0.85).", 0.5, 1)}}),
+        Flags::kNone, RouteRecordStop));
 }
 
 } // namespace Mcp

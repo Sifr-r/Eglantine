@@ -4,15 +4,12 @@
 #include "yuzu_cmd/libretro_session.h"
 
 #include <chrono>
-#include <cstdlib>
-#include <optional>
 #include <utility>
 #include <vector>
 
 #include "common/fs/fs_util.h"
 #include "common/logging.h"
 #include "emulation/libretro/core.h"
-#include "yuzu_cmd/emu_window/embedded_window.h"
 #include "yuzu_cmd/gpui_session.h"
 #include "yuzu_cmd/libretro_output.h"
 
@@ -67,31 +64,20 @@ bool CreateDirectory(const std::filesystem::path& directory, std::string& error)
 } // namespace
 
 struct Session::State {
-    explicit State(Gpui::Session& gpui_, const LaunchOptions& options)
-        : gpui{gpui_}, home_key{options.home_key}, home_button{options.home_button} {}
+    explicit State(Gpui::Session& gpui_, const LaunchOptions& options) {
+        host.ConfigureGpui(&gpui_, options.home_key, options.home_button, false);
+    }
     ~State();
 
     bool UpdateAvInfo(std::string& error);
     void HandleRequests();
-    void UpdateHome();
     void ReportFailure(std::string_view error);
-    void RequestStop();
     void Release();
 
-    Gpui::Session& gpui;
-    SDL_Scancode home_key;
-    SDL_GamepadButton home_button;
-    std::optional<GpuiEmbed::ParentConfig> parent;
+    GpuiHost::HostedSdlSession host;
     std::unique_ptr<Output> output;
     std::unique_ptr<Core> core;
     retro_system_av_info av{};
-    Clock::duration period{};
-    Clock::time_point next_frame{};
-    std::optional<SDL_JoystickID> home_pad;
-    bool home_key_held{};
-    bool home_announced{};
-    bool attached{};
-    bool failure_reported{};
 };
 
 Session::State::~State() {
@@ -100,10 +86,7 @@ Session::State::~State() {
 
 void Session::State::Release() {
     core.reset();
-    if (attached) {
-        GpuiEmbed::Detach(output->Window());
-        attached = false;
-    }
+    host.Reset();
     output.reset();
 }
 
@@ -131,99 +114,57 @@ bool Session::State::UpdateAvInfo(std::string& error) {
         return false;
     }
     if (current.timing.fps != av.timing.fps) {
-        period = std::chrono::duration_cast<Clock::duration>(
-            std::chrono::duration<double>{1.0 / current.timing.fps});
-        next_frame = Clock::now();
+        host.Pacer().Configure(current.timing.fps);
     }
     av = current;
     return true;
 }
 
 void Session::State::HandleRequests() {
-    std::vector<Gpui::Request> requests;
-    if (!gpui.Poll(requests)) {
-        RequestStop();
-        return;
-    }
-    auto* window = output->Window();
-    for (const auto& request : requests) {
-        using enum Gpui::Command;
-        std::string error;
-        if (gpui.GetState() == Stopping && request.command != Stop) {
-            error = "The game is stopping";
-        } else {
-            switch (request.command) {
-            case Pause:
-                if (gpui.GetState() == Running) {
-                    const bool hidden = attached ? GpuiEmbed::SetVisible(window, false)
-                                                 : SDL_HideWindow(window);
-                    if (!hidden) {
-                        error = "Could not hide the paused game window";
-                        break;
-                    }
-                    output->SetPaused(true);
-                    gpui.SetState(Paused);
-                    home_key_held = false;
-                    UpdateHome();
+    host.Bridge().PollCommands({
+        .on_pause =
+            [this](std::string& error) {
+                if (!host.Window().SetVisible(false)) {
+                    error = "Could not hide the paused game window";
+                    return false;
                 }
-                break;
-            case Resume:
-                if (gpui.GetState() == Paused) {
-                    const bool shown = attached ? GpuiEmbed::SetVisible(window, true)
-                                                : SDL_ShowWindow(window) && SDL_RaiseWindow(window);
-                    if (!shown) {
-                        error = "Could not restore the game window";
-                        break;
-                    }
-                    output->SetPaused(false);
-                    next_frame = Clock::now();
-                    gpui.SetState(Running);
+                output->SetPaused(true);
+                host.UpdateHome();
+                return true;
+            },
+        .on_resume =
+            [this](std::string& error) {
+                if (!host.Window().SetVisible(true)) {
+                    error = "Could not restore the game window";
+                    return false;
                 }
-                break;
-            case Stop:
-                RequestStop();
-                break;
-            case SetViewport:
-                if (attached && !GpuiEmbed::Resize(window, {.x = request.viewport_x,
-                                                          .y = request.viewport_y,
-                                                          .width = request.viewport_width,
-                                                          .height = request.viewport_height})) {
+                output->SetPaused(false);
+                host.Pacer().Reset();
+                return true;
+            },
+        .on_set_viewport =
+            [this](const GpuiIpc::Viewport& viewport, std::string& error) {
+                if (host.Window().IsEmbedded() && !host.Window().Resize(viewport)) {
                     error = "Could not resize the Libretro game viewport";
+                    return false;
                 }
-                break;
-            case Reset:
-                core->Reset();
-                break;
-            default:
-                error = "This command is not supported in a Libretro session";
-                break;
-            }
-        }
-        gpui.Reply(request.id, error);
-    }
-}
-
-void Session::State::UpdateHome() {
-    const bool held = home_key_held || home_pad.has_value();
-    if (held && !home_announced && gpui.GetState() == Running &&
-        GpuiEmbed::HasFocus(output->Window())) {
-        home_announced = true;
-        gpui.SendEvent("home_requested");
-    } else if (!held && std::exchange(home_announced, false)) {
-        gpui.SendEvent("home_released");
-    }
+                return true;
+            },
+        .on_extra =
+            [this](const Gpui::Request& request, std::string& error) {
+                if (request.command == Gpui::Command::Reset) {
+                    core->Reset();
+                } else {
+                    error = "This command is not supported in a Libretro session";
+                }
+            },
+    });
 }
 
 void Session::State::ReportFailure(std::string_view error) {
-    if (!std::exchange(failure_reported, true)) {
-        LOG_ERROR(Frontend, "{}", error);
-        gpui.Error(error);
-    }
-}
-
-void Session::State::RequestStop() {
-    if (gpui.GetState() != Stopped) {
-        gpui.SetState(Stopping);
+    if (!host.Bridge().FatalErrorReported()) {
+        host.Bridge().SetFatalErrorReported(true);
+        host.Bridge().ReportError(error);
     }
 }
 
@@ -244,24 +185,16 @@ std::unique_ptr<Session> Session::Open(const LaunchOptions& options, Gpui::Sessi
     }
 
     auto state = std::make_unique<State>(gpui, options);
-    state->parent = GpuiEmbed::ReadParentFromEnv();
-#ifdef _WIN32
-    const char* parent_handle = std::getenv("EGLANTINE_GPUI_PARENT_HWND");
-    if (parent_handle && *parent_handle && !state->parent) {
-        error = "The GPUI window for embedded gameplay is unavailable";
+    bool embedded = false;
+    if (!GpuiHost::SdlHostWindow::HasEmbeddedParentEnv(embedded, error)) {
         return nullptr;
     }
-#endif
-    state->output = Output::Open(options.fullscreen, state->parent.has_value(), options.volume, error);
+    state->output = Output::Open(options.fullscreen, embedded, options.volume, error);
     if (!state->output) {
         return nullptr;
     }
-    if (state->parent) {
-        if (!GpuiEmbed::Attach(state->output->Window(), *state->parent)) {
-            error = "Could not attach the Libretro viewport to the GPUI window";
-            return nullptr;
-        }
-        state->attached = true;
+    if (!state->host.Window().AdoptAndAttach(state->output->Window(), embedded, error)) {
+        return nullptr;
     }
     state->core = Core::Open(library, options.game, system, saves, *state->output, error);
     if (!state->core || !state->UpdateAvInfo(error)) {
@@ -271,13 +204,13 @@ std::unique_ptr<Session> Session::Open(const LaunchOptions& options, Gpui::Sessi
         error = output_error;
         return nullptr;
     }
-    gpui.SetState(Running);
+    state->host.Bridge().MarkRunning();
     return std::unique_ptr<Session>{new Session(std::move(state))};
 }
 
 SDL_AppResult Session::Iterate() {
     state->HandleRequests();
-    if (state->gpui.GetState() == Stopping) {
+    if (state->host.Bridge().IsStopping()) {
         return SDL_APP_SUCCESS;
     }
     if (const auto error = state->output->Error(); !error.empty()) {
@@ -285,12 +218,8 @@ SDL_AppResult Session::Iterate() {
         return SDL_APP_FAILURE;
     }
     const auto now = Clock::now();
-    if (state->gpui.GetState() == Paused || now < state->next_frame) {
+    if (state->host.Bridge().IsPaused() || !state->host.Pacer().ShouldRunFrame(now)) {
         return SDL_APP_CONTINUE;
-    }
-    state->next_frame += state->period;
-    if (now > state->next_frame + state->period * 2) {
-        state->next_frame = now + state->period;
     }
     const bool running = state->core->RunFrame();
     if (const auto error = state->output->Error(); !error.empty()) {
@@ -298,7 +227,7 @@ SDL_AppResult Session::Iterate() {
         return SDL_APP_FAILURE;
     }
     if (!running) {
-        state->RequestStop();
+        state->host.Bridge().RequestStop();
         return SDL_APP_SUCCESS;
     }
     std::string error;
@@ -310,66 +239,22 @@ SDL_AppResult Session::Iterate() {
 }
 
 SDL_AppResult Session::Event(const SDL_Event& event) {
-    const auto window_id = SDL_GetWindowID(state->output->Window());
-    switch (event.type) {
-    case SDL_EVENT_QUIT:
-        state->RequestStop();
-        break;
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (event.window.windowID == window_id) {
-            state->RequestStop();
-        }
-        break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST:
-        if (event.window.windowID == window_id) {
-            state->home_key_held = false;
-        }
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (event.button.windowID == window_id && state->attached) {
-            GpuiEmbed::Focus(state->output->Window());
-        }
-        break;
-    case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP:
-        if (event.key.windowID == window_id && event.key.scancode == state->home_key &&
-            !event.key.repeat) {
-            state->home_key_held = event.key.down;
-        }
-        break;
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (event.gbutton.button == state->home_button && !state->home_pad) {
-            state->home_pad = event.gbutton.which;
-        }
-        break;
-    case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (event.gbutton.button == state->home_button && state->home_pad == event.gbutton.which) {
-            state->home_pad.reset();
-        }
-        break;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        if (state->home_pad == event.gdevice.which) {
-            state->home_pad.reset();
-        }
-        break;
-    default:
-        break;
-    }
-    if (state->gpui.GetState() == Stopping) {
+    state->host.HandleCommonEvent(event, "libretro");
+    if (state->host.Bridge().IsStopping()) {
         return SDL_APP_SUCCESS;
     }
-    state->UpdateHome();
+    state->host.UpdateHome();
     state->output->Event(event);
     return SDL_APP_CONTINUE;
 }
 
 void Session::Finish(SDL_AppResult result) {
-    state->RequestStop();
+    state->host.Bridge().RequestStop();
     if (result == SDL_APP_FAILURE) {
         state->ReportFailure("The Libretro gameplay host failed");
     }
     state->Release();
-    state->gpui.SetState(Stopped);
+    state->host.Bridge().MarkStopped();
 }
 
 } // namespace DesktopLibretro

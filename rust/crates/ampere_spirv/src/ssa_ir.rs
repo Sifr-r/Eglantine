@@ -434,6 +434,40 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
+    fn write_dst(&self, state: &mut RegState, is_uniform: bool, dst: u8, val: ValueId, ptr: Option<PtrOrigin>) {
+        if is_uniform {
+            self.write_ureg(state, dst, val, ptr);
+        } else {
+            self.write_reg(state, dst, val, ptr);
+        }
+    }
+
+    fn write_pred(&self, state: &mut RegState, is_uniform: bool, dst_p: u8, val: ValueId) {
+        if dst_p < 7 {
+            let bank = if is_uniform { &mut state.up } else { &mut state.p };
+            bank[dst_p as usize] = val;
+        }
+    }
+
+    fn read_pred_any(&mut self, blk: usize, state: &RegState, is_uniform: bool, guard: PredGuard) -> ValueId {
+        if is_uniform {
+            self.read_upred(blk, state, guard)
+        } else {
+            self.read_pred(blk, state, guard)
+        }
+    }
+
+    fn cbuf_bank_mut<'s>(
+        state: &'s mut RegState,
+        is_uniform: bool,
+    ) -> (&'s mut [Option<(u32, u32)>], &'s mut [Option<PtrOrigin>]) {
+        if is_uniform {
+            (&mut state.ur_cbuf_lo, &mut state.ur_ptr)
+        } else {
+            (&mut state.r_cbuf_lo, &mut state.r_ptr)
+        }
+    }
+
     fn record_cbuf_pair_ptr(
         &self,
         state: &mut RegState,
@@ -442,56 +476,30 @@ impl<'a> SsaBuilder<'a> {
         bank: u32,
         offset: u32,
     ) {
-        if is_uniform {
-            if (dst as usize) >= 63 {
-                return;
-            }
-            state.ur_cbuf_lo[dst as usize] = Some((bank, offset));
-            if (dst & 1) == 1 {
-                if let Some((pb, po)) = state.ur_cbuf_lo[(dst - 1) as usize] {
-                    if pb == bank && po + 4 == offset && (po & 7) == 0 {
-                        state.ur_ptr[(dst - 1) as usize] = Some(PtrOrigin {
-                            bank,
-                            cbuf_offset: po,
-                            byte_offset: self.zero_u32,
-                        });
-                    }
-                }
-            } else if (dst as usize) + 1 < 63 && (offset & 7) == 0 {
-                if let Some((nb, no)) = state.ur_cbuf_lo[(dst + 1) as usize] {
-                    if nb == bank && offset + 4 == no {
-                        state.ur_ptr[dst as usize] = Some(PtrOrigin {
-                            bank,
-                            cbuf_offset: offset,
-                            byte_offset: self.zero_u32,
-                        });
-                    }
+        let (cbuf_lo, ptr_bank) = Self::cbuf_bank_mut(state, is_uniform);
+        let idx = dst as usize;
+        if idx >= cbuf_lo.len() {
+            return;
+        }
+        cbuf_lo[idx] = Some((bank, offset));
+        if (dst & 1) == 1 {
+            if let Some((pb, po)) = cbuf_lo[idx - 1] {
+                if pb == bank && po + 4 == offset && (po & 7) == 0 {
+                    ptr_bank[idx - 1] = Some(PtrOrigin {
+                        bank,
+                        cbuf_offset: po,
+                        byte_offset: self.zero_u32,
+                    });
                 }
             }
-        } else {
-            if (dst as usize) >= 255 {
-                return;
-            }
-            state.r_cbuf_lo[dst as usize] = Some((bank, offset));
-            if (dst & 1) == 1 {
-                if let Some((pb, po)) = state.r_cbuf_lo[(dst - 1) as usize] {
-                    if pb == bank && po + 4 == offset && (po & 7) == 0 {
-                        state.r_ptr[(dst - 1) as usize] = Some(PtrOrigin {
-                            bank,
-                            cbuf_offset: po,
-                            byte_offset: self.zero_u32,
-                        });
-                    }
-                }
-            } else if (dst as usize) + 1 < 255 && (offset & 7) == 0 {
-                if let Some((nb, no)) = state.r_cbuf_lo[(dst + 1) as usize] {
-                    if nb == bank && offset + 4 == no {
-                        state.r_ptr[dst as usize] = Some(PtrOrigin {
-                            bank,
-                            cbuf_offset: offset,
-                            byte_offset: self.zero_u32,
-                        });
-                    }
+        } else if idx + 1 < cbuf_lo.len() && (offset & 7) == 0 {
+            if let Some((nb, no)) = cbuf_lo[idx + 1] {
+                if nb == bank && offset + 4 == no {
+                    ptr_bank[idx] = Some(PtrOrigin {
+                        bank,
+                        cbuf_offset: offset,
+                        byte_offset: self.zero_u32,
+                    });
                 }
             }
         }
@@ -531,16 +539,40 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
-    fn eval_float_src(&mut self, blk: usize, state: &RegState, src: FloatSrc) -> ValueId {
-        let bits = self.eval_src(blk, state, src.op);
-        let mut f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: bits });
-        if src.abs {
-            f = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(f));
+    fn eval_f16_or_f32_src(
+        &mut self,
+        blk: usize,
+        state: &RegState,
+        src: SrcOperand,
+        is_f16: bool,
+        half_lane: u8,
+        abs: bool,
+        neg: bool,
+    ) -> ValueId {
+        let raw = self.eval_src(blk, state, src);
+        let mut f = if is_f16 {
+            self.info.uses_fp16 = true;
+            let shifted = if (half_lane & 1) != 0 {
+                let s16 = self.const_u32(blk, 16);
+                self.u32_op(blk, SsaOp::LShr(raw, s16))
+            } else {
+                raw
+            };
+            self.f32_op(blk, SsaOp::FConvertF16LoToF32(shifted))
+        } else {
+            self.bitcast_f32(blk, raw)
+        };
+        if abs {
+            f = self.f32_op(blk, SsaOp::FAbs(f));
         }
-        if src.neg {
-            f = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(f));
+        if neg {
+            f = self.f32_op(blk, SsaOp::FNeg(f));
         }
         f
+    }
+
+    fn eval_float_src(&mut self, blk: usize, state: &RegState, src: FloatSrc) -> ValueId {
+        self.eval_f16_or_f32_src(blk, state, src.op, false, 0, src.abs, src.neg)
     }
 
     #[allow(clippy::wrong_self_convention)]
@@ -597,16 +629,28 @@ impl<'a> SsaBuilder<'a> {
         self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMin, lo, one))
     }
 
-    fn combine_pred(&mut self, blk: usize, state: &RegState, base: ValueId, comb: BoolComb, accum: PredGuard) -> ValueId {
-        if accum.is_always_true() && comb == BoolComb::And {
+    fn combine_pred_any(
+        &mut self,
+        blk: usize,
+        state: &RegState,
+        is_uniform: bool,
+        base: ValueId,
+        comb: BoolComb,
+        accum: PredGuard,
+    ) -> ValueId {
+        if !is_uniform && accum.is_always_true() && comb == BoolComb::And {
             return base;
         }
-        let acc = self.read_pred(blk, state, accum);
+        let acc = self.read_pred_any(blk, state, is_uniform, accum);
         match comb {
-            BoolComb::And => self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(base, acc)),
-            BoolComb::Or => self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(base, acc)),
-            BoolComb::Xor => self.alloc_val(blk, ValType::Bool, SsaOp::BoolXor(base, acc)),
+            BoolComb::And => self.bool_op(blk, SsaOp::BoolAnd(base, acc)),
+            BoolComb::Or => self.bool_op(blk, SsaOp::BoolOr(base, acc)),
+            BoolComb::Xor => self.bool_op(blk, SsaOp::BoolXor(base, acc)),
         }
+    }
+
+    fn combine_pred(&mut self, blk: usize, state: &RegState, base: ValueId, comb: BoolComb, accum: PredGuard) -> ValueId {
+        self.combine_pred_any(blk, state, false, base, comb, accum)
     }
 
     fn maybe_mkw_workaround(&mut self, sm86_index: usize, blk: usize, state: &mut RegState) {
@@ -640,6 +684,51 @@ impl<'a> SsaBuilder<'a> {
             );
             let fixed = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(r4, mask));
             self.write_reg(state, 4, fixed, state.r_ptr[4]);
+        }
+    }
+
+    #[inline]
+    fn u32_op(&mut self, blk: usize, op: SsaOp) -> ValueId {
+        self.alloc_val(blk, ValType::U32, op)
+    }
+
+    #[inline]
+    fn f32_op(&mut self, blk: usize, op: SsaOp) -> ValueId {
+        self.alloc_val(blk, ValType::F32, op)
+    }
+
+    #[inline]
+    fn bool_op(&mut self, blk: usize, op: SsaOp) -> ValueId {
+        self.alloc_val(blk, ValType::Bool, op)
+    }
+
+    #[inline]
+    fn icmp(&mut self, blk: usize, cmp: IntCmp, signed: bool, a: ValueId, b: ValueId) -> ValueId {
+        self.bool_op(blk, SsaOp::IntCmp { cmp, signed, a, b })
+    }
+
+    #[inline]
+    fn select(&mut self, blk: usize, ty: ValType, cond: ValueId, t: ValueId, f: ValueId) -> ValueId {
+        self.alloc_val(blk, ty, SsaOp::Select { cond, t, f })
+    }
+
+    #[inline]
+    fn bitcast_f32(&mut self, blk: usize, val: ValueId) -> ValueId {
+        self.f32_op(blk, SsaOp::Bitcast { val, to: ValType::F32 })
+    }
+
+    #[inline]
+    fn const_f32(&mut self, blk: usize, val: f32) -> ValueId {
+        let bits = self.const_u32(blk, val.to_bits());
+        self.bitcast_f32(blk, bits)
+    }
+
+    #[inline]
+    fn fail(&self, insn: DecodedInsn, reason: &'static str) -> FallbackReason {
+        FallbackReason {
+            offset: (insn.index * 16) as u32,
+            opcode: insn.raw_opcode,
+            reason,
         }
     }
 
@@ -724,79 +813,76 @@ impl<'a> SsaBuilder<'a> {
                 state,
                 active,
             ),
-            CfgNode::Break { cond, extra_cond } => {
-                let Some(lt) = loop_targets else {
-                    return Err(FallbackReason {
-                        offset: 0,
-                        opcode: 0x947,
-                        reason: "loop break outside loop",
-                    });
-                };
-                let is_uncond = cond.is_always_true()
-                    && extra_cond.is_none_or(|e| e.is_always_true());
-                if is_uncond {
-                    self.blocks[*cur_blk].terminator = Terminator::Branch {
-                        target: lt.merge_blk,
-                    };
-                    lt.break_states.push((*cur_blk, state.clone()));
-                    *active = false;
-                } else {
-                    let c = self.eval_branch_cond(*cur_blk, state, *cond, *extra_cond);
-                    let break_blk = self.new_block();
-                    let fall_blk = self.new_block();
-                    self.blocks[*cur_blk].merge = MergeHint::Selection {
-                        merge_block: fall_blk,
-                    };
-                    self.blocks[*cur_blk].terminator = Terminator::BranchCond {
-                        cond: c,
-                        true_target: break_blk,
-                        false_target: fall_blk,
-                    };
-                    self.blocks[break_blk].terminator = Terminator::Branch {
-                        target: lt.merge_blk,
-                    };
-                    lt.break_states.push((break_blk, state.clone()));
-                    *cur_blk = fall_blk;
-                }
-                Ok(())
-            }
-            CfgNode::Continue { cond, extra_cond } => {
-                let Some(lt) = loop_targets else {
-                    return Err(FallbackReason {
-                        offset: 0,
-                        opcode: 0x947,
-                        reason: "loop continue outside loop",
-                    });
-                };
-                let is_uncond = cond.is_always_true()
-                    && extra_cond.is_none_or(|e| e.is_always_true());
-                if is_uncond {
-                    self.blocks[*cur_blk].terminator = Terminator::Branch {
-                        target: lt.continue_blk,
-                    };
-                    lt.continue_states.push((*cur_blk, state.clone()));
-                    *active = false;
-                } else {
-                    let c = self.eval_branch_cond(*cur_blk, state, *cond, *extra_cond);
-                    let cont_arm = self.new_block();
-                    let fall_blk = self.new_block();
-                    self.blocks[*cur_blk].merge = MergeHint::Selection {
-                        merge_block: fall_blk,
-                    };
-                    self.blocks[*cur_blk].terminator = Terminator::BranchCond {
-                        cond: c,
-                        true_target: cont_arm,
-                        false_target: fall_blk,
-                    };
-                    self.blocks[cont_arm].terminator = Terminator::Branch {
-                        target: lt.continue_blk,
-                    };
-                    lt.continue_states.push((cont_arm, state.clone()));
-                    *cur_blk = fall_blk;
-                }
-                Ok(())
-            }
+            CfgNode::Break { cond, extra_cond } => self.lower_loop_jump(
+                true,
+                *cond,
+                *extra_cond,
+                cur_blk,
+                state,
+                active,
+                loop_targets,
+            ),
+            CfgNode::Continue { cond, extra_cond } => self.lower_loop_jump(
+                false,
+                *cond,
+                *extra_cond,
+                cur_blk,
+                state,
+                active,
+                loop_targets,
+            ),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_loop_jump(
+        &mut self,
+        is_break: bool,
+        cond: PredGuard,
+        extra_cond: Option<PredGuard>,
+        cur_blk: &mut usize,
+        state: &RegState,
+        active: &mut bool,
+        loop_targets: Option<&mut LoopTargets>,
+    ) -> Result<(), FallbackReason> {
+        let Some(lt) = loop_targets else {
+            return Err(FallbackReason {
+                offset: 0,
+                opcode: 0x947,
+                reason: if is_break {
+                    "loop break outside loop"
+                } else {
+                    "loop continue outside loop"
+                },
+            });
+        };
+        let (target_blk, states) = if is_break {
+            (lt.merge_blk, &mut lt.break_states)
+        } else {
+            (lt.continue_blk, &mut lt.continue_states)
+        };
+        let is_uncond = cond.is_always_true() && extra_cond.is_none_or(|e| e.is_always_true());
+        if is_uncond {
+            self.blocks[*cur_blk].terminator = Terminator::Branch { target: target_blk };
+            states.push((*cur_blk, state.clone()));
+            *active = false;
+        } else {
+            let c = self.eval_branch_cond(*cur_blk, state, cond, extra_cond);
+            let arm_blk = self.new_block();
+            let fall_blk = self.new_block();
+            self.blocks[*cur_blk].merge = MergeHint::Selection {
+                merge_block: fall_blk,
+            };
+            self.blocks[*cur_blk].terminator = Terminator::BranchCond {
+                cond: c,
+                true_target: arm_blk,
+                false_target: fall_blk,
+            };
+            self.blocks[arm_blk].terminator = Terminator::Branch { target: target_blk };
+            states.push((arm_blk, state.clone()));
+            *cur_blk = fall_blk;
+        }
+        Ok(())
     }
 
     fn lower_range_node(
@@ -996,6 +1082,34 @@ impl<'a> SsaBuilder<'a> {
         Ok(())
     }
 
+    fn alloc_bank_phis(
+        &mut self,
+        header_blk: usize,
+        ty: ValType,
+        regs: &BTreeSet<u8>,
+        bank: &mut [ValueId],
+        mut ptrs: Option<(&mut [Option<PtrOrigin>], &mut Vec<(u8, ValueId, PtrOrigin)>)>,
+    ) -> Vec<(u8, ValueId, ValueId)> {
+        let mut out = Vec::with_capacity(regs.len());
+        for &reg in regs {
+            let phi = self.alloc_val(header_blk, ty, SsaOp::Phi(Vec::new()));
+            let init = bank[reg as usize];
+            bank[reg as usize] = phi;
+            out.push((reg, phi, init));
+            if let Some((ref mut ptr_bank, ref mut ptr_phis)) = ptrs {
+                if let Some(orig) = ptr_bank[reg as usize] {
+                    let ptr_phi = self.u32_op(header_blk, SsaOp::Phi(Vec::new()));
+                    ptr_bank[reg as usize] = Some(PtrOrigin {
+                        byte_offset: ptr_phi,
+                        ..orig
+                    });
+                    ptr_phis.push((reg, ptr_phi, orig));
+                }
+            }
+        }
+        out
+    }
+
     fn alloc_loop_phis(
         &mut self,
         header_blk: usize,
@@ -1003,47 +1117,57 @@ impl<'a> SsaBuilder<'a> {
         modified: &ModifiedSet,
     ) -> LoopPhis {
         let mut phis = LoopPhis::default();
-        for &reg in &modified.r {
-            let phi = self.alloc_val(header_blk, ValType::U32, SsaOp::Phi(Vec::new()));
-            let init = state.r[reg as usize];
-            state.r[reg as usize] = phi;
-            phis.r.push((reg, phi, init));
-            if let Some(orig) = state.r_ptr[reg as usize] {
-                let ptr_phi = self.alloc_val(header_blk, ValType::U32, SsaOp::Phi(Vec::new()));
-                state.r_ptr[reg as usize] = Some(PtrOrigin {
-                    byte_offset: ptr_phi,
-                    ..orig
-                });
-                phis.r_ptr.push((reg, ptr_phi, orig));
-            }
-        }
-        for &ur in &modified.ur {
-            let phi = self.alloc_val(header_blk, ValType::U32, SsaOp::Phi(Vec::new()));
-            let init = state.ur[ur as usize];
-            state.ur[ur as usize] = phi;
-            phis.ur.push((ur, phi, init));
-            if let Some(orig) = state.ur_ptr[ur as usize] {
-                let ptr_phi = self.alloc_val(header_blk, ValType::U32, SsaOp::Phi(Vec::new()));
-                state.ur_ptr[ur as usize] = Some(PtrOrigin {
-                    byte_offset: ptr_phi,
-                    ..orig
-                });
-                phis.ur_ptr.push((ur, ptr_phi, orig));
-            }
-        }
-        for &pr in &modified.p {
-            let phi = self.alloc_val(header_blk, ValType::Bool, SsaOp::Phi(Vec::new()));
-            let init = state.p[pr as usize];
-            state.p[pr as usize] = phi;
-            phis.p.push((pr, phi, init));
-        }
-        for &upr in &modified.up {
-            let phi = self.alloc_val(header_blk, ValType::Bool, SsaOp::Phi(Vec::new()));
-            let init = state.up[upr as usize];
-            state.up[upr as usize] = phi;
-            phis.up.push((upr, phi, init));
-        }
+        phis.r = self.alloc_bank_phis(
+            header_blk,
+            ValType::U32,
+            &modified.r,
+            &mut state.r,
+            Some((&mut state.r_ptr, &mut phis.r_ptr)),
+        );
+        phis.ur = self.alloc_bank_phis(
+            header_blk,
+            ValType::U32,
+            &modified.ur,
+            &mut state.ur,
+            Some((&mut state.ur_ptr, &mut phis.ur_ptr)),
+        );
+        phis.p = self.alloc_bank_phis(header_blk, ValType::Bool, &modified.p, &mut state.p, None);
+        phis.up = self.alloc_bank_phis(header_blk, ValType::Bool, &modified.up, &mut state.up, None);
         phis
+    }
+
+    fn patch_bank_phis(
+        header: &mut SsaBlock,
+        preheader: usize,
+        continue_blk: usize,
+        phis: Vec<(u8, ValueId, ValueId)>,
+        back_bank: Option<&[ValueId]>,
+    ) {
+        for (reg, phi_id, init) in phis {
+            let back = back_bank.map_or(init, |b| b[reg as usize]);
+            patch_phi(header, phi_id, vec![(preheader, init), (continue_blk, back)]);
+        }
+    }
+
+    fn patch_ptr_bank_phis(
+        header: &mut SsaBlock,
+        preheader: usize,
+        continue_blk: usize,
+        phis: Vec<(u8, ValueId, PtrOrigin)>,
+        back_bank: Option<&[Option<PtrOrigin>]>,
+    ) {
+        for (reg, phi_id, init_orig) in phis {
+            let back = back_bank.map_or(init_orig.byte_offset, |b| {
+                b[reg as usize]
+                    .expect("verified pointer provenance")
+                    .byte_offset
+            });
+            patch_phi(
+                header,
+                phi_id,
+                vec![(preheader, init_orig.byte_offset), (continue_blk, back)],
+            );
+        }
     }
 
     fn patch_loop_phis(
@@ -1055,109 +1179,61 @@ impl<'a> SsaBuilder<'a> {
         back_state: Option<&RegState>,
     ) {
         let header = &mut self.blocks[header_blk];
-        for (reg, phi_id, init) in phis.r {
-            let back = back_state.map_or(init, |s| s.r[reg as usize]);
-            patch_phi(header, phi_id, vec![(preheader, init), (continue_blk, back)]);
-        }
-        for (ur, phi_id, init) in phis.ur {
-            let back = back_state.map_or(init, |s| s.ur[ur as usize]);
-            patch_phi(header, phi_id, vec![(preheader, init), (continue_blk, back)]);
-        }
-        for (pr, phi_id, init) in phis.p {
-            let back = back_state.map_or(init, |s| s.p[pr as usize]);
-            patch_phi(header, phi_id, vec![(preheader, init), (continue_blk, back)]);
-        }
-        for (upr, phi_id, init) in phis.up {
-            let back = back_state.map_or(init, |s| s.up[upr as usize]);
-            patch_phi(header, phi_id, vec![(preheader, init), (continue_blk, back)]);
-        }
-        for (reg, phi_id, init_orig) in phis.r_ptr {
-            let back = back_state.map_or(init_orig.byte_offset, |s| {
-                s.r_ptr[reg as usize]
-                    .expect("verified pointer provenance")
-                    .byte_offset
-            });
-            patch_phi(
-                header,
-                phi_id,
-                vec![(preheader, init_orig.byte_offset), (continue_blk, back)],
-            );
-        }
-        for (ur, phi_id, init_orig) in phis.ur_ptr {
-            let back = back_state.map_or(init_orig.byte_offset, |s| {
-                s.ur_ptr[ur as usize]
-                    .expect("verified pointer provenance")
-                    .byte_offset
-            });
-            patch_phi(
-                header,
-                phi_id,
-                vec![(preheader, init_orig.byte_offset), (continue_blk, back)],
-            );
-        }
+        Self::patch_bank_phis(header, preheader, continue_blk, phis.r, back_state.map(|s| s.r.as_slice()));
+        Self::patch_bank_phis(header, preheader, continue_blk, phis.ur, back_state.map(|s| s.ur.as_slice()));
+        Self::patch_bank_phis(header, preheader, continue_blk, phis.p, back_state.map(|s| s.p.as_slice()));
+        Self::patch_bank_phis(header, preheader, continue_blk, phis.up, back_state.map(|s| s.up.as_slice()));
+        Self::patch_ptr_bank_phis(header, preheader, continue_blk, phis.r_ptr, back_state.map(|s| s.r_ptr.as_slice()));
+        Self::patch_ptr_bank_phis(header, preheader, continue_blk, phis.ur_ptr, back_state.map(|s| s.ur_ptr.as_slice()));
     }
 
-    fn merge_ptr_phi(
+    fn merge_value_bank(
         &mut self,
         merge_blk: usize,
-        lb: usize,
-        left: Option<PtrOrigin>,
-        rb: usize,
-        right: Option<PtrOrigin>,
-    ) -> Option<PtrOrigin> {
-        let (Some(l), Some(r)) = (left, right) else {
-            return None;
-        };
-        if l.bank != r.bank || l.cbuf_offset != r.cbuf_offset {
-            return None;
+        ty: ValType,
+        out: &mut [ValueId],
+        inputs: &[(usize, RegState)],
+        get: impl Fn(&RegState) -> &[ValueId],
+    ) {
+        let first_bank = get(&inputs[0].1);
+        for (i, slot) in out.iter_mut().enumerate() {
+            let first = first_bank[i];
+            if inputs.iter().any(|(_, s)| get(s)[i] != first) {
+                let entries = inputs.iter().map(|(b, s)| (*b, get(s)[i])).collect();
+                *slot = self.alloc_val(merge_blk, ty, SsaOp::Phi(entries));
+            }
         }
-        let byte_offset = if l.byte_offset == r.byte_offset {
-            l.byte_offset
-        } else {
-            self.alloc_val(
-                merge_blk,
-                ValType::U32,
-                SsaOp::Phi(vec![(lb, l.byte_offset), (rb, r.byte_offset)]),
-            )
-        };
-        Some(PtrOrigin {
-            bank: l.bank,
-            cbuf_offset: l.cbuf_offset,
-            byte_offset,
-        })
     }
 
-    fn select_ptr(
+    fn merge_ptr_bank(
         &mut self,
-        blk: usize,
-        cond: ValueId,
-        t_opt: Option<PtrOrigin>,
-        f_opt: Option<PtrOrigin>,
-    ) -> Option<PtrOrigin> {
-        let (Some(t), Some(f)) = (t_opt, f_opt) else {
-            return None;
-        };
-        if t.bank != f.bank || t.cbuf_offset != f.cbuf_offset {
-            return None;
+        merge_blk: usize,
+        out: &mut [Option<PtrOrigin>],
+        inputs: &[(usize, RegState)],
+        get: impl Fn(&RegState) -> &[Option<PtrOrigin>],
+    ) {
+        let first_bank = get(&inputs[0].1);
+        for (i, slot) in out.iter_mut().enumerate() {
+            let Some(orig) = first_bank[i] else {
+                *slot = None;
+                continue;
+            };
+            let same_origin = inputs
+                .iter()
+                .all(|(_, s)| get(s)[i].is_some_and(|p| p.bank == orig.bank && p.cbuf_offset == orig.cbuf_offset));
+            if !same_origin {
+                *slot = None;
+                continue;
+            }
+            if inputs.iter().any(|(_, s)| get(s)[i].unwrap().byte_offset != orig.byte_offset) {
+                let entries = inputs
+                    .iter()
+                    .map(|(b, s)| (*b, get(s)[i].unwrap().byte_offset))
+                    .collect();
+                let byte_offset = self.u32_op(merge_blk, SsaOp::Phi(entries));
+                *slot = Some(PtrOrigin { byte_offset, ..orig });
+            }
         }
-        let byte_offset = if t.byte_offset == f.byte_offset {
-            t.byte_offset
-        } else {
-            self.alloc_val(
-                blk,
-                ValType::U32,
-                SsaOp::Select {
-                    cond,
-                    t: t.byte_offset,
-                    f: f.byte_offset,
-                },
-            )
-        };
-        Some(PtrOrigin {
-            bank: t.bank,
-            cbuf_offset: t.cbuf_offset,
-            byte_offset,
-        })
     }
 
     fn merge_many_states(
@@ -1172,87 +1248,16 @@ impl<'a> SsaBuilder<'a> {
             self.blocks[merge_blk].terminator = Terminator::Unreachable;
             return;
         }
+        *out = inputs[0].1.clone();
         if inputs.len() == 1 {
-            *out = inputs[0].1.clone();
             return;
         }
-        let mut cur_blk_state = inputs[0].1.clone();
-        *out = cur_blk_state.clone();
-        for i in 0..255 {
-            let first = inputs[0].1.r[i];
-            if inputs.iter().any(|(_, s)| s.r[i] != first) {
-                let entries = inputs.iter().map(|(b, s)| (*b, s.r[i])).collect();
-                out.r[i] = self.alloc_val(merge_blk, ValType::U32, SsaOp::Phi(entries));
-            }
-            let first_ptr = inputs[0].1.r_ptr[i];
-            if let Some(orig) = first_ptr {
-                if inputs
-                    .iter()
-                    .all(|(_, s)| s.r_ptr[i].is_some_and(|p| p.bank == orig.bank && p.cbuf_offset == orig.cbuf_offset))
-                {
-                    if inputs
-                        .iter()
-                        .any(|(_, s)| s.r_ptr[i].unwrap().byte_offset != orig.byte_offset)
-                    {
-                        let entries = inputs
-                            .iter()
-                            .map(|(b, s)| (*b, s.r_ptr[i].unwrap().byte_offset))
-                            .collect();
-                        let byte_offset =
-                            self.alloc_val(merge_blk, ValType::U32, SsaOp::Phi(entries));
-                        out.r_ptr[i] = Some(PtrOrigin { byte_offset, ..orig });
-                    }
-                } else {
-                    out.r_ptr[i] = None;
-                }
-            } else {
-                out.r_ptr[i] = None;
-            }
-        }
-        for i in 0..63 {
-            let first = inputs[0].1.ur[i];
-            if inputs.iter().any(|(_, s)| s.ur[i] != first) {
-                let entries = inputs.iter().map(|(b, s)| (*b, s.ur[i])).collect();
-                out.ur[i] = self.alloc_val(merge_blk, ValType::U32, SsaOp::Phi(entries));
-            }
-            let first_ptr = inputs[0].1.ur_ptr[i];
-            if let Some(orig) = first_ptr {
-                if inputs
-                    .iter()
-                    .all(|(_, s)| s.ur_ptr[i].is_some_and(|p| p.bank == orig.bank && p.cbuf_offset == orig.cbuf_offset))
-                {
-                    if inputs
-                        .iter()
-                        .any(|(_, s)| s.ur_ptr[i].unwrap().byte_offset != orig.byte_offset)
-                    {
-                        let entries = inputs
-                            .iter()
-                            .map(|(b, s)| (*b, s.ur_ptr[i].unwrap().byte_offset))
-                            .collect();
-                        let byte_offset =
-                            self.alloc_val(merge_blk, ValType::U32, SsaOp::Phi(entries));
-                        out.ur_ptr[i] = Some(PtrOrigin { byte_offset, ..orig });
-                    }
-                } else {
-                    out.ur_ptr[i] = None;
-                }
-            } else {
-                out.ur_ptr[i] = None;
-            }
-        }
-        for i in 0..7 {
-            let first_p = inputs[0].1.p[i];
-            if inputs.iter().any(|(_, s)| s.p[i] != first_p) {
-                let entries = inputs.iter().map(|(b, s)| (*b, s.p[i])).collect();
-                out.p[i] = self.alloc_val(merge_blk, ValType::Bool, SsaOp::Phi(entries));
-            }
-            let first_up = inputs[0].1.up[i];
-            if inputs.iter().any(|(_, s)| s.up[i] != first_up) {
-                let entries = inputs.iter().map(|(b, s)| (*b, s.up[i])).collect();
-                out.up[i] = self.alloc_val(merge_blk, ValType::Bool, SsaOp::Phi(entries));
-            }
-        }
-        let _ = &mut cur_blk_state;
+        self.merge_value_bank(merge_blk, ValType::U32, &mut out.r, inputs, |s| &s.r);
+        self.merge_ptr_bank(merge_blk, &mut out.r_ptr, inputs, |s| &s.r_ptr);
+        self.merge_value_bank(merge_blk, ValType::U32, &mut out.ur, inputs, |s| &s.ur);
+        self.merge_ptr_bank(merge_blk, &mut out.ur_ptr, inputs, |s| &s.ur_ptr);
+        self.merge_value_bank(merge_blk, ValType::Bool, &mut out.p, inputs, |s| &s.p);
+        self.merge_value_bank(merge_blk, ValType::Bool, &mut out.up, inputs, |s| &s.up);
     }
 
     fn merge_states(
@@ -1263,55 +1268,14 @@ impl<'a> SsaBuilder<'a> {
         right: Option<(usize, &RegState)>,
         active: &mut bool,
     ) {
-        match (left, right) {
-            (None, None) => {
-                *active = false;
-                self.blocks[merge_blk].terminator = Terminator::Unreachable;
-            }
-            (Some((_, s)), None) | (None, Some((_, s))) => {
-                *out = s.clone();
-            }
-            (Some((lb, ls)), Some((rb, rs))) => {
-                *out = ls.clone();
-                for i in 0..255 {
-                    if ls.r[i] != rs.r[i] {
-                        out.r[i] = self.alloc_val(
-                            merge_blk,
-                            ValType::U32,
-                            SsaOp::Phi(vec![(lb, ls.r[i]), (rb, rs.r[i])]),
-                        );
-                    }
-                    out.r_ptr[i] = self.merge_ptr_phi(merge_blk, lb, ls.r_ptr[i], rb, rs.r_ptr[i]);
-                }
-                for i in 0..63 {
-                    if ls.ur[i] != rs.ur[i] {
-                        out.ur[i] = self.alloc_val(
-                            merge_blk,
-                            ValType::U32,
-                            SsaOp::Phi(vec![(lb, ls.ur[i]), (rb, rs.ur[i])]),
-                        );
-                    }
-                    out.ur_ptr[i] =
-                        self.merge_ptr_phi(merge_blk, lb, ls.ur_ptr[i], rb, rs.ur_ptr[i]);
-                }
-                for i in 0..7 {
-                    if ls.p[i] != rs.p[i] {
-                        out.p[i] = self.alloc_val(
-                            merge_blk,
-                            ValType::Bool,
-                            SsaOp::Phi(vec![(lb, ls.p[i]), (rb, rs.p[i])]),
-                        );
-                    }
-                    if ls.up[i] != rs.up[i] {
-                        out.up[i] = self.alloc_val(
-                            merge_blk,
-                            ValType::Bool,
-                            SsaOp::Phi(vec![(lb, ls.up[i]), (rb, rs.up[i])]),
-                        );
-                    }
-                }
-            }
+        let mut inputs = Vec::with_capacity(2);
+        if let Some((b, s)) = left {
+            inputs.push((b, s.clone()));
         }
+        if let Some((b, s)) = right {
+            inputs.push((b, s.clone()));
+        }
+        self.merge_many_states(merge_blk, out, &inputs, active);
     }
 
     fn lower_single_insn(
@@ -1417,59 +1381,50 @@ impl<'a> SsaBuilder<'a> {
             let cond = self.read_pred(*cur_blk, state, insn.guard);
             let prev = state.clone();
             self.lower_unpredicated_op(insn, *cur_blk, state)?;
-            for i in 0..255 {
-                if state.r[i] != prev.r[i] {
-                    state.r[i] = self.alloc_val(
-                        *cur_blk,
-                        ValType::U32,
-                        SsaOp::Select {
-                            cond,
-                            t: state.r[i],
-                            f: prev.r[i],
-                        },
-                    );
-                }
-                state.r_ptr[i] = self.select_ptr(*cur_blk, cond, state.r_ptr[i], prev.r_ptr[i]);
-            }
-            for i in 0..63 {
-                if state.ur[i] != prev.ur[i] {
-                    state.ur[i] = self.alloc_val(
-                        *cur_blk,
-                        ValType::U32,
-                        SsaOp::Select {
-                            cond,
-                            t: state.ur[i],
-                            f: prev.ur[i],
-                        },
-                    );
-                }
-                state.ur_ptr[i] = self.select_ptr(*cur_blk, cond, state.ur_ptr[i], prev.ur_ptr[i]);
-            }
-            for i in 0..7 {
-                if state.p[i] != prev.p[i] {
-                    state.p[i] = self.alloc_val(
-                        *cur_blk,
-                        ValType::Bool,
-                        SsaOp::Select {
-                            cond,
-                            t: state.p[i],
-                            f: prev.p[i],
-                        },
-                    );
-                }
-                if state.up[i] != prev.up[i] {
-                    state.up[i] = self.alloc_val(
-                        *cur_blk,
-                        ValType::Bool,
-                        SsaOp::Select {
-                            cond,
-                            t: state.up[i],
-                            f: prev.up[i],
-                        },
-                    );
-                }
-            }
+            self.select_bank(*cur_blk, cond, ValType::U32, &mut state.r, &prev.r);
+            self.select_ptr_bank(*cur_blk, cond, &mut state.r_ptr, &prev.r_ptr);
+            self.select_bank(*cur_blk, cond, ValType::U32, &mut state.ur, &prev.ur);
+            self.select_ptr_bank(*cur_blk, cond, &mut state.ur_ptr, &prev.ur_ptr);
+            self.select_bank(*cur_blk, cond, ValType::Bool, &mut state.p, &prev.p);
+            self.select_bank(*cur_blk, cond, ValType::Bool, &mut state.up, &prev.up);
             Ok(())
+        }
+    }
+
+    fn select_bank(
+        &mut self,
+        blk: usize,
+        cond: ValueId,
+        ty: ValType,
+        cur: &mut [ValueId],
+        prev: &[ValueId],
+    ) {
+        for (c, &p) in cur.iter_mut().zip(prev.iter()) {
+            if *c != p {
+                *c = self.select(blk, ty, cond, *c, p);
+            }
+        }
+    }
+
+    fn select_ptr_bank(
+        &mut self,
+        blk: usize,
+        cond: ValueId,
+        cur: &mut [Option<PtrOrigin>],
+        prev: &[Option<PtrOrigin>],
+    ) {
+        for (c, &p) in cur.iter_mut().zip(prev.iter()) {
+            *c = match (*c, p) {
+                (Some(t), Some(f)) if t.bank == f.bank && t.cbuf_offset == f.cbuf_offset => {
+                    let byte_offset = if t.byte_offset == f.byte_offset {
+                        t.byte_offset
+                    } else {
+                        self.select(blk, ValType::U32, cond, t.byte_offset, f.byte_offset)
+                    };
+                    Some(PtrOrigin { byte_offset, ..t })
+                }
+                _ => None,
+            };
         }
     }
 
@@ -1479,152 +1434,44 @@ impl<'a> SsaBuilder<'a> {
         blk: usize,
         state: &mut RegState,
     ) -> Result<(), FallbackReason> {
-        match insn.op {
-            DecodedOp::Nop | DecodedOp::Exit | DecodedOp::Bra { .. } => Ok(()),
-            DecodedOp::Mov { .. }
-            | DecodedOp::Umov { .. }
-            | DecodedOp::Sel { .. }
-            | DecodedOp::Cs2rZero { .. }
-            | DecodedOp::S2r { .. }
-            | DecodedOp::S2ur { .. }
-            | DecodedOp::R2ur { .. } => self.lower_move_or_special_op(insn, blk, state),
-            DecodedOp::Iadd3 { .. }
-            | DecodedOp::Uiadd3 { .. }
-            | DecodedOp::Imad { .. }
-            | DecodedOp::Uimad { .. }
-            | DecodedOp::Lea { .. }
-            | DecodedOp::Ulea { .. }
-            | DecodedOp::Lop3 { .. }
-            | DecodedOp::Ulop3 { .. }
-            | DecodedOp::Shf { .. }
-            | DecodedOp::Ushf { .. }
-            | DecodedOp::Isetp { .. }
-            | DecodedOp::Uisetp { .. }
-            | DecodedOp::Plop3 { .. }
-            | DecodedOp::Uplop3 { .. }
-            | DecodedOp::P2r { .. }
-            | DecodedOp::R2p { .. }
-            | DecodedOp::Up2ur { .. }
-            | DecodedOp::Usel { .. }
-            | DecodedOp::Idp2a { .. }
-            | DecodedOp::Imnmx { .. }
-            | DecodedOp::Iabs { .. }
-            | DecodedOp::Popc { .. }
-            | DecodedOp::Upopc { .. }
-            | DecodedOp::Brev { .. }
-            | DecodedOp::Ubrev { .. }
-            | DecodedOp::Flo { .. }
-            | DecodedOp::Uflo { .. }
-            | DecodedOp::Sgxt { .. }
-            | DecodedOp::Prmt { .. } => self.lower_int_op(insn, blk, state),
-            DecodedOp::Fadd { .. }
-            | DecodedOp::Fmul { .. }
-            | DecodedOp::Ffma { .. }
-            | DecodedOp::Fmnmx { .. }
-            | DecodedOp::Fsel { .. }
-            | DecodedOp::Fsetp { .. }
-            | DecodedOp::Frnd { .. }
-            | DecodedOp::Fset { .. }
-            | DecodedOp::Mufu { .. }
-            | DecodedOp::I2f { .. }
-            | DecodedOp::F2i { .. }
-            | DecodedOp::F2f { .. }
-            | DecodedOp::Hadd2 { .. }
-            | DecodedOp::Hmul2 { .. }
-            | DecodedOp::Hfma2 { .. }
-            | DecodedOp::F2fp { .. }
-            | DecodedOp::I2fp { .. }
-            | DecodedOp::Hmnmx2 { .. }
-            | DecodedOp::Hset2 { .. }
-            | DecodedOp::Hsetp2 { .. } => self.lower_float_op(insn, blk, state),
-            DecodedOp::Ldc { .. }
-            | DecodedOp::Uldc { .. }
-            | DecodedOp::Ldg { .. }
-            | DecodedOp::Stg { .. }
-            | DecodedOp::Lds { .. }
-            | DecodedOp::Sts { .. }
-            | DecodedOp::Ldl { .. }
-            | DecodedOp::Stl { .. }
-            | DecodedOp::Atoms { .. }
-            | DecodedOp::AtomsCas { .. }
-            | DecodedOp::Atomg { .. }
-            | DecodedOp::Red { .. }
-            | DecodedOp::Ldgsts { .. } => self.lower_memory_op(insn, blk, state),
-            DecodedOp::Shfl { .. }
-            | DecodedOp::Vote { .. }
-            | DecodedOp::BarSync { .. }
-            | DecodedOp::Membar { .. }
-            | DecodedOp::Hmma { .. }
-            | DecodedOp::Movm { .. }
-            | DecodedOp::Ldsm { .. } => self.lower_subgroup_or_sync_op(insn, blk, state),
-            DecodedOp::Tex { .. }
-            | DecodedOp::Tld { .. }
-            | DecodedOp::Tld4 { .. }
-            | DecodedOp::Txq { .. }
-            | DecodedOp::Suld { .. }
-            | DecodedOp::Sust { .. } => self.lower_tex_surface_op(insn, blk, state),
-            DecodedOp::Unsupported { raw_opcode, reason } => Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: raw_opcode,
-                reason,
-            }),
-        }
-    }
-
-    fn lower_move_or_special_op(
-        &mut self,
-        insn: DecodedInsn,
-        blk: usize,
-        state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
         let off = (insn.index * 16) as u32;
         match insn.op {
-            DecodedOp::Mov { dst, src } => {
+            DecodedOp::Nop | DecodedOp::Exit | DecodedOp::Bra { .. } => Ok(()),
+            DecodedOp::Mov { dst, src } | DecodedOp::Umov { dst_ur: dst, src } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Umov { .. });
                 let v = self.eval_src(blk, state, src);
                 let ptr = self.src_ptr(state, src);
-                self.write_reg(state, dst, v, ptr);
+                self.write_dst(state, is_uniform, dst, v, ptr);
                 if let SrcOperand::Cbuf(cbuf) = src {
                     self.record_cbuf_pair_ptr(
                         state,
                         dst,
-                        false,
+                        is_uniform,
                         u32::from(cbuf.bank),
                         u32::from(cbuf.offset),
                     );
                 }
+                Ok(())
             }
-            DecodedOp::Umov { dst_ur, src } => {
-                let v = self.eval_src(blk, state, src);
-                let ptr = self.src_ptr(state, src);
-                self.write_ureg(state, dst_ur, v, ptr);
-                if let SrcOperand::Cbuf(cbuf) = src {
-                    self.record_cbuf_pair_ptr(
-                        state,
-                        dst_ur,
-                        true,
-                        u32::from(cbuf.bank),
-                        u32::from(cbuf.offset),
-                    );
-                }
-            }
-            DecodedOp::Sel { dst, a, b, pred } => {
-                let cond = self.read_pred(blk, state, pred);
+            DecodedOp::Sel { dst, a, b, pred } | DecodedOp::Usel { dst_ur: dst, a, b, pred } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Usel { .. });
+                let cond = self.read_pred_any(blk, state, is_uniform, pred);
                 let va = self.eval_src(blk, state, a);
                 let vb = self.eval_src(blk, state, b);
-                let v = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond, t: va, f: vb });
-                self.write_reg(state, dst, v, None);
+                let v = self.select(blk, ValType::U32, cond, va, vb);
+                self.write_dst(state, is_uniform, dst, v, None);
+                Ok(())
             }
             DecodedOp::Cs2rZero { dst } => {
                 self.write_reg(state, dst, self.zero_u32, None);
                 self.write_reg(state, dst.saturating_add(1), self.zero_u32, None);
+                Ok(())
             }
-            DecodedOp::S2r { dst, special } => {
+            DecodedOp::S2r { dst, special } | DecodedOp::S2ur { dst_ur: dst, special } => {
+                let is_uniform = matches!(insn.op, DecodedOp::S2ur { .. });
                 let v = self.lower_special(blk, special, off, insn.raw_opcode)?;
-                self.write_reg(state, dst, v, None);
-            }
-            DecodedOp::S2ur { dst_ur, special } => {
-                let v = self.lower_special(blk, special, off, insn.raw_opcode)?;
-                self.write_ureg(state, dst_ur, v, None);
+                self.write_dst(state, is_uniform, dst, v, None);
+                Ok(())
             }
             DecodedOp::R2ur { dst_ur, src } => {
                 let v = self.read_reg(state, src);
@@ -1634,155 +1481,444 @@ impl<'a> SsaBuilder<'a> {
                     None
                 };
                 self.write_ureg(state, dst_ur, v, ptr);
+                Ok(())
             }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn lower_int_op(
-        &mut self,
-        insn: DecodedInsn,
-        blk: usize,
-        state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
-        match insn.op {
-            DecodedOp::Iadd3 { .. } => self.lower_iadd3(blk, state, insn.op),
-            DecodedOp::Uiadd3 { .. } => self.lower_uiadd3(blk, state, insn.op),
-            DecodedOp::Imad { .. } | DecodedOp::Uimad { .. } => return self.lower_imad_op(insn, blk, state),
-            DecodedOp::Lea { .. } => self.lower_lea(blk, state, insn.op),
-            DecodedOp::Ulea { .. } => return self.lower_ulea(insn, blk, state),
-            DecodedOp::Lop3 { .. }
-            | DecodedOp::Ulop3 { .. }
-            | DecodedOp::Shf { .. }
-            | DecodedOp::Ushf { .. }
-            | DecodedOp::Isetp { .. }
-            | DecodedOp::Uisetp { .. }
-            | DecodedOp::Plop3 { .. }
-            | DecodedOp::Uplop3 { .. }
-            | DecodedOp::P2r { .. }
-            | DecodedOp::R2p { .. }
-            | DecodedOp::Up2ur { .. } => self.lower_logic_shift_cmp_op(blk, state, insn.op),
-            DecodedOp::Usel { dst_ur, a, b, pred } => {
-                let cond = self.read_upred(blk, state, pred);
+            DecodedOp::Iadd3 {
+                dst,
+                a,
+                b,
+                c,
+                neg_a,
+                neg_b,
+                neg_c,
+                x_mode,
+                carry_in0,
+                carry_in1,
+                carry_out0,
+                carry_out1,
+            } => {
+                self.lower_iadd3_any(
+                    blk,
+                    state,
+                    false,
+                    dst,
+                    a,
+                    b,
+                    c,
+                    neg_a,
+                    neg_b,
+                    neg_c,
+                    x_mode,
+                    [carry_in0, carry_in1],
+                    carry_out0,
+                    carry_out1,
+                );
+                Ok(())
+            }
+            DecodedOp::Uiadd3 {
+                dst_ur,
+                a,
+                b,
+                c,
+                neg_a,
+                neg_b,
+                x_mode,
+                carry_in,
+                carry_out,
+            } => {
+                self.lower_iadd3_any(
+                    blk,
+                    state,
+                    true,
+                    dst_ur,
+                    a,
+                    b,
+                    c,
+                    neg_a,
+                    neg_b,
+                    false,
+                    x_mode,
+                    [carry_in, 15],
+                    carry_out,
+                    7,
+                );
+                Ok(())
+            }
+            DecodedOp::Imad {
+                dst,
+                a,
+                b,
+                c,
+                neg_c,
+                signed,
+                hi,
+                wide,
+                x_mode,
+                carry_in,
+                carry_out,
+            } => {
+                if x_mode || !carry_in.is_always_true() || carry_out < 7 {
+                    return Err(self.fail(insn, "IMAD carry-in/carry-out unimplemented in direct SSA"));
+                }
+                self.lower_imad_any(insn, blk, state, false, dst, a, b, c, neg_c, signed, hi, wide)
+            }
+            DecodedOp::Uimad { dst_ur, a, b, c, neg_c, signed, wide } => {
+                self.lower_imad_any(insn, blk, state, true, dst_ur, a, b, c, neg_c, signed, false, wide)
+            }
+            DecodedOp::Lea { dst, a, b, c_hi, scale, hi, neg_b, x_mode: _, carry_out } => {
+                self.lower_lea_any(blk, state, false, dst, a, b, Some(c_hi), scale, hi, neg_b, carry_out);
+                Ok(())
+            }
+            DecodedOp::Ulea { dst_ur, a, b, scale, hi, neg_b } => {
+                self.lower_lea_any(blk, state, true, dst_ur, a, b, None, scale, hi, neg_b, 7);
+                Ok(())
+            }
+            DecodedOp::Lop3 { dst, a, b, c, lut, pred_out }
+            | DecodedOp::Ulop3 { dst_ur: dst, a, b, c, lut, pred_out } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Ulop3 { .. });
                 let va = self.eval_src(blk, state, a);
                 let vb = self.eval_src(blk, state, b);
-                let v = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond, t: va, f: vb });
-                self.write_ureg(state, dst_ur, v, None);
+                let vc = self.eval_src(blk, state, c);
+                let res = self.lower_lop3_lut(blk, va, vb, vc, lut);
+                self.write_dst(state, is_uniform, dst, res, None);
+                let nz = self.icmp(blk, IntCmp::Ne, false, res, self.zero_u32);
+                self.write_pred(state, is_uniform, pred_out, nz);
+                Ok(())
+            }
+            DecodedOp::Shf { dst, a, shift, c, right, hi, signed, wrap }
+            | DecodedOp::Ushf { dst_ur: dst, a, shift, c, right, hi, signed, wrap } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Ushf { .. });
+                let va = self.eval_src(blk, state, a);
+                let vsh = self.eval_src(blk, state, shift);
+                let vc = self.eval_src(blk, state, c);
+                let res = self.lower_shf(blk, va, vsh, vc, right, hi, signed, wrap);
+                self.write_dst(state, is_uniform, dst, res, None);
+                Ok(())
+            }
+            DecodedOp::Isetp { dst_p, dst_q, a, b, cmp, signed, comb, accum, extended, low_pred } => {
+                self.lower_isetp_any(blk, state, false, dst_p, dst_q, a, b, cmp, signed, comb, accum, extended, low_pred);
+                Ok(())
+            }
+            DecodedOp::Uisetp { dst_up, a, b, cmp, signed, comb, accum, extended, low_pred } => {
+                self.lower_isetp_any(blk, state, true, dst_up, 7, a, b, cmp, signed, comb, accum, extended, low_pred);
+                Ok(())
+            }
+            DecodedOp::Plop3 { dst_p0, dst_p1, p0, p1, p2, p2_uniform, lut0, lut1 } => {
+                self.lower_plop3_any(blk, state, false, dst_p0, dst_p1, p0, p1, p2, p2_uniform, lut0, lut1);
+                Ok(())
+            }
+            DecodedOp::Uplop3 { dst_up, up0, up1, up2, lut } => {
+                self.lower_plop3_any(blk, state, true, dst_up, 7, up0, up1, up2, true, lut, 0);
+                Ok(())
+            }
+            DecodedOp::P2r { dst, src, mask, byte_lane } => {
+                self.lower_p2r_any(blk, state, false, dst, Some(src), mask, byte_lane);
+                Ok(())
+            }
+            DecodedOp::Up2ur { dst_ur, mask } => {
+                self.lower_p2r_any(blk, state, true, dst_ur, None, mask, 0);
+                Ok(())
+            }
+            DecodedOp::R2p { src, mask, byte_lane } => {
+                let v = self.read_reg(state, src);
+                let shift = u32::from(byte_lane) * 8;
+                for bit in 0..7u8 {
+                    if (mask & (1 << bit)) == 0 {
+                        continue;
+                    }
+                    let bm = self.const_u32(blk, 1u32 << (shift + u32::from(bit)));
+                    let masked = self.u32_op(blk, SsaOp::BitAnd(v, bm));
+                    state.p[bit as usize] = self.icmp(blk, IntCmp::Ne, false, masked, self.zero_u32);
+                }
+                Ok(())
             }
             DecodedOp::Idp2a { dst, a, b, c, signed } => {
                 let va = self.read_reg(state, a);
                 let vb = self.read_reg(state, b);
-                let vc = self.read_reg(state, c);
-                let mut acc = vc;
+                let mut acc = self.read_reg(state, c);
                 for lane in 0..2u32 {
                     let off_b = lane * 8;
-                    let ea = if signed {
-                        self.alloc_val(blk, ValType::U32, SsaOp::SBitFieldExtract { val: va, offset: off_b, count: 8 })
-                    } else {
-                        self.alloc_val(blk, ValType::U32, SsaOp::UBitFieldExtract { val: va, offset: off_b, count: 8 })
-                    };
-                    let eb = if signed {
-                        self.alloc_val(blk, ValType::U32, SsaOp::SBitFieldExtract { val: vb, offset: off_b, count: 8 })
-                    } else {
-                        self.alloc_val(blk, ValType::U32, SsaOp::UBitFieldExtract { val: vb, offset: off_b, count: 8 })
-                    };
-                    let prod = self.alloc_val(blk, ValType::U32, SsaOp::IMul(ea, eb));
-                    acc = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(acc, prod));
+                    let ea = self.extract_bits(blk, va, off_b, 8, signed);
+                    let eb = self.extract_bits(blk, vb, off_b, 8, signed);
+                    let prod = self.u32_op(blk, SsaOp::IMul(ea, eb));
+                    acc = self.u32_op(blk, SsaOp::IAdd(acc, prod));
                 }
                 self.write_reg(state, dst, acc, None);
+                Ok(())
             }
             DecodedOp::Imnmx { dst, a, b, pred_min, signed } => {
                 let va = self.eval_src(blk, state, a);
                 let vb = self.eval_src(blk, state, b);
                 let use_min = self.read_pred(blk, state, pred_min);
-                let min_v = self.alloc_val(blk, ValType::U32, SsaOp::Glsl2(if signed { GlslOp::SMin } else { GlslOp::UMin }, va, vb));
-                let max_v = self.alloc_val(blk, ValType::U32, SsaOp::Glsl2(if signed { GlslOp::SMax } else { GlslOp::UMax }, va, vb));
-                let res = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: use_min, t: min_v, f: max_v });
+                let min_v = self.u32_op(blk, SsaOp::Glsl2(if signed { GlslOp::SMin } else { GlslOp::UMin }, va, vb));
+                let max_v = self.u32_op(blk, SsaOp::Glsl2(if signed { GlslOp::SMax } else { GlslOp::UMax }, va, vb));
+                let res = self.select(blk, ValType::U32, use_min, min_v, max_v);
                 self.write_reg(state, dst, res, None);
+                Ok(())
             }
             DecodedOp::Iabs { dst, src } => {
                 let v = self.eval_src(blk, state, src);
-                let abs_v = self.alloc_val(blk, ValType::U32, SsaOp::Glsl1(GlslOp::SAbs, v));
+                let abs_v = self.u32_op(blk, SsaOp::Glsl1(GlslOp::SAbs, v));
                 self.write_reg(state, dst, abs_v, None);
+                Ok(())
             }
-            DecodedOp::Popc { dst, src, inv } => {
+            DecodedOp::Popc { dst, src, inv } | DecodedOp::Upopc { dst_ur: dst, src, inv } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Upopc { .. });
                 let mut v = self.eval_src(blk, state, src);
                 if inv {
-                    v = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(v));
+                    v = self.u32_op(blk, SsaOp::BitNot(v));
                 }
-                let bc = self.alloc_val(blk, ValType::U32, SsaOp::BitCount(v));
-                self.write_reg(state, dst, bc, None);
+                let bc = self.u32_op(blk, SsaOp::BitCount(v));
+                self.write_dst(state, is_uniform, dst, bc, None);
+                Ok(())
             }
-            DecodedOp::Upopc { dst_ur, src, inv } => {
+            DecodedOp::Brev { dst, src } | DecodedOp::Ubrev { dst_ur: dst, src } => {
+                let is_uniform = matches!(insn.op, DecodedOp::Ubrev { .. });
+                let v = self.eval_src(blk, state, src);
+                let br = self.u32_op(blk, SsaOp::BitReverse(v));
+                self.write_dst(state, is_uniform, dst, br, None);
+                Ok(())
+            }
+            DecodedOp::Flo { dst, src, signed, inv, shamt } => {
                 let mut v = self.eval_src(blk, state, src);
                 if inv {
-                    v = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(v));
+                    v = self.u32_op(blk, SsaOp::BitNot(v));
                 }
-                let bc = self.alloc_val(blk, ValType::U32, SsaOp::BitCount(v));
-                self.write_ureg(state, dst_ur, bc, None);
+                let res = self.compute_flo_val(blk, v, signed, shamt);
+                self.write_reg(state, dst, res, None);
+                Ok(())
             }
-            DecodedOp::Brev { dst, src } => {
+            DecodedOp::Uflo { dst_ur, src, shamt } => {
                 let v = self.eval_src(blk, state, src);
-                let br = self.alloc_val(blk, ValType::U32, SsaOp::BitReverse(v));
-                self.write_reg(state, dst, br, None);
+                let res = self.compute_flo_val(blk, v, false, shamt);
+                self.write_ureg(state, dst_ur, res, None);
+                Ok(())
             }
-            DecodedOp::Ubrev { dst_ur, src } => {
-                let v = self.eval_src(blk, state, src);
-                let br = self.alloc_val(blk, ValType::U32, SsaOp::BitReverse(v));
-                self.write_ureg(state, dst_ur, br, None);
-            }
-            DecodedOp::Flo { .. } | DecodedOp::Uflo { .. } => self.lower_flo_op(blk, state, insn.op),
             DecodedOp::Sgxt { dst, src, width, signed } => {
                 let v = self.eval_src(blk, state, src);
                 let res = if width == 0 {
                     self.zero_u32
                 } else if width >= 32 {
                     v
-                } else if signed {
-                    self.alloc_val(blk, ValType::U32, SsaOp::SBitFieldExtract { val: v, offset: 0, count: width })
                 } else {
-                    self.alloc_val(blk, ValType::U32, SsaOp::UBitFieldExtract { val: v, offset: 0, count: width })
+                    self.extract_bits(blk, v, 0, width, signed)
                 };
                 self.write_reg(state, dst, res, None);
+                Ok(())
             }
-            DecodedOp::Prmt { dst, a, sel, c } => self.lower_prmt(blk, state, dst, a, sel, c),
-            _ => {}
+            DecodedOp::Prmt { dst, a, sel, c } => {
+                self.lower_prmt(blk, state, dst, a, sel, c);
+                Ok(())
+            }
+            DecodedOp::Fadd { dst, a, b, sat } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let f = self.f32_op(blk, SsaOp::FAdd(fa, fb));
+                self.write_f32_reg(blk, state, dst, f, sat);
+                Ok(())
+            }
+            DecodedOp::Fmul { dst, a, b, sat, scale } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let mut f = self.f32_op(blk, SsaOp::FMul(fa, fb));
+                let scale_factor = match scale {
+                    1 => Some(0.125f32),
+                    2 => Some(0.25f32),
+                    3 => Some(0.5f32),
+                    5 => Some(2.0f32),
+                    6 => Some(4.0f32),
+                    7 => Some(8.0f32),
+                    _ => None,
+                };
+                if let Some(sf) = scale_factor {
+                    let s_val = self.const_f32(blk, sf);
+                    f = self.f32_op(blk, SsaOp::FMul(f, s_val));
+                }
+                self.write_f32_reg(blk, state, dst, f, sat);
+                Ok(())
+            }
+            DecodedOp::Ffma { dst, a, b, c, sat } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let fc = self.eval_float_src(blk, state, c);
+                let prod = self.f32_op(blk, SsaOp::FMul(fa, fb));
+                let f = self.f32_op(blk, SsaOp::FAdd(prod, fc));
+                self.write_f32_reg(blk, state, dst, f, sat);
+                Ok(())
+            }
+            DecodedOp::Fmnmx { dst, a, b, pred_min } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let use_min = self.read_pred(blk, state, pred_min);
+                let min_v = self.f32_op(blk, SsaOp::Glsl2(GlslOp::FMin, fa, fb));
+                let max_v = self.f32_op(blk, SsaOp::Glsl2(GlslOp::FMax, fa, fb));
+                let min_u = self.to_u32_bits(blk, min_v);
+                let max_u = self.to_u32_bits(blk, max_v);
+                let sel = self.select(blk, ValType::U32, use_min, min_u, max_u);
+                self.write_reg(state, dst, sel, None);
+                Ok(())
+            }
+            DecodedOp::Fsel { dst, a, b, pred } => {
+                let cond = self.read_pred(blk, state, pred);
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let ua = self.to_u32_bits(blk, fa);
+                let ub = self.to_u32_bits(blk, fb);
+                let v = self.select(blk, ValType::U32, cond, ua, ub);
+                self.write_reg(state, dst, v, None);
+                Ok(())
+            }
+            DecodedOp::Fsetp { dst_p, dst_q, a, b, cmp, comb, accum } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let c_val = self.bool_op(blk, SsaOp::FSet { cmp, a: fa, b: fb });
+                let p_val = self.combine_pred(blk, state, c_val, comb, accum);
+                let nc_val = self.bool_op(blk, SsaOp::BoolNot(c_val));
+                let q_val = self.combine_pred(blk, state, nc_val, comb, accum);
+                self.write_pred(state, false, dst_p, p_val);
+                self.write_pred(state, false, dst_q, q_val);
+                Ok(())
+            }
+            DecodedOp::Frnd { dst, src, round_mode, sat } => {
+                let f = self.eval_float_src(blk, state, src);
+                let gl = match round_mode {
+                    0 => GlslOp::RoundEven,
+                    1 => GlslOp::Floor,
+                    2 => GlslOp::Ceil,
+                    _ => GlslOp::Trunc,
+                };
+                let r = self.f32_op(blk, SsaOp::Glsl1(gl, f));
+                self.write_f32_reg(blk, state, dst, r, sat);
+                Ok(())
+            }
+            DecodedOp::Fset { dst, a, b, cmp, logic, accum, bool_float } => {
+                let fa = self.eval_float_src(blk, state, a);
+                let fb = self.eval_float_src(blk, state, b);
+                let c_val = self.bool_op(blk, SsaOp::FSet { cmp, a: fa, b: fb });
+                let p_val = self.combine_pred(blk, state, c_val, logic, accum);
+                let t_val = self.const_u32(blk, if bool_float { 1.0f32.to_bits() } else { u32::MAX });
+                let res = self.select(blk, ValType::U32, p_val, t_val, self.zero_u32);
+                self.write_reg(state, dst, res, None);
+                Ok(())
+            }
+            DecodedOp::Mufu { dst, src, op, abs, neg, sat, half, half_lane } => {
+                self.lower_mufu(insn, blk, state, dst, src, op, abs, neg, sat, half, half_lane)
+            }
+            DecodedOp::I2f { dst, src, src_signed, src_bits, byte_lane, dst_f16, abs } => {
+                self.lower_i2f(insn, blk, state, dst, src, src_signed, src_bits, byte_lane, dst_f16, abs)
+            }
+            DecodedOp::F2i { dst, src, dst_signed, dst_bits, src_f16, half_lane, abs, neg, round_mode } => {
+                self.lower_f2i(insn, blk, state, dst, src, dst_signed, dst_bits, src_f16, half_lane, abs, neg, round_mode)
+            }
+            DecodedOp::F2f { dst, src, src_bits, dst_bits, half_lane, sat, abs, neg } => {
+                self.lower_f2f(insn, blk, state, dst, src, src_bits, dst_bits, half_lane, sat, abs, neg)
+            }
+            DecodedOp::Hadd2 { .. }
+            | DecodedOp::Hmul2 { .. }
+            | DecodedOp::Hfma2 { .. }
+            | DecodedOp::F2fp { .. }
+            | DecodedOp::I2fp { .. }
+            | DecodedOp::Hmnmx2 { .. }
+            | DecodedOp::Hset2 { .. }
+            | DecodedOp::Hsetp2 { .. } => self.lower_half_op(insn, blk, state),
+            DecodedOp::Ldc { dst, bank, offset, index_reg, width } => {
+                self.lower_ldc(blk, state, dst, false, bank, offset, index_reg, width);
+                Ok(())
+            }
+            DecodedOp::Uldc { dst_ur, bank, offset, index_reg, width } => {
+                self.lower_ldc(blk, state, dst_ur, true, bank, offset, index_reg, width);
+                Ok(())
+            }
+            DecodedOp::Ldg { .. } | DecodedOp::Stg { .. } | DecodedOp::Ldgsts { .. } => {
+                self.lower_global_mem_op(insn, blk, state)
+            }
+            DecodedOp::Lds { .. } | DecodedOp::Sts { .. } => self.lower_shared_mem_op(insn, blk, state),
+            DecodedOp::Ldl { .. } | DecodedOp::Stl { .. } => self.lower_local_mem_op(insn, blk, state),
+            DecodedOp::Atoms { .. }
+            | DecodedOp::AtomsCas { .. }
+            | DecodedOp::Atomg { .. }
+            | DecodedOp::Red { .. } => self.lower_atomic_mem_op(insn, blk, state),
+            DecodedOp::Shfl { dst, pred_out, src, lane, mask, mode } => {
+                self.lower_shfl(insn, blk, state, dst, pred_out, src, lane, mask, mode)
+            }
+            DecodedOp::Vote { dst_reg, dst_uniform, pred_out, src_pred, mode } => {
+                if !self.profile.support_vote {
+                    return Err(self.fail(insn, "subgroup vote unsupported"));
+                }
+                self.info.uses_subgroup_vote = true;
+                let p = self.read_pred(blk, state, src_pred);
+                let ballot = self.u32_op(blk, SsaOp::SubgroupBallot { pred: p });
+                let vp = self.bool_op(blk, SsaOp::SubgroupVote { mode, pred: p });
+                self.write_dst(state, dst_uniform, dst_reg, ballot, None);
+                self.write_pred(state, dst_uniform, pred_out, vp);
+                Ok(())
+            }
+            DecodedOp::BarSync { defer_blocking: _ } => {
+                self.emit_void(blk, SsaOp::ControlBarrier);
+                Ok(())
+            }
+            DecodedOp::Membar { scope } => {
+                self.emit_void(blk, SsaOp::MemoryBarrier { scope });
+                Ok(())
+            }
+            DecodedOp::Hmma { dst, ra, rb, rc, depth } => {
+                self.lower_hmma(insn, blk, state, dst, ra, rb, rc, depth)
+            }
+            DecodedOp::Movm { dst, src } => self.lower_movm(insn, blk, state, dst, src),
+            DecodedOp::Ldsm { dst, base_reg, uniform_reg, imm_offset, count, transpose } => {
+                self.lower_ldsm(insn, blk, state, dst, base_reg, uniform_reg, imm_offset, count, transpose)
+            }
+            DecodedOp::Tex { .. }
+            | DecodedOp::Tld { .. }
+            | DecodedOp::Tld4 { .. }
+            | DecodedOp::Txq { .. }
+            | DecodedOp::Suld { .. }
+            | DecodedOp::Sust { .. } => self.lower_tex_surface_op(insn, blk, state),
+            DecodedOp::Unsupported { raw_opcode, reason } => Err(FallbackReason {
+                offset: off,
+                opcode: raw_opcode,
+                reason,
+            }),
         }
-        Ok(())
     }
 
-    fn lower_iadd3(&mut self, blk: usize, state: &mut RegState, op: DecodedOp) {
-        let DecodedOp::Iadd3 {
-            dst,
-            a,
-            b,
-            c,
-            neg_a,
-            neg_b,
-            neg_c,
-            x_mode,
-            carry_in0,
-            carry_in1,
-            carry_out0,
-            carry_out1,
-        } = op
-        else {
-            return;
+    #[inline]
+    fn extract_bits(&mut self, blk: usize, val: ValueId, offset: u32, count: u32, signed: bool) -> ValueId {
+        let op = if signed {
+            SsaOp::SBitFieldExtract { val, offset, count }
+        } else {
+            SsaOp::UBitFieldExtract { val, offset, count }
         };
+        self.u32_op(blk, op)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_iadd3_any(
+        &mut self,
+        blk: usize,
+        state: &mut RegState,
+        is_uniform: bool,
+        dst: u8,
+        a: SrcOperand,
+        b: SrcOperand,
+        c: SrcOperand,
+        neg_a: bool,
+        neg_b: bool,
+        neg_c: bool,
+        x_mode: bool,
+        carry_ins: [u8; 2],
+        carry_out0: u8,
+        carry_out1: u8,
+    ) {
         let va_raw = self.eval_src(blk, state, a);
         let vb_raw = self.eval_src(blk, state, b);
         let vc_raw = self.eval_src(blk, state, c);
-        let va = if neg_a { self.alloc_val(blk, ValType::U32, SsaOp::BitNot(va_raw)) } else { va_raw };
-        let vb = if neg_b { self.alloc_val(blk, ValType::U32, SsaOp::BitNot(vb_raw)) } else { vb_raw };
-        let vc = if neg_c { self.alloc_val(blk, ValType::U32, SsaOp::BitNot(vc_raw)) } else { vc_raw };
+        let va = if neg_a { self.u32_op(blk, SsaOp::BitNot(va_raw)) } else { va_raw };
+        let vb = if neg_b { self.u32_op(blk, SsaOp::BitNot(vb_raw)) } else { vb_raw };
+        let vc = if neg_c { self.u32_op(blk, SsaOp::BitNot(vc_raw)) } else { vc_raw };
 
-        let mut sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(va, vb));
-        let c0 = self.alloc_val(
-            blk,
-            ValType::Bool,
-            SsaOp::IntCmp { cmp: IntCmp::Lt, signed: false, a: sum, b: va },
-        );
+        let mut sum = self.u32_op(blk, SsaOp::IAdd(va, vb));
+        let c0 = self.icmp(blk, IntCmp::Lt, false, sum, va);
         let mut total_carries = self.select_u32_bool(blk, c0);
         self.accum_add_carry(blk, &mut sum, &mut total_carries, vc);
 
@@ -1793,459 +1929,248 @@ impl<'a> SsaBuilder<'a> {
                 self.accum_add_carry(blk, &mut sum, &mut total_carries, c_neg);
             }
         } else {
-            for cin in [carry_in0, carry_in1] {
+            for cin in carry_ins {
                 if cin == 15 {
                     continue;
                 }
                 let g = PredGuard { neg: (cin & 8) != 0, id: cin & 7 };
-                let p = self.read_pred(blk, state, g);
+                let p = self.read_pred_any(blk, state, is_uniform, g);
                 let pu = self.select_u32_bool(blk, p);
                 self.accum_add_carry(blk, &mut sum, &mut total_carries, pu);
             }
         }
 
         if carry_out0 < 7 {
-            state.p[carry_out0 as usize] = self.alloc_val(
-                blk,
-                ValType::Bool,
-                SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: total_carries, b: self.one_u32 },
-            );
+            let p0 = self.icmp(blk, IntCmp::Ge, false, total_carries, self.one_u32);
+            self.write_pred(state, is_uniform, carry_out0, p0);
         }
         if carry_out1 < 7 {
             let two = self.const_u32(blk, 2);
-            state.p[carry_out1 as usize] = self.alloc_val(
-                blk,
-                ValType::Bool,
-                SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: total_carries, b: two },
-            );
+            let p1 = self.icmp(blk, IntCmp::Ge, false, total_carries, two);
+            self.write_pred(state, is_uniform, carry_out1, p1);
         }
 
-        // Track pointer base provenance when adding an offset to a pointer low word.
         let ptr = self.propagate_add_ptr(blk, state, a, b, c, neg_a, neg_b, neg_c);
-        self.write_reg(state, dst, sum, ptr);
+        self.write_dst(state, is_uniform, dst, sum, ptr);
     }
 
-    fn lower_uiadd3(&mut self, blk: usize, state: &mut RegState, op: DecodedOp) {
-        let DecodedOp::Uiadd3 {
-            dst_ur,
-            a,
-            b,
-            c,
-            neg_a,
-            neg_b,
-            x_mode,
-            carry_in,
-            carry_out,
-        } = op
-        else {
-            return;
-        };
-        let va_raw = self.eval_src(blk, state, a);
-        let vb_raw = self.eval_src(blk, state, b);
-        let vc = self.eval_src(blk, state, c);
-        let va = if neg_a { self.alloc_val(blk, ValType::U32, SsaOp::BitNot(va_raw)) } else { va_raw };
-        let vb = if neg_b { self.alloc_val(blk, ValType::U32, SsaOp::BitNot(vb_raw)) } else { vb_raw };
-        let mut sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(va, vb));
-        let c0 = self.alloc_val(
-            blk,
-            ValType::Bool,
-            SsaOp::IntCmp { cmp: IntCmp::Lt, signed: false, a: sum, b: va },
-        );
-        let mut total_carries = self.select_u32_bool(blk, c0);
-        self.accum_add_carry(blk, &mut sum, &mut total_carries, vc);
-        if !x_mode {
-            let neg_count = u32::from(neg_a) + u32::from(neg_b);
-            if neg_count > 0 {
-                let c_neg = self.const_u32(blk, neg_count);
-                self.accum_add_carry(blk, &mut sum, &mut total_carries, c_neg);
-            }
-        } else if carry_in != 15 {
-            let g = PredGuard { neg: (carry_in & 8) != 0, id: carry_in & 7 };
-            let p = self.read_upred(blk, state, g);
-            let pu = self.select_u32_bool(blk, p);
-            self.accum_add_carry(blk, &mut sum, &mut total_carries, pu);
-        }
-        if carry_out < 7 {
-            state.up[carry_out as usize] = self.alloc_val(
-                blk,
-                ValType::Bool,
-                SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: total_carries, b: self.one_u32 },
-            );
-        }
-        let ptr = self.propagate_add_ptr(blk, state, a, b, c, neg_a, neg_b, false);
-        self.write_ureg(state, dst_ur, sum, ptr);
-    }
-
-    fn lower_imad_op(
+    #[allow(clippy::too_many_arguments)]
+    fn lower_imad_any(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        is_uniform: bool,
+        dst: u8,
+        a: SrcOperand,
+        b: SrcOperand,
+        c: SrcOperand,
+        neg_c: bool,
+        signed: bool,
+        hi: bool,
+        wide: bool,
     ) -> Result<(), FallbackReason> {
         let off = (insn.index * 16) as u32;
-        match insn.op {
-            DecodedOp::Imad { dst, a, b, c, neg_c, signed, hi, wide, x_mode, carry_in, carry_out } => {
-                if x_mode || !carry_in.is_always_true() || carry_out < 7 {
-                    return Err(FallbackReason {
-                        offset: off,
-                        opcode: insn.raw_opcode,
-                        reason: "IMAD carry-in/carry-out unimplemented in direct SSA",
-                    });
-                }
-                if wide || hi {
-                    let (lo_sum, hi_val) = self.lower_imad_64(blk, state, off, insn.raw_opcode, a, b, c, neg_c, signed)?;
-                    if wide {
-                        self.write_reg(state, dst, lo_sum, None);
-                        self.write_reg(state, dst.saturating_add(1), hi_val, None);
-                    } else {
-                        self.write_reg(state, dst, hi_val, None);
-                    }
-                } else {
-                    let va = self.eval_src(blk, state, a);
-                    let vb = self.eval_src(blk, state, b);
-                    let vc_raw = self.eval_src(blk, state, c);
-                    let vc = if neg_c { self.alloc_val(blk, ValType::U32, SsaOp::INeg(vc_raw)) } else { vc_raw };
-                    let prod = self.alloc_val(blk, ValType::U32, SsaOp::IMul(va, vb));
-                    let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(prod, vc));
-                    let ptr = if !neg_c {
-                        self.src_ptr(state, c).map(|orig| {
-                            let new_off = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(orig.byte_offset, prod));
-                            PtrOrigin { byte_offset: new_off, ..orig }
-                        })
-                    } else {
-                        None
-                    };
-                    self.write_reg(state, dst, sum, ptr);
-                }
+        if wide || hi {
+            let (lo_sum, hi_val) =
+                self.lower_imad_64(blk, state, off, insn.raw_opcode, a, b, c, neg_c, signed)?;
+            if wide {
+                self.write_dst(state, is_uniform, dst, lo_sum, None);
+                self.write_dst(state, is_uniform, dst.saturating_add(1), hi_val, None);
+            } else {
+                self.write_dst(state, is_uniform, dst, hi_val, None);
             }
-            DecodedOp::Uimad { dst_ur, a, b, c, neg_c, signed, wide } => {
-                if wide {
-                    let (lo_sum, hi_val) = self.lower_imad_64(blk, state, off, insn.raw_opcode, a, b, c, neg_c, signed)?;
-                    self.write_ureg(state, dst_ur, lo_sum, None);
-                    self.write_ureg(state, dst_ur.saturating_add(1), hi_val, None);
-                } else {
-                    let va = self.eval_src(blk, state, a);
-                    let vb = self.eval_src(blk, state, b);
-                    let vc_raw = self.eval_src(blk, state, c);
-                    let vc = if neg_c { self.alloc_val(blk, ValType::U32, SsaOp::INeg(vc_raw)) } else { vc_raw };
-                    let prod = self.alloc_val(blk, ValType::U32, SsaOp::IMul(va, vb));
-                    let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(prod, vc));
-                    self.write_ureg(state, dst_ur, sum, None);
-                }
-            }
-            _ => {}
+        } else {
+            let va = self.eval_src(blk, state, a);
+            let vb = self.eval_src(blk, state, b);
+            let vc_raw = self.eval_src(blk, state, c);
+            let vc = if neg_c { self.u32_op(blk, SsaOp::INeg(vc_raw)) } else { vc_raw };
+            let prod = self.u32_op(blk, SsaOp::IMul(va, vb));
+            let sum = self.u32_op(blk, SsaOp::IAdd(prod, vc));
+            let ptr = if !is_uniform && !neg_c {
+                self.src_ptr(state, c).map(|orig| {
+                    let new_off = self.u32_op(blk, SsaOp::IAdd(orig.byte_offset, prod));
+                    PtrOrigin { byte_offset: new_off, ..orig }
+                })
+            } else {
+                None
+            };
+            self.write_dst(state, is_uniform, dst, sum, ptr);
         }
         Ok(())
     }
 
-    fn lower_lea(&mut self, blk: usize, state: &mut RegState, op: DecodedOp) {
-        let DecodedOp::Lea { dst, a, b, c_hi, scale, hi, neg_b, x_mode, carry_out } = op else {
-            return;
-        };
+    #[allow(clippy::too_many_arguments)]
+    fn lower_lea_any(
+        &mut self,
+        blk: usize,
+        state: &mut RegState,
+        is_uniform: bool,
+        dst: u8,
+        a: SrcOperand,
+        b: SrcOperand,
+        c_hi: Option<SrcOperand>,
+        scale: u8,
+        hi: bool,
+        neg_b: bool,
+        carry_out: u8,
+    ) {
         let va = self.eval_src(blk, state, a);
         let vb_raw = self.eval_src(blk, state, b);
-        let vb = if neg_b { self.alloc_val(blk, ValType::U32, SsaOp::INeg(vb_raw)) } else { vb_raw };
+        let vb = if neg_b { self.u32_op(blk, SsaOp::INeg(vb_raw)) } else { vb_raw };
         if hi {
-            let vc = self.eval_src(blk, state, c_hi);
             let sh = u32::from(scale);
             let shifted = if sh == 0 {
-                vc
+                c_hi.map_or(self.zero_u32, |c| self.eval_src(blk, state, c))
             } else if sh >= 32 {
                 self.zero_u32
             } else {
-                let lo_shift = self.const_u32(blk, sh);
                 let hi_shift = self.const_u32(blk, 32 - sh);
-                let top_c = self.alloc_val(blk, ValType::U32, SsaOp::Shl(vc, lo_shift));
-                let hi_a = self.alloc_val(blk, ValType::U32, SsaOp::LShr(va, hi_shift));
-                self.alloc_val(blk, ValType::U32, SsaOp::BitOr(top_c, hi_a))
+                let hi_a = self.u32_op(blk, SsaOp::LShr(va, hi_shift));
+                if let Some(c) = c_hi {
+                    let vc = self.eval_src(blk, state, c);
+                    let lo_shift = self.const_u32(blk, sh);
+                    let top_c = self.u32_op(blk, SsaOp::Shl(vc, lo_shift));
+                    self.u32_op(blk, SsaOp::BitOr(top_c, hi_a))
+                } else {
+                    hi_a
+                }
             };
-            let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(shifted, vb));
-            self.write_reg(state, dst, sum, None);
+            let sum = self.u32_op(blk, SsaOp::IAdd(shifted, vb));
+            self.write_dst(state, is_uniform, dst, sum, None);
             return;
         }
-        let _ = x_mode;
         let sh = self.const_u32(blk, u32::from(scale));
         let scaled = if scale == 0 {
             va
         } else {
-            self.alloc_val(blk, ValType::U32, SsaOp::Shl(va, sh))
+            self.u32_op(blk, SsaOp::Shl(va, sh))
         };
-        let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(scaled, vb));
+        let sum = self.u32_op(blk, SsaOp::IAdd(scaled, vb));
         if carry_out < 7 {
-            state.p[carry_out as usize] = self.alloc_val(
-                blk,
-                ValType::Bool,
-                SsaOp::IntCmp { cmp: IntCmp::Lt, signed: false, a: sum, b: scaled },
-            );
+            let p = self.icmp(blk, IntCmp::Lt, false, sum, scaled);
+            self.write_pred(state, is_uniform, carry_out, p);
         }
         let ptr = if !neg_b {
             self.src_ptr(state, b).map(|orig| {
-                let new_off = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(orig.byte_offset, scaled));
+                let new_off = self.u32_op(blk, SsaOp::IAdd(orig.byte_offset, scaled));
                 PtrOrigin { byte_offset: new_off, ..orig }
             })
         } else {
             None
         };
-        self.write_reg(state, dst, sum, ptr);
+        self.write_dst(state, is_uniform, dst, sum, ptr);
     }
 
-    fn lower_ulea(
+    #[allow(clippy::too_many_arguments)]
+    fn lower_isetp_any(
         &mut self,
-        insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
-        let DecodedOp::Ulea { dst_ur, a, b, scale, hi, neg_b } = insn.op else {
-            return Ok(());
-        };
+        is_uniform: bool,
+        dst_p: u8,
+        dst_q: u8,
+        a: SrcOperand,
+        b: SrcOperand,
+        cmp: IntCmp,
+        signed: bool,
+        comb: BoolComb,
+        accum: PredGuard,
+        extended: bool,
+        low_pred: PredGuard,
+    ) {
         let va = self.eval_src(blk, state, a);
-        let vb_raw = self.eval_src(blk, state, b);
-        let vb = if neg_b { self.alloc_val(blk, ValType::U32, SsaOp::INeg(vb_raw)) } else { vb_raw };
-        if hi {
-            let sh = u32::from(scale);
-            let shifted = if sh == 0 || sh >= 32 {
-                self.zero_u32
-            } else {
-                let hi_shift = self.const_u32(blk, 32 - sh);
-                self.alloc_val(blk, ValType::U32, SsaOp::LShr(va, hi_shift))
-            };
-            let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(shifted, vb));
-            self.write_ureg(state, dst_ur, sum, None);
-            return Ok(());
-        }
-        let sh = self.const_u32(blk, u32::from(scale));
-        let scaled = if scale == 0 { va } else { self.alloc_val(blk, ValType::U32, SsaOp::Shl(va, sh)) };
-        let sum = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(scaled, vb));
-        let ptr = if !neg_b {
-            self.src_ptr(state, b).map(|orig| {
-                let new_off = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(orig.byte_offset, scaled));
-                PtrOrigin { byte_offset: new_off, ..orig }
-            })
+        let vb = self.eval_src(blk, state, b);
+        let c_val = if extended {
+            let eq = self.icmp(blk, IntCmp::Eq, false, va, vb);
+            let lo = self.read_pred_any(blk, state, is_uniform, low_pred);
+            let main_c = self.icmp(blk, cmp, signed, va, vb);
+            let eq_and_lo = self.bool_op(blk, SsaOp::BoolAnd(eq, lo));
+            match cmp {
+                IntCmp::Eq => eq_and_lo,
+                IntCmp::Lt | IntCmp::Gt => self.bool_op(blk, SsaOp::BoolOr(main_c, eq_and_lo)),
+                IntCmp::Ne => {
+                    let not_lo = self.bool_op(blk, SsaOp::BoolNot(lo));
+                    let eq_and_not_lo = self.bool_op(blk, SsaOp::BoolAnd(eq, not_lo));
+                    self.bool_op(blk, SsaOp::BoolOr(main_c, eq_and_not_lo))
+                }
+                _ => main_c,
+            }
         } else {
-            None
+            self.icmp(blk, cmp, signed, va, vb)
         };
-        self.write_ureg(state, dst_ur, sum, ptr);
-        Ok(())
-    }
-
-    fn lower_logic_shift_cmp_op(&mut self, blk: usize, state: &mut RegState, op: DecodedOp) {
-        match op {
-            DecodedOp::Lop3 { dst, a, b, c, lut, pred_out } => {
-                let va = self.eval_src(blk, state, a);
-                let vb = self.eval_src(blk, state, b);
-                let vc = self.eval_src(blk, state, c);
-                let res = self.lower_lop3_lut(blk, va, vb, vc, lut);
-                self.write_reg(state, dst, res, None);
-                if pred_out < 7 {
-                    state.p[pred_out as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: res, b: self.zero_u32 },
-                    );
-                }
-            }
-            DecodedOp::Ulop3 { dst_ur, a, b, c, lut, pred_out } => {
-                let va = self.eval_src(blk, state, a);
-                let vb = self.eval_src(blk, state, b);
-                let vc = self.eval_src(blk, state, c);
-                let res = self.lower_lop3_lut(blk, va, vb, vc, lut);
-                self.write_ureg(state, dst_ur, res, None);
-                if pred_out < 7 {
-                    state.up[pred_out as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: res, b: self.zero_u32 },
-                    );
-                }
-            }
-            DecodedOp::Shf { dst, a, shift, c, right, hi, signed, wrap } => {
-                let va = self.eval_src(blk, state, a);
-                let vsh = self.eval_src(blk, state, shift);
-                let vc = self.eval_src(blk, state, c);
-                let res = self.lower_shf(blk, va, vsh, vc, right, hi, signed, wrap);
-                self.write_reg(state, dst, res, None);
-            }
-            DecodedOp::Ushf { dst_ur, a, shift, c, right, hi, signed, wrap } => {
-                let va = self.eval_src(blk, state, a);
-                let vsh = self.eval_src(blk, state, shift);
-                let vc = self.eval_src(blk, state, c);
-                let res = self.lower_shf(blk, va, vsh, vc, right, hi, signed, wrap);
-                self.write_ureg(state, dst_ur, res, None);
-            }
-            DecodedOp::Isetp { dst_p, dst_q, a, b, cmp, signed, comb, accum, extended, low_pred } => {
-                let va = self.eval_src(blk, state, a);
-                let vb = self.eval_src(blk, state, b);
-                let c_val = if extended {
-                    let eq = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Eq, signed: false, a: va, b: vb });
-                    let lo = self.read_pred(blk, state, low_pred);
-                    let main_c = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp, signed, a: va, b: vb });
-                    let eq_and_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(eq, lo));
-                    match cmp {
-                        IntCmp::Eq | IntCmp::Lt | IntCmp::Gt => {
-                            if cmp == IntCmp::Eq { eq_and_lo } else { self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(main_c, eq_and_lo)) }
-                        }
-                        IntCmp::Ne => {
-                            let not_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolNot(lo));
-                            let eq_and_not_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(eq, not_lo));
-                            self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(main_c, eq_and_not_lo))
-                        }
-                        _ => main_c,
-                    }
-                } else {
-                    self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp, signed, a: va, b: vb })
-                };
-                let p_val = self.combine_pred(blk, state, c_val, comb, accum);
-                let nc_val = self.alloc_val(blk, ValType::Bool, SsaOp::BoolNot(c_val));
-                let q_val = self.combine_pred(blk, state, nc_val, comb, accum);
-                if dst_p < 7 {
-                    state.p[dst_p as usize] = p_val;
-                }
-                if dst_q < 7 {
-                    state.p[dst_q as usize] = q_val;
-                }
-            }
-            DecodedOp::Uisetp { dst_up, a, b, cmp, signed, comb, accum, extended, low_pred } => {
-                let va = self.eval_src(blk, state, a);
-                let vb = self.eval_src(blk, state, b);
-                let c_val = if extended {
-                    let eq = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Eq, signed: false, a: va, b: vb });
-                    let lo = self.read_upred(blk, state, low_pred);
-                    let main_c = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp, signed, a: va, b: vb });
-                    let eq_and_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(eq, lo));
-                    match cmp {
-                        IntCmp::Eq => eq_and_lo,
-                        IntCmp::Lt | IntCmp::Gt => self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(main_c, eq_and_lo)),
-                        IntCmp::Ne => {
-                            let not_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolNot(lo));
-                            let eq_and_not_lo = self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(eq, not_lo));
-                            self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(main_c, eq_and_not_lo))
-                        }
-                        _ => main_c,
-                    }
-                } else {
-                    self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp, signed, a: va, b: vb })
-                };
-                let acc = self.read_upred(blk, state, accum);
-                let res = match comb {
-                    BoolComb::And => self.alloc_val(blk, ValType::Bool, SsaOp::BoolAnd(c_val, acc)),
-                    BoolComb::Or => self.alloc_val(blk, ValType::Bool, SsaOp::BoolOr(c_val, acc)),
-                    BoolComb::Xor => self.alloc_val(blk, ValType::Bool, SsaOp::BoolXor(c_val, acc)),
-                };
-                if dst_up < 7 {
-                    state.up[dst_up as usize] = res;
-                }
-            }
-            DecodedOp::Plop3 { dst_p0, dst_p1, p0, p1, p2, p2_uniform, lut0, lut1 } => {
-                let b0 = self.read_pred(blk, state, p0);
-                let b1 = self.read_pred(blk, state, p1);
-                let b2 = if p2_uniform {
-                    self.read_upred(blk, state, p2)
-                } else {
-                    self.read_pred(blk, state, p2)
-                };
-                let u0 = self.select_u32_bool(blk, b0);
-                let u1 = self.select_u32_bool(blk, b1);
-                let u2 = self.select_u32_bool(blk, b2);
-                if dst_p0 < 7 {
-                    let r0 = self.lower_lop3_lut(blk, u0, u1, u2, lut0);
-                    state.p[dst_p0 as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: r0, b: self.zero_u32 },
-                    );
-                }
-                if dst_p1 < 7 {
-                    let r1 = self.lower_lop3_lut(blk, u0, u1, u2, lut1);
-                    state.p[dst_p1 as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: r1, b: self.zero_u32 },
-                    );
-                }
-            }
-            DecodedOp::Uplop3 { dst_up, up0, up1, up2, lut } => {
-                if dst_up < 7 {
-                    let b0 = self.read_upred(blk, state, up0);
-                    let b1 = self.read_upred(blk, state, up1);
-                    let b2 = self.read_upred(blk, state, up2);
-                    let u0 = self.select_u32_bool(blk, b0);
-                    let u1 = self.select_u32_bool(blk, b1);
-                    let u2 = self.select_u32_bool(blk, b2);
-                    let r = self.lower_lop3_lut(blk, u0, u1, u2, lut);
-                    state.up[dst_up as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: r, b: self.zero_u32 },
-                    );
-                }
-            }
-            DecodedOp::P2r { dst, src, mask, byte_lane } => {
-                let mut acc = self.read_reg(state, src);
-                let shift = u32::from(byte_lane) * 8;
-                let clear_mask = !(u32::from(mask) << shift);
-                let cm_v = self.const_u32(blk, clear_mask);
-                acc = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(acc, cm_v));
-                for bit in 0..7u8 {
-                    if (mask & (1 << bit)) == 0 {
-                        continue;
-                    }
-                    let pv = state.p[bit as usize];
-                    let bit_v = self.const_u32(blk, 1u32 << (shift + u32::from(bit)));
-                    let sel = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: pv, t: bit_v, f: self.zero_u32 });
-                    acc = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(acc, sel));
-                }
-                self.write_reg(state, dst, acc, None);
-            }
-            DecodedOp::R2p { src, mask, byte_lane } => {
-                let v = self.read_reg(state, src);
-                let shift = u32::from(byte_lane) * 8;
-                for bit in 0..7u8 {
-                    if (mask & (1 << bit)) == 0 {
-                        continue;
-                    }
-                    let bm = self.const_u32(blk, 1u32 << (shift + u32::from(bit)));
-                    let masked = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(v, bm));
-                    state.p[bit as usize] = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Ne, signed: false, a: masked, b: self.zero_u32 },
-                    );
-                }
-            }
-            DecodedOp::Up2ur { dst_ur, mask } => {
-                let mut acc = self.zero_u32;
-                for bit in 0..7u8 {
-                    if (mask & (1 << bit)) == 0 {
-                        continue;
-                    }
-                    let pv = state.up[bit as usize];
-                    let bit_v = self.const_u32(blk, 1u32 << u32::from(bit));
-                    let sel = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: pv, t: bit_v, f: self.zero_u32 });
-                    acc = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(acc, sel));
-                }
-                self.write_ureg(state, dst_ur, acc, None);
-            }
-            _ => {}
+        let p_val = self.combine_pred_any(blk, state, is_uniform, c_val, comb, accum);
+        self.write_pred(state, is_uniform, dst_p, p_val);
+        if !is_uniform && dst_q < 7 {
+            let nc_val = self.bool_op(blk, SsaOp::BoolNot(c_val));
+            let q_val = self.combine_pred_any(blk, state, false, nc_val, comb, accum);
+            self.write_pred(state, false, dst_q, q_val);
         }
     }
 
-    fn lower_flo_op(&mut self, blk: usize, state: &mut RegState, op: DecodedOp) {
-        match op {
-            DecodedOp::Flo { dst, src, signed, inv, shamt } => {
-                let mut v = self.eval_src(blk, state, src);
-                if inv {
-                    v = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(v));
-                }
-                let res = self.compute_flo_val(blk, v, signed, shamt);
-                self.write_reg(state, dst, res, None);
-            }
-            DecodedOp::Uflo { dst_ur, src, shamt } => {
-                let v = self.eval_src(blk, state, src);
-                let res = self.compute_flo_val(blk, v, false, shamt);
-                self.write_ureg(state, dst_ur, res, None);
-            }
-            _ => {}
+    #[allow(clippy::too_many_arguments)]
+    fn lower_plop3_any(
+        &mut self,
+        blk: usize,
+        state: &mut RegState,
+        is_uniform: bool,
+        dst_p0: u8,
+        dst_p1: u8,
+        p0: PredGuard,
+        p1: PredGuard,
+        p2: PredGuard,
+        p2_uniform: bool,
+        lut0: u8,
+        lut1: u8,
+    ) {
+        let b0 = self.read_pred_any(blk, state, is_uniform, p0);
+        let b1 = self.read_pred_any(blk, state, is_uniform, p1);
+        let b2 = self.read_pred_any(blk, state, is_uniform || p2_uniform, p2);
+        let u0 = self.select_u32_bool(blk, b0);
+        let u1 = self.select_u32_bool(blk, b1);
+        let u2 = self.select_u32_bool(blk, b2);
+        if dst_p0 < 7 {
+            let r0 = self.lower_lop3_lut(blk, u0, u1, u2, lut0);
+            let p = self.icmp(blk, IntCmp::Ne, false, r0, self.zero_u32);
+            self.write_pred(state, is_uniform, dst_p0, p);
         }
+        if dst_p1 < 7 {
+            let r1 = self.lower_lop3_lut(blk, u0, u1, u2, lut1);
+            let p = self.icmp(blk, IntCmp::Ne, false, r1, self.zero_u32);
+            self.write_pred(state, is_uniform, dst_p1, p);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_p2r_any(
+        &mut self,
+        blk: usize,
+        state: &mut RegState,
+        is_uniform: bool,
+        dst: u8,
+        src: Option<u8>,
+        mask: u8,
+        byte_lane: u8,
+    ) {
+        let shift = u32::from(byte_lane) * 8;
+        let mut acc = if let Some(s) = src {
+            let v = self.read_reg(state, s);
+            let clear_mask = !(u32::from(mask) << shift);
+            let cm_v = self.const_u32(blk, clear_mask);
+            self.u32_op(blk, SsaOp::BitAnd(v, cm_v))
+        } else {
+            self.zero_u32
+        };
+        for bit in 0..7u8 {
+            if (mask & (1 << bit)) == 0 {
+                continue;
+            }
+            let pv = if is_uniform { state.up[bit as usize] } else { state.p[bit as usize] };
+            let bit_v = self.const_u32(blk, 1u32 << (shift + u32::from(bit)));
+            let sel = self.select(blk, ValType::U32, pv, bit_v, self.zero_u32);
+            acc = self.u32_op(blk, SsaOp::BitOr(acc, sel));
+        }
+        self.write_dst(state, is_uniform, dst, acc, None);
     }
 
     fn compute_flo_val(&mut self, blk: usize, v: ValueId, signed: bool, shamt: bool) -> ValueId {
@@ -2311,120 +2236,6 @@ impl<'a> SsaBuilder<'a> {
         self.write_reg(state, dst, acc, None);
     }
 
-    fn lower_float_op(
-        &mut self,
-        insn: DecodedInsn,
-        blk: usize,
-        state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
-        match insn.op {
-            DecodedOp::Fadd { dst, a, b, sat } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let f = self.alloc_val(blk, ValType::F32, SsaOp::FAdd(fa, fb));
-                self.write_f32_reg(blk, state, dst, f, sat);
-            }
-            DecodedOp::Fmul { dst, a, b, sat, scale } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let mut f = self.alloc_val(blk, ValType::F32, SsaOp::FMul(fa, fb));
-                let scale_factor = match scale {
-                    1 => Some(0.125f32),
-                    2 => Some(0.25f32),
-                    3 => Some(0.5f32),
-                    5 => Some(2.0f32),
-                    6 => Some(4.0f32),
-                    7 => Some(8.0f32),
-                    _ => None,
-                };
-                if let Some(sf) = scale_factor {
-                    let s_bits = self.const_u32(blk, sf.to_bits());
-                    let s_val = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: s_bits });
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FMul(f, s_val));
-                }
-                self.write_f32_reg(blk, state, dst, f, sat);
-            }
-            DecodedOp::Ffma { dst, a, b, c, sat } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let fc = self.eval_float_src(blk, state, c);
-                let prod = self.alloc_val(blk, ValType::F32, SsaOp::FMul(fa, fb));
-                let f = self.alloc_val(blk, ValType::F32, SsaOp::FAdd(prod, fc));
-                self.write_f32_reg(blk, state, dst, f, sat);
-            }
-            DecodedOp::Fmnmx { dst, a, b, pred_min } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let use_min = self.read_pred(blk, state, pred_min);
-                let min_v = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMin, fa, fb));
-                let max_v = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMax, fa, fb));
-                let min_u = self.to_u32_bits(blk, min_v);
-                let max_u = self.to_u32_bits(blk, max_v);
-                let sel = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: use_min, t: min_u, f: max_u });
-                self.write_reg(state, dst, sel, None);
-            }
-            DecodedOp::Fsel { dst, a, b, pred } => {
-                let cond = self.read_pred(blk, state, pred);
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let ua = self.to_u32_bits(blk, fa);
-                let ub = self.to_u32_bits(blk, fb);
-                let v = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond, t: ua, f: ub });
-                self.write_reg(state, dst, v, None);
-            }
-            DecodedOp::Fsetp { dst_p, dst_q, a, b, cmp, comb, accum } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let c_val = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa, b: fb });
-                let p_val = self.combine_pred(blk, state, c_val, comb, accum);
-                let nc_val = self.alloc_val(blk, ValType::Bool, SsaOp::BoolNot(c_val));
-                let q_val = self.combine_pred(blk, state, nc_val, comb, accum);
-                if dst_p < 7 {
-                    state.p[dst_p as usize] = p_val;
-                }
-                if dst_q < 7 {
-                    state.p[dst_q as usize] = q_val;
-                }
-            }
-            DecodedOp::Frnd { dst, src, round_mode, sat } => {
-                let f = self.eval_float_src(blk, state, src);
-                let gl = match round_mode {
-                    0 => GlslOp::RoundEven,
-                    1 => GlslOp::Floor,
-                    2 => GlslOp::Ceil,
-                    _ => GlslOp::Trunc,
-                };
-                let r = self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(gl, f));
-                self.write_f32_reg(blk, state, dst, r, sat);
-            }
-            DecodedOp::Fset { dst, a, b, cmp, logic, accum, bool_float } => {
-                let fa = self.eval_float_src(blk, state, a);
-                let fb = self.eval_float_src(blk, state, b);
-                let c_val = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa, b: fb });
-                let p_val = self.combine_pred(blk, state, c_val, logic, accum);
-                let t_val = self.const_u32(blk, if bool_float { 1.0f32.to_bits() } else { u32::MAX });
-                let res = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: p_val, t: t_val, f: self.zero_u32 });
-                self.write_reg(state, dst, res, None);
-            }
-            DecodedOp::Mufu { .. } => return self.lower_mufu(insn, blk, state),
-            DecodedOp::I2f { .. } => return self.lower_i2f(insn, blk, state),
-            DecodedOp::F2i { .. } => return self.lower_f2i(insn, blk, state),
-            DecodedOp::F2f { .. } => return self.lower_f2f(insn, blk, state),
-            DecodedOp::Hadd2 { .. }
-            | DecodedOp::Hmul2 { .. }
-            | DecodedOp::Hfma2 { .. }
-            | DecodedOp::F2fp { .. }
-            | DecodedOp::I2fp { .. }
-            | DecodedOp::Hmnmx2 { .. }
-            | DecodedOp::Hset2 { .. }
-            | DecodedOp::Hsetp2 { .. } => {
-                return self.lower_half_op(insn, blk, state);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     fn write_f32_reg(&mut self, blk: usize, state: &mut RegState, dst: u8, mut f: ValueId, sat: bool) {
         if sat {
             f = self.saturate_f32(blk, f);
@@ -2433,59 +2244,41 @@ impl<'a> SsaBuilder<'a> {
         self.write_reg(state, dst, bits, None);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_mufu(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        src: SrcOperand,
+        m_op: MufuOp,
+        abs: bool,
+        neg: bool,
+        sat: bool,
+        half: bool,
+        half_lane: u8,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::Mufu { dst, src, op: m_op, abs, neg, sat, half, half_lane } = insn.op else {
-            return Ok(());
-        };
-        let f = if half {
-            if !self.profile.support_float16 {
-                return Err(FallbackReason {
-                    offset: (insn.index * 16) as u32,
-                    opcode: insn.raw_opcode,
-                    reason: "half MUFU requires Float16 device capability",
-                });
-            }
-            self.info.uses_fp16 = true;
-            let raw = self.eval_src(blk, state, src);
-            let shifted = if (half_lane & 1) != 0 {
-                let s16 = self.const_u32(blk, 16);
-                self.alloc_val(blk, ValType::U32, SsaOp::LShr(raw, s16))
-            } else {
-                raw
-            };
-            let mut fv = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(shifted));
-            if abs {
-                fv = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(fv));
-            }
-            if neg {
-                fv = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(fv));
-            }
-            fv
-        } else {
-            self.eval_float_src(blk, state, FloatSrc { op: src, abs, neg })
-        };
+        if half && !self.profile.support_float16 {
+            return Err(self.fail(insn, "half MUFU requires Float16 device capability"));
+        }
+        let f = self.eval_f16_or_f32_src(blk, state, src, half, half_lane, abs, neg);
         let res = match m_op {
             MufuOp::CosTurns | MufuOp::SinTurns => {
                 let two_pi_bits = self.const_u32(blk, 0x40c9_0fdbu32);
-                let two_pi = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: two_pi_bits });
-                let rad = self.alloc_val(blk, ValType::F32, SsaOp::FMul(f, two_pi));
+                let two_pi = self.bitcast_f32(blk, two_pi_bits);
+                let rad = self.f32_op(blk, SsaOp::FMul(f, two_pi));
                 let gl = if m_op == MufuOp::CosTurns { GlslOp::Cos } else { GlslOp::Sin };
-                self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(gl, rad))
+                self.f32_op(blk, SsaOp::Glsl1(gl, rad))
             }
-            MufuOp::Ex2 => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Exp2, f)),
-            MufuOp::Lg2 => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Log2, f)),
-            MufuOp::Sqrt => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Sqrt, f)),
-            MufuOp::Rsq => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::InverseSqrt, f)),
-            MufuOp::Tanh => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Tanh, f)),
+            MufuOp::Ex2 => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Exp2, f)),
+            MufuOp::Lg2 => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Log2, f)),
+            MufuOp::Sqrt => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Sqrt, f)),
+            MufuOp::Rsq => self.f32_op(blk, SsaOp::Glsl1(GlslOp::InverseSqrt, f)),
+            MufuOp::Tanh => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Tanh, f)),
             MufuOp::Rcp => {
-                let one_bits = self.const_u32(blk, 1.0f32.to_bits());
-                let one = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: one_bits });
-                self.alloc_val(blk, ValType::F32, SsaOp::FDiv(one, f))
+                let one = self.const_f32(blk, 1.0f32);
+                self.f32_op(blk, SsaOp::FDiv(one, f))
             }
         };
         if half {
@@ -2493,7 +2286,7 @@ impl<'a> SsaBuilder<'a> {
             if sat {
                 r = self.saturate_f32(blk, r);
             }
-            let bits = self.alloc_val(blk, ValType::U32, SsaOp::FConvertF32ToF16Lo(r));
+            let bits = self.u32_op(blk, SsaOp::FConvertF32ToF16Lo(r));
             self.write_reg(state, dst, bits, None);
         } else {
             self.write_f32_reg(blk, state, dst, res, sat);
@@ -2501,21 +2294,22 @@ impl<'a> SsaBuilder<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_i2f(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        src: SrcOperand,
+        src_signed: bool,
+        src_bits: u8,
+        byte_lane: u8,
+        dst_f16: bool,
+        abs: bool,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::I2f { dst, src, src_signed, src_bits, byte_lane, dst_f16, abs } = insn.op else {
-            return Ok(());
-        };
         if dst_f16 && !self.profile.support_float16 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "I2F.F16 requires Float16 device capability",
-            });
+            return Err(self.fail(insn, "I2F.F16 requires Float16 device capability"));
         }
         let raw = self.eval_src(blk, state, src);
         let narrow = match src_bits {
@@ -2525,28 +2319,23 @@ impl<'a> SsaBuilder<'a> {
                 } else {
                     u32::from(byte_lane & 1) * 16
                 };
-                let bfe = if src_signed {
-                    SsaOp::SBitFieldExtract { val: raw, offset: off_b, count: u32::from(src_bits) }
-                } else {
-                    SsaOp::UBitFieldExtract { val: raw, offset: off_b, count: u32::from(src_bits) }
-                };
-                self.alloc_val(blk, ValType::U32, bfe)
+                self.extract_bits(blk, raw, off_b, u32::from(src_bits), src_signed)
             }
             _ => raw,
         };
         let conv = if src_signed {
             let abs_v = if abs {
-                self.alloc_val(blk, ValType::U32, SsaOp::Glsl1(GlslOp::SAbs, narrow))
+                self.u32_op(blk, SsaOp::Glsl1(GlslOp::SAbs, narrow))
             } else {
                 narrow
             };
-            self.alloc_val(blk, ValType::F32, SsaOp::SConvertToF32(abs_v))
+            self.f32_op(blk, SsaOp::SConvertToF32(abs_v))
         } else {
-            self.alloc_val(blk, ValType::F32, SsaOp::UConvertToF32(narrow))
+            self.f32_op(blk, SsaOp::UConvertToF32(narrow))
         };
         if dst_f16 {
             self.info.uses_fp16 = true;
-            let half_bits = self.alloc_val(blk, ValType::U32, SsaOp::FConvertF32ToF16Lo(conv));
+            let half_bits = self.u32_op(blk, SsaOp::FConvertF32ToF16Lo(conv));
             self.write_reg(state, dst, half_bits, None);
         } else {
             let bits = self.to_u32_bits(blk, conv);
@@ -2555,80 +2344,53 @@ impl<'a> SsaBuilder<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_f2i(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        src: SrcOperand,
+        dst_signed: bool,
+        dst_bits: u8,
+        src_f16: bool,
+        half_lane: u8,
+        abs: bool,
+        neg: bool,
+        round_mode: u8,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::F2i { dst, src, dst_signed, dst_bits, src_f16, half_lane, abs, neg, round_mode } = insn.op else {
-            return Ok(());
-        };
         if src_f16 && !self.profile.support_float16 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "F2I.F16 requires Float16 device capability",
-            });
+            return Err(self.fail(insn, "F2I.F16 requires Float16 device capability"));
         }
-        let raw = self.eval_src(blk, state, src);
-        let mut f = if src_f16 {
-            self.info.uses_fp16 = true;
-            let shifted = if (half_lane & 1) != 0 {
-                let s16 = self.const_u32(blk, 16);
-                self.alloc_val(blk, ValType::U32, SsaOp::LShr(raw, s16))
-            } else {
-                raw
-            };
-            self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(shifted))
-        } else {
-            self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: raw })
-        };
-        if abs {
-            f = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(f));
-        }
-        if neg {
-            f = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(f));
-        }
+        let f = self.eval_f16_or_f32_src(blk, state, src, src_f16, half_lane, abs, neg);
         let rounded = match round_mode {
-            0 => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::RoundEven, f)),
-            1 => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Floor, f)),
-            2 => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Ceil, f)),
-            _ => self.alloc_val(blk, ValType::F32, SsaOp::Glsl1(GlslOp::Trunc, f)),
+            0 => self.f32_op(blk, SsaOp::Glsl1(GlslOp::RoundEven, f)),
+            1 => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Floor, f)),
+            2 => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Ceil, f)),
+            _ => self.f32_op(blk, SsaOp::Glsl1(GlslOp::Trunc, f)),
         };
-        let is_nan = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp: FloatCmp::Nan, a: rounded, b: rounded });
-        let conv = if dst_signed {
-            let min_f_bits = self.const_u32(blk, (-2147483648.0f32).to_bits());
-            let max_f_bits = self.const_u32(blk, 2147483520.0f32.to_bits());
-            let min_f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: min_f_bits });
-            let max_f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: max_f_bits });
-            let lo_c = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMax, rounded, min_f));
-            let clamped = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMin, lo_c, max_f));
-            let c = self.alloc_val(blk, ValType::U32, SsaOp::F32ConvertToS(clamped));
-            self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_nan, t: self.zero_u32, f: c })
+        let is_nan = self.bool_op(blk, SsaOp::FSet { cmp: FloatCmp::Nan, a: rounded, b: rounded });
+        let (min_val, max_val) = if dst_signed {
+            (-2147483648.0f32, 2147483520.0f32)
         } else {
-            let zero_f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: self.zero_u32 });
-            let max_f_bits = self.const_u32(blk, 4294967040.0f32.to_bits());
-            let max_f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: max_f_bits });
-            let lo_c = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMax, rounded, zero_f));
-            let clamped = self.alloc_val(blk, ValType::F32, SsaOp::Glsl2(GlslOp::FMin, lo_c, max_f));
-            let c = self.alloc_val(blk, ValType::U32, SsaOp::F32ConvertToU(clamped));
-            self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_nan, t: self.zero_u32, f: c })
+            (0.0f32, 4294967040.0f32)
         };
+        let min_f = self.const_f32(blk, min_val);
+        let max_f = self.const_f32(blk, max_val);
+        let lo_c = self.f32_op(blk, SsaOp::Glsl2(GlslOp::FMax, rounded, min_f));
+        let clamped = self.f32_op(blk, SsaOp::Glsl2(GlslOp::FMin, lo_c, max_f));
+        let c = self.u32_op(
+            blk,
+            if dst_signed { SsaOp::F32ConvertToS(clamped) } else { SsaOp::F32ConvertToU(clamped) },
+        );
+        let conv = self.select(blk, ValType::U32, is_nan, self.zero_u32, c);
         let result = if dst_bits == 8 || dst_bits == 16 {
             if dst_signed {
-                self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::SBitFieldExtract {
-                        val: conv,
-                        offset: 0,
-                        count: u32::from(dst_bits),
-                    },
-                )
+                self.extract_bits(blk, conv, 0, u32::from(dst_bits), true)
             } else {
                 let m = self.const_u32(blk, if dst_bits == 8 { 0xff } else { 0xffff });
-                self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(conv, m))
+                self.u32_op(blk, SsaOp::BitAnd(conv, m))
             }
         } else {
             conv
@@ -2637,72 +2399,44 @@ impl<'a> SsaBuilder<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_f2f(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        src: SrcOperand,
+        src_bits: u8,
+        dst_bits: u8,
+        half_lane: u8,
+        sat: bool,
+        abs: bool,
+        neg: bool,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::F2f { dst, src, src_bits, dst_bits, half_lane, sat, abs, neg } = insn.op else {
-            return Ok(());
-        };
         if (src_bits == 16 || dst_bits == 16) && !self.profile.support_float16 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "F2F.F16 requires Float16 device capability",
-            });
+            return Err(self.fail(insn, "F2F.F16 requires Float16 device capability"));
         }
-        let raw = self.eval_src(blk, state, src);
         match (src_bits, dst_bits) {
             (16, 32) => {
-                self.info.uses_fp16 = true;
-                let shifted = if (half_lane & 1) != 0 {
-                    let s16 = self.const_u32(blk, 16);
-                    self.alloc_val(blk, ValType::U32, SsaOp::LShr(raw, s16))
-                } else {
-                    raw
-                };
-                let mut f = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(shifted));
-                if abs {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(f));
-                }
-                if neg {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(f));
-                }
+                let f = self.eval_f16_or_f32_src(blk, state, src, true, half_lane, abs, neg);
                 self.write_f32_reg(blk, state, dst, f, sat);
             }
             (32, 16) => {
                 self.info.uses_fp16 = true;
-                let mut f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: raw });
-                if abs {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(f));
-                }
-                if neg {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(f));
-                }
+                let mut f = self.eval_f16_or_f32_src(blk, state, src, false, 0, abs, neg);
                 if sat {
                     f = self.saturate_f32(blk, f);
                 }
-                let h = self.alloc_val(blk, ValType::U32, SsaOp::FConvertF32ToF16Lo(f));
+                let h = self.u32_op(blk, SsaOp::FConvertF32ToF16Lo(f));
                 self.write_reg(state, dst, h, None);
             }
             (32, 32) => {
-                let mut f = self.alloc_val(blk, ValType::F32, SsaOp::Bitcast { to: ValType::F32, val: raw });
-                if abs {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FAbs(f));
-                }
-                if neg {
-                    f = self.alloc_val(blk, ValType::F32, SsaOp::FNeg(f));
-                }
+                let f = self.eval_f16_or_f32_src(blk, state, src, false, 0, abs, neg);
                 self.write_f32_reg(blk, state, dst, f, sat);
             }
             _ => {
-                return Err(FallbackReason {
-                    offset: (insn.index * 16) as u32,
-                    opcode: insn.raw_opcode,
-                    reason: "unsupported F2F conversion width",
-                });
+                return Err(self.fail(insn, "unsupported F2F conversion width"));
             }
         }
         Ok(())
@@ -2836,90 +2570,53 @@ impl<'a> SsaBuilder<'a> {
                 self.write_reg(state, dst, sel, None);
             }
             DecodedOp::Hset2 { dst, a, b, cmp, comb, accum, bool_float } => {
-                let va_u = {
-                    let h = self.eval_half_src(blk, state, a);
-                    self.alloc_val(blk, ValType::U32, SsaOp::Bitcast { to: ValType::U32, val: h })
-                };
-                let vb_u = {
-                    let h = self.eval_half_src(blk, state, b);
-                    self.alloc_val(blk, ValType::U32, SsaOp::Bitcast { to: ValType::U32, val: h })
-                };
-                let c16 = self.const_u32(blk, 16);
-                let va_hi = self.alloc_val(blk, ValType::U32, SsaOp::LShr(va_u, c16));
-                let vb_hi = self.alloc_val(blk, ValType::U32, SsaOp::LShr(vb_u, c16));
-                let fa0 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(va_u));
-                let fb0 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(vb_u));
-                let fa1 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(va_hi));
-                let fb1 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(vb_hi));
-                let c0 = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa0, b: fb0 });
-                let c1 = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa1, b: fb1 });
-                let r0 = self.combine_pred(blk, state, c0, comb, accum);
-                let r1 = self.combine_pred(blk, state, c1, comb, accum);
+                let (r0, r1) = self.eval_hset2_lanes(blk, state, a, b, cmp, comb, accum);
                 let true_half = self.const_u32(blk, if bool_float { 0x3c00 } else { 0xffff });
-                let lo = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: r0, t: true_half, f: self.zero_u32 });
-                let hi_base = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: r1, t: true_half, f: self.zero_u32 });
-                let hi = self.alloc_val(blk, ValType::U32, SsaOp::Shl(hi_base, c16));
-                let res = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo, hi));
+                let lo = self.select(blk, ValType::U32, r0, true_half, self.zero_u32);
+                let hi_base = self.select(blk, ValType::U32, r1, true_half, self.zero_u32);
+                let c16 = self.const_u32(blk, 16);
+                let hi = self.u32_op(blk, SsaOp::Shl(hi_base, c16));
+                let res = self.u32_op(blk, SsaOp::BitOr(lo, hi));
                 self.write_reg(state, dst, res, None);
             }
             DecodedOp::Hsetp2 { dst_p0, dst_p1, a, b, cmp, comb, accum } => {
-                let va_u = {
-                    let h = self.eval_half_src(blk, state, a);
-                    self.alloc_val(blk, ValType::U32, SsaOp::Bitcast { to: ValType::U32, val: h })
-                };
-                let vb_u = {
-                    let h = self.eval_half_src(blk, state, b);
-                    self.alloc_val(blk, ValType::U32, SsaOp::Bitcast { to: ValType::U32, val: h })
-                };
-                let c16 = self.const_u32(blk, 16);
-                let va_hi = self.alloc_val(blk, ValType::U32, SsaOp::LShr(va_u, c16));
-                let vb_hi = self.alloc_val(blk, ValType::U32, SsaOp::LShr(vb_u, c16));
-                let fa0 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(va_u));
-                let fb0 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(vb_u));
-                let fa1 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(va_hi));
-                let fb1 = self.alloc_val(blk, ValType::F32, SsaOp::FConvertF16LoToF32(vb_hi));
-                let c0 = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa0, b: fb0 });
-                let c1 = self.alloc_val(blk, ValType::Bool, SsaOp::FSet { cmp, a: fa1, b: fb1 });
-                let p0_val = self.combine_pred(blk, state, c0, comb, accum);
-                let p1_val = self.combine_pred(blk, state, c1, comb, accum);
-                if dst_p0 < 7 {
-                    state.p[dst_p0 as usize] = p0_val;
-                }
-                if dst_p1 < 7 {
-                    state.p[dst_p1 as usize] = p1_val;
-                }
+                let (p0_val, p1_val) = self.eval_hset2_lanes(blk, state, a, b, cmp, comb, accum);
+                self.write_pred(state, false, dst_p0, p0_val);
+                self.write_pred(state, false, dst_p1, p1_val);
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn lower_memory_op(
+    #[allow(clippy::too_many_arguments)]
+    fn eval_hset2_lanes(
         &mut self,
-        insn: DecodedInsn,
         blk: usize,
-        state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
-        match insn.op {
-            DecodedOp::Ldc { dst, bank, offset, index_reg, width } => {
-                self.lower_ldc(blk, state, dst, false, bank, offset, index_reg, width);
-                Ok(())
-            }
-            DecodedOp::Uldc { dst_ur, bank, offset, index_reg, width } => {
-                self.lower_ldc(blk, state, dst_ur, true, bank, offset, index_reg, width);
-                Ok(())
-            }
-            DecodedOp::Ldg { .. } | DecodedOp::Stg { .. } | DecodedOp::Ldgsts { .. } => {
-                self.lower_global_mem_op(insn, blk, state)
-            }
-            DecodedOp::Lds { .. } | DecodedOp::Sts { .. } => self.lower_shared_mem_op(insn, blk, state),
-            DecodedOp::Ldl { .. } | DecodedOp::Stl { .. } => self.lower_local_mem_op(insn, blk, state),
-            DecodedOp::Atoms { .. }
-            | DecodedOp::AtomsCas { .. }
-            | DecodedOp::Atomg { .. }
-            | DecodedOp::Red { .. } => self.lower_atomic_mem_op(insn, blk, state),
-            _ => Ok(()),
-        }
+        state: &RegState,
+        a: HalfSrc,
+        b: HalfSrc,
+        cmp: FloatCmp,
+        comb: BoolComb,
+        accum: PredGuard,
+    ) -> (ValueId, ValueId) {
+        let va_h = self.eval_half_src(blk, state, a);
+        let vb_h = self.eval_half_src(blk, state, b);
+        let va_u = self.to_u32_bits(blk, va_h);
+        let vb_u = self.to_u32_bits(blk, vb_h);
+        let c16 = self.const_u32(blk, 16);
+        let va_hi = self.u32_op(blk, SsaOp::LShr(va_u, c16));
+        let vb_hi = self.u32_op(blk, SsaOp::LShr(vb_u, c16));
+        let fa0 = self.f32_op(blk, SsaOp::FConvertF16LoToF32(va_u));
+        let fb0 = self.f32_op(blk, SsaOp::FConvertF16LoToF32(vb_u));
+        let fa1 = self.f32_op(blk, SsaOp::FConvertF16LoToF32(va_hi));
+        let fb1 = self.f32_op(blk, SsaOp::FConvertF16LoToF32(vb_hi));
+        let c0 = self.bool_op(blk, SsaOp::FSet { cmp, a: fa0, b: fb0 });
+        let c1 = self.bool_op(blk, SsaOp::FSet { cmp, a: fa1, b: fb1 });
+        (
+            self.combine_pred(blk, state, c0, comb, accum),
+            self.combine_pred(blk, state, c1, comb, accum),
+        )
     }
 
     fn word_base_from_byte_addr(&mut self, blk: usize, byte_addr: ValueId) -> ValueId {
@@ -2936,14 +2633,55 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_subword_atomic_store(
+        &mut self,
+        blk: usize,
+        word_base: ValueId,
+        byte_addr: ValueId,
+        val: ValueId,
+        width: MemWidth,
+        ssbo_idx: Option<usize>,
+    ) {
+        let (byte_mask, bit_mask) = match width {
+            MemWidth::U8 | MemWidth::S8 => (3u32, 0xffu32),
+            _ => (2u32, 0xffffu32),
+        };
+        let bm_v = self.const_u32(blk, byte_mask);
+        let byte_pos = self.u32_op(blk, SsaOp::BitAnd(byte_addr, bm_v));
+        let c3 = self.const_u32(blk, 3);
+        let bit_shift = self.u32_op(blk, SsaOp::Shl(byte_pos, c3));
+        let mask_v = self.const_u32(blk, bit_mask);
+        let val_m = self.u32_op(blk, SsaOp::BitAnd(val, mask_v));
+        let ins_bits = self.u32_op(blk, SsaOp::Shl(val_m, bit_shift));
+        let shifted_mask = self.u32_op(blk, SsaOp::Shl(mask_v, bit_shift));
+        let clear_mask = self.u32_op(blk, SsaOp::BitNot(shifted_mask));
+        for (op, data) in [(AtomicOp::And, clear_mask), (AtomicOp::Or, ins_bits)] {
+            let ssa_op = match ssbo_idx {
+                Some(idx) => SsaOp::AtomicSsboWord {
+                    ssbo_idx: idx,
+                    word_idx: word_base,
+                    op,
+                    signed: false,
+                    data,
+                },
+                None => SsaOp::AtomicSharedWord {
+                    word_idx: word_base,
+                    op,
+                    signed: false,
+                    data,
+                },
+            };
+            let _ = self.u32_op(blk, ssa_op);
+        }
+    }
+
     fn lower_global_mem_op(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
     ) -> Result<(), FallbackReason> {
-        let off = (insn.index * 16) as u32;
-        let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
         match insn.op {
             DecodedOp::Ldg { dst, base_reg, uniform_reg, imm_offset, width, reg_64bit: _, coherent, descriptor_mode } => {
                 let effective_ur = if descriptor_mode { None } else { uniform_reg };
@@ -2953,7 +2691,7 @@ impl<'a> SsaBuilder<'a> {
                 let Some((ssbo_idx, byte_addr)) =
                     self.resolve_global_ptr(blk, state, base_reg, effective_ur, imm_offset, false, width)
                 else {
-                    return fail("unresolved global memory pointer for LDG");
+                    return Err(self.fail(insn, "unresolved global memory pointer for LDG"));
                 };
                 self.info.uses_global_memory = true;
                 self.lower_ssbo_load(blk, state, ssbo_idx, byte_addr, dst, width);
@@ -2963,48 +2701,14 @@ impl<'a> SsaBuilder<'a> {
                 let Some((ssbo_idx, byte_addr)) =
                     self.resolve_global_ptr(blk, state, base_reg, effective_ur, imm_offset, true, width)
                 else {
-                    return fail("unresolved global memory pointer for STG");
+                    return Err(self.fail(insn, "unresolved global memory pointer for STG"));
                 };
                 self.info.uses_global_memory = true;
                 self.info.stores_global_memory = true;
                 let word_base = self.word_base_from_byte_addr(blk, byte_addr);
                 if is_subword_width(width) {
                     let val = self.read_reg(state, src_reg);
-                    let (byte_mask, bit_mask) = match width {
-                        MemWidth::U8 | MemWidth::S8 => (3u32, 0xffu32),
-                        _ => (2u32, 0xffffu32),
-                    };
-                    let bm_v = self.const_u32(blk, byte_mask);
-                    let byte_pos = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(byte_addr, bm_v));
-                    let c3 = self.const_u32(blk, 3);
-                    let bit_shift = self.alloc_val(blk, ValType::U32, SsaOp::Shl(byte_pos, c3));
-                    let mask_v = self.const_u32(blk, bit_mask);
-                    let val_m = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(val, mask_v));
-                    let ins_bits = self.alloc_val(blk, ValType::U32, SsaOp::Shl(val_m, bit_shift));
-                    let shifted_mask = self.alloc_val(blk, ValType::U32, SsaOp::Shl(mask_v, bit_shift));
-                    let clear_mask = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(shifted_mask));
-                    let _ = self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::AtomicSsboWord {
-                            ssbo_idx,
-                            word_idx: word_base,
-                            op: AtomicOp::And,
-                            signed: false,
-                            data: clear_mask,
-                        },
-                    );
-                    let _ = self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::AtomicSsboWord {
-                            ssbo_idx,
-                            word_idx: word_base,
-                            op: AtomicOp::Or,
-                            signed: false,
-                            data: ins_bits,
-                        },
-                    );
+                    self.emit_subword_atomic_store(blk, word_base, byte_addr, val, width, Some(ssbo_idx));
                 } else {
                     for w in 0..width.word_count() {
                         let w_idx = self.word_idx_at(blk, word_base, w);
@@ -3023,7 +2727,7 @@ impl<'a> SsaBuilder<'a> {
                     false,
                     MemWidth::B128,
                 ) else {
-                    return fail("unresolved global memory pointer for LDGSTS");
+                    return Err(self.fail(insn, "unresolved global memory pointer for LDGSTS"));
                 };
                 let Some(s_byte_addr) = self.resolve_shared_addr(
                     blk,
@@ -3033,31 +2737,19 @@ impl<'a> SsaBuilder<'a> {
                     shared_offset,
                     0,
                 ) else {
-                    return fail("invalid shared address for LDGSTS");
+                    return Err(self.fail(insn, "invalid shared address for LDGSTS"));
                 };
                 self.info.uses_global_memory = true;
                 self.record_shared_extent(shared_offset, 4);
                 let g_word_base = self.word_base_from_byte_addr(blk, g_byte_addr);
                 let s_word_base = self.word_base_from_byte_addr(blk, s_byte_addr);
-                let en_cond = if enable.is_always_true() {
-                    None
-                } else {
-                    Some(self.read_pred(blk, state, enable))
-                };
+                let en_cond = (!enable.is_always_true()).then(|| self.read_pred(blk, state, enable));
                 for w in 0..4u32 {
                     let gw = self.word_idx_at(blk, g_word_base, w);
                     let sw = self.word_idx_at(blk, s_word_base, w);
-                    let loaded = self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::LoadSsboWord { ssbo_idx, word_idx: gw },
-                    );
+                    let loaded = self.u32_op(blk, SsaOp::LoadSsboWord { ssbo_idx, word_idx: gw });
                     let val = match en_cond {
-                        Some(cond) => self.alloc_val(
-                            blk,
-                            ValType::U32,
-                            SsaOp::Select { cond, t: loaded, f: self.zero_u32 },
-                        ),
+                        Some(cond) => self.select(blk, ValType::U32, cond, loaded, self.zero_u32),
                         None => loaded,
                     };
                     self.emit_void(blk, SsaOp::StoreSharedWord { word_idx: sw, val });
@@ -3074,63 +2766,29 @@ impl<'a> SsaBuilder<'a> {
         blk: usize,
         state: &mut RegState,
     ) -> Result<(), FallbackReason> {
-        let off = (insn.index * 16) as u32;
-        let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
         match insn.op {
             DecodedOp::Lds { dst, base_reg, uniform_reg, imm_offset, stride, width } => {
                 let Some(byte_addr) = self.resolve_shared_addr(blk, state, base_reg, uniform_reg, imm_offset, stride) else {
-                    return fail("invalid shared address");
+                    return Err(self.fail(insn, "invalid shared address"));
                 };
                 self.record_shared_extent(imm_offset, width.word_count());
                 let word_base = self.word_base_from_byte_addr(blk, byte_addr);
                 for w in 0..width.word_count() {
                     let w_idx = self.word_idx_at(blk, word_base, w);
-                    let loaded = self.alloc_val(blk, ValType::U32, SsaOp::LoadSharedWord { word_idx: w_idx });
+                    let loaded = self.u32_op(blk, SsaOp::LoadSharedWord { word_idx: w_idx });
                     let final_val = self.extract_subword(blk, loaded, byte_addr, width);
                     self.write_reg(state, dst.saturating_add(w as u8), final_val, None);
                 }
             }
             DecodedOp::Sts { src_reg, base_reg, uniform_reg, imm_offset, stride, width } => {
                 let Some(byte_addr) = self.resolve_shared_addr(blk, state, base_reg, uniform_reg, imm_offset, stride) else {
-                    return fail("invalid shared address");
+                    return Err(self.fail(insn, "invalid shared address"));
                 };
                 self.record_shared_extent(imm_offset, width.word_count());
                 let word_base = self.word_base_from_byte_addr(blk, byte_addr);
                 if is_subword_width(width) {
                     let val = self.read_reg(state, src_reg);
-                    let (byte_mask, bit_mask) = match width {
-                        MemWidth::U8 | MemWidth::S8 => (3u32, 0xffu32),
-                        _ => (2u32, 0xffffu32),
-                    };
-                    let bm_v = self.const_u32(blk, byte_mask);
-                    let byte_pos = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(byte_addr, bm_v));
-                    let c3 = self.const_u32(blk, 3);
-                    let bit_shift = self.alloc_val(blk, ValType::U32, SsaOp::Shl(byte_pos, c3));
-                    let mask_v = self.const_u32(blk, bit_mask);
-                    let val_m = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(val, mask_v));
-                    let ins_bits = self.alloc_val(blk, ValType::U32, SsaOp::Shl(val_m, bit_shift));
-                    let shifted_mask = self.alloc_val(blk, ValType::U32, SsaOp::Shl(mask_v, bit_shift));
-                    let clear_mask = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(shifted_mask));
-                    let _ = self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::AtomicSharedWord {
-                            word_idx: word_base,
-                            op: AtomicOp::And,
-                            signed: false,
-                            data: clear_mask,
-                        },
-                    );
-                    let _ = self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::AtomicSharedWord {
-                            word_idx: word_base,
-                            op: AtomicOp::Or,
-                            signed: false,
-                            data: ins_bits,
-                        },
-                    );
+                    self.emit_subword_atomic_store(blk, word_base, byte_addr, val, width, None);
                 } else {
                     for w in 0..width.word_count() {
                         let w_idx = self.word_idx_at(blk, word_base, w);
@@ -3206,21 +2864,59 @@ impl<'a> SsaBuilder<'a> {
         self.word_base_from_byte_addr(blk, byte_addr)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_global_atomic_op(
+        &mut self,
+        insn: DecodedInsn,
+        blk: usize,
+        state: &mut RegState,
+        dst: Option<u8>,
+        base_reg: u8,
+        uniform_reg: Option<u8>,
+        imm_offset: i32,
+        src_a: u8,
+        atom_op: AtomicOp,
+        signed: bool,
+        unresolved_err: &'static str,
+    ) -> Result<(), FallbackReason> {
+        let Some((ssbo_idx, byte_addr)) =
+            self.resolve_global_ptr(blk, state, base_reg, uniform_reg, imm_offset, true, MemWidth::B32)
+        else {
+            return Err(self.fail(insn, unresolved_err));
+        };
+        self.info.uses_global_memory = true;
+        self.info.stores_global_memory = true;
+        if signed && atom_op == AtomicOp::Min {
+            self.info.uses_atomic_s32_min = true;
+        }
+        if signed && atom_op == AtomicOp::Max {
+            self.info.uses_atomic_s32_max = true;
+        }
+        let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
+        let data = self.read_reg(state, src_a);
+        let res = self.u32_op(
+            blk,
+            SsaOp::AtomicSsboWord { ssbo_idx, word_idx, op: atom_op, signed, data },
+        );
+        if let Some(d) = dst {
+            self.write_reg(state, d, res, None);
+        }
+        Ok(())
+    }
+
     fn lower_atomic_mem_op(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
     ) -> Result<(), FallbackReason> {
-        let off = (insn.index * 16) as u32;
-        let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
         match insn.op {
             DecodedOp::Atoms { dst, base_reg, imm_offset, src_a, op: atom_op, is_64bit, signed, inc_stride } => {
                 if is_64bit || atom_op == AtomicOp::Dec {
-                    return fail("64-bit or dec ATOMS");
+                    return Err(self.fail(insn, "64-bit or dec ATOMS"));
                 }
                 let Some(byte_addr) = self.resolve_shared_addr(blk, state, base_reg, None, imm_offset, inc_stride) else {
-                    return fail("invalid ATOMS address");
+                    return Err(self.fail(insn, "invalid ATOMS address"));
                 };
                 self.record_shared_extent(imm_offset, 1);
                 let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
@@ -3236,31 +2932,21 @@ impl<'a> SsaBuilder<'a> {
                 if signed && eff_op == AtomicOp::Max {
                     self.info.uses_atomic_s32_max = true;
                 }
-                let res = self.alloc_val(blk, ValType::U32, SsaOp::AtomicSharedWord { word_idx, op: eff_op, signed, data });
+                let res = self.u32_op(blk, SsaOp::AtomicSharedWord { word_idx, op: eff_op, signed, data });
                 self.write_reg(state, dst, res, None);
             }
             DecodedOp::AtomsCas { dst, base_reg, cmp_reg, new_reg, imm_offset, stride, spin } => {
                 let Some(byte_addr) = self.resolve_shared_addr(blk, state, base_reg, None, imm_offset, stride) else {
-                    return fail("invalid ATOMS.CAS address");
+                    return Err(self.fail(insn, "invalid ATOMS.CAS address"));
                 };
                 self.record_shared_extent(imm_offset, 1);
                 let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
                 let comparator = self.read_reg(state, cmp_reg);
                 let value = self.read_reg(state, new_reg);
-                let old = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::AtomicSharedCas { word_idx, comparator, value },
-                );
+                let old = self.u32_op(blk, SsaOp::AtomicSharedCas { word_idx, comparator, value });
                 let out = if spin {
-                    let eq = self.alloc_val(
-                        blk,
-                        ValType::Bool,
-                        SsaOp::IntCmp { cmp: IntCmp::Eq, signed: false, a: old, b: comparator },
-                    );
-                    let one = self.const_u32(blk, 1);
-                    let zero = self.const_u32(blk, 0);
-                    self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: eq, t: one, f: zero })
+                    let eq = self.icmp(blk, IntCmp::Eq, false, old, comparator);
+                    self.select(blk, ValType::U32, eq, self.one_u32, self.zero_u32)
                 } else {
                     old
                 };
@@ -3268,106 +2954,43 @@ impl<'a> SsaBuilder<'a> {
             }
             DecodedOp::Atomg { dst, base_reg, uniform_reg, imm_offset, src_a, op: atom_op, signed } => {
                 if matches!(atom_op, AtomicOp::Inc | AtomicOp::Dec) {
-                    return fail("inc/dec ATOMG");
+                    return Err(self.fail(insn, "inc/dec ATOMG"));
                 }
-                let Some((ssbo_idx, byte_addr)) =
-                    self.resolve_global_ptr(blk, state, base_reg, uniform_reg, imm_offset, true, MemWidth::B32)
-                else {
-                    return fail("unresolved ATOMG base pointer");
-                };
-                self.info.uses_global_memory = true;
-                self.info.stores_global_memory = true;
-                let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
-                let data = self.read_reg(state, src_a);
-                if signed && atom_op == AtomicOp::Min {
-                    self.info.uses_atomic_s32_min = true;
-                }
-                if signed && atom_op == AtomicOp::Max {
-                    self.info.uses_atomic_s32_max = true;
-                }
-                let res = self.alloc_val(
+                self.emit_global_atomic_op(
+                    insn,
                     blk,
-                    ValType::U32,
-                    SsaOp::AtomicSsboWord { ssbo_idx, word_idx, op: atom_op, signed, data },
-                );
-                if let Some(d) = dst {
-                    self.write_reg(state, d, res, None);
-                }
+                    state,
+                    dst,
+                    base_reg,
+                    uniform_reg,
+                    imm_offset,
+                    src_a,
+                    atom_op,
+                    signed,
+                    "unresolved ATOMG base pointer",
+                )?;
             }
             DecodedOp::Red { base_reg, uniform_reg, imm_offset, src_a, op: atom_op, signed, is_f32 } => {
                 if is_f32 {
-                    return fail("F32 RED atomic unimplemented in direct SSA");
+                    return Err(self.fail(insn, "F32 RED atomic unimplemented in direct SSA"));
                 }
-                let Some((ssbo_idx, byte_addr)) =
-                    self.resolve_global_ptr(blk, state, base_reg, uniform_reg, imm_offset, true, MemWidth::B32)
-                else {
-                    return fail("unresolved RED base pointer");
-                };
-                self.info.uses_global_memory = true;
-                self.info.stores_global_memory = true;
-                if signed && atom_op == AtomicOp::Min {
-                    self.info.uses_atomic_s32_min = true;
-                }
-                if signed && atom_op == AtomicOp::Max {
-                    self.info.uses_atomic_s32_max = true;
-                }
-                let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
-                let data = self.read_reg(state, src_a);
-                let _ = self.alloc_val(
+                self.emit_global_atomic_op(
+                    insn,
                     blk,
-                    ValType::U32,
-                    SsaOp::AtomicSsboWord { ssbo_idx, word_idx, op: atom_op, signed, data },
-                );
+                    state,
+                    None,
+                    base_reg,
+                    uniform_reg,
+                    imm_offset,
+                    src_a,
+                    atom_op,
+                    signed,
+                    "unresolved RED base pointer",
+                )?;
             }
             _ => {}
         }
         Ok(())
-    }
-
-    fn lower_subgroup_or_sync_op(
-        &mut self,
-        insn: DecodedInsn,
-        blk: usize,
-        state: &mut RegState,
-    ) -> Result<(), FallbackReason> {
-        let off = (insn.index * 16) as u32;
-        let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
-        match insn.op {
-            DecodedOp::Shfl { .. } => self.lower_shfl(insn, blk, state),
-            DecodedOp::Vote { dst_reg, dst_uniform, pred_out, src_pred, mode } => {
-                if !self.profile.support_vote {
-                    return fail("subgroup vote unsupported");
-                }
-                self.info.uses_subgroup_vote = true;
-                let p = self.read_pred(blk, state, src_pred);
-                let ballot = self.alloc_val(blk, ValType::U32, SsaOp::SubgroupBallot { pred: p });
-                let vp = self.alloc_val(blk, ValType::Bool, SsaOp::SubgroupVote { mode, pred: p });
-                if dst_uniform {
-                    self.write_ureg(state, dst_reg, ballot, None);
-                    if pred_out < 7 {
-                        state.up[pred_out as usize] = vp;
-                    }
-                } else {
-                    self.write_reg(state, dst_reg, ballot, None);
-                    if pred_out < 7 {
-                        state.p[pred_out as usize] = vp;
-                    }
-                }
-                Ok(())
-            }
-            DecodedOp::BarSync { defer_blocking: _ } => {
-                self.emit_void(blk, SsaOp::ControlBarrier);
-                Ok(())
-            }
-            DecodedOp::Membar { scope } => {
-                self.emit_void(blk, SsaOp::MemoryBarrier { scope });
-                Ok(())
-            }
-            DecodedOp::Hmma { .. } => self.lower_hmma(insn, blk, state),
-            DecodedOp::Movm { .. } => self.lower_movm(insn, blk, state),
-            DecodedOp::Ldsm { .. } => self.lower_ldsm(insn, blk, state),
-            _ => Ok(()),
-        }
     }
 
     fn guest_lane_id_and_part_base(&mut self, blk: usize) -> (ValueId, Option<ValueId>) {
@@ -3407,17 +3030,12 @@ impl<'a> SsaBuilder<'a> {
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        src: u8,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::Movm { dst, src } = insn.op else {
-            return Ok(());
-        };
         let stage_bit = 1u32 << (self.stage as u32);
         if (self.profile.supported_subgroup_stages & stage_bit) == 0 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "subgroup shuffle unsupported for MOVM",
-            });
+            return Err(self.fail(insn, "subgroup shuffle unsupported for MOVM"));
         }
         self.info.uses_subgroup_shuffles = true;
         let src_val = self.read_reg(state, src);
@@ -3428,52 +3046,46 @@ impl<'a> SsaBuilder<'a> {
         let c4 = self.const_u32(blk, 4);
         let c16 = self.const_u32(blk, 16);
         let c0xffff = self.const_u32(blk, 0xffff);
-        let lane_mod4 = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(lane, c3));
-        let lo_hi = self.alloc_val(blk, ValType::U32, SsaOp::Shl(lane_mod4, c3));
-        let lane_shr3 = self.alloc_val(blk, ValType::U32, SsaOp::LShr(lane, c3));
-        let lo_lane = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo_hi, lane_shr3));
-        let hi_lane = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(lo_lane, c4));
+        let lane_mod4 = self.u32_op(blk, SsaOp::BitAnd(lane, c3));
+        let lo_hi = self.u32_op(blk, SsaOp::Shl(lane_mod4, c3));
+        let lane_shr3 = self.u32_op(blk, SsaOp::LShr(lane, c3));
+        let lo_lane = self.u32_op(blk, SsaOp::BitOr(lo_hi, lane_shr3));
+        let hi_lane = self.u32_op(blk, SsaOp::IAdd(lo_lane, c4));
         let v0 = self.shuffle_idx_guest(blk, src_val, lo_lane, part_base);
         let v1 = self.shuffle_idx_guest(blk, src_val, hi_lane, part_base);
-        let lane_shr2 = self.alloc_val(blk, ValType::U32, SsaOp::LShr(lane, c2));
-        let half_sel = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(lane_shr2, c1));
-        let shift = self.alloc_val(blk, ValType::U32, SsaOp::Shl(half_sel, c4));
-        let v0_s = self.alloc_val(blk, ValType::U32, SsaOp::LShr(v0, shift));
-        let lo = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(v0_s, c0xffff));
-        let v1_s = self.alloc_val(blk, ValType::U32, SsaOp::LShr(v1, shift));
-        let hi_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(v1_s, c16));
-        let res = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo, hi_shl));
+        let lane_shr2 = self.u32_op(blk, SsaOp::LShr(lane, c2));
+        let half_sel = self.u32_op(blk, SsaOp::BitAnd(lane_shr2, c1));
+        let shift = self.u32_op(blk, SsaOp::Shl(half_sel, c4));
+        let v0_s = self.u32_op(blk, SsaOp::LShr(v0, shift));
+        let lo = self.u32_op(blk, SsaOp::BitAnd(v0_s, c0xffff));
+        let v1_s = self.u32_op(blk, SsaOp::LShr(v1, shift));
+        let hi_shl = self.u32_op(blk, SsaOp::Shl(v1_s, c16));
+        let res = self.u32_op(blk, SsaOp::BitOr(lo, hi_shl));
         self.write_reg(state, dst, res, None);
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_ldsm(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        base_reg: u8,
+        uniform_reg: Option<u8>,
+        imm_offset: i32,
+        count: u8,
+        transpose: bool,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::Ldsm { dst, base_reg, uniform_reg, imm_offset, count, transpose } = insn.op else {
-            return Ok(());
-        };
         let stage_bit = 1u32 << (self.stage as u32);
         if (self.profile.supported_subgroup_stages & stage_bit) == 0 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "subgroup shuffle unsupported for LDSM",
-            });
+            return Err(self.fail(insn, "subgroup shuffle unsupported for LDSM"));
         }
         self.info.uses_subgroup_shuffles = true;
-        let mut base = self.read_reg(state, base_reg);
-        if let Some(ur) = uniform_reg {
-            let ur_val = self.read_ureg(state, ur);
-            base = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(base, ur_val));
-        }
-        if imm_offset != 0 {
-            let imm = self.const_u32(blk, imm_offset as u32);
-            base = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(base, imm));
-        }
+        let base = self
+            .resolve_shared_addr(blk, state, base_reg, uniform_reg, imm_offset, 0)
+            .unwrap_or(self.zero_u32);
         if self.shared_bytes_needed < 4 {
             self.shared_bytes_needed = 4;
         }
@@ -3483,41 +3095,36 @@ impl<'a> SsaBuilder<'a> {
         let c3 = self.const_u32(blk, 3);
         let c16 = self.const_u32(blk, 16);
         let c0xffff = self.const_u32(blk, 0xffff);
-        let lane_mod4 = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(lane, c3));
-        let lane_shr2 = self.alloc_val(blk, ValType::U32, SsaOp::LShr(lane, c2));
+        let lane_mod4 = self.u32_op(blk, SsaOp::BitAnd(lane, c3));
+        let lane_shr2 = self.u32_op(blk, SsaOp::LShr(lane, c2));
 
         let mut results = [self.zero_u32; 4];
         if transpose {
-            let row_pair = self.alloc_val(blk, ValType::U32, SsaOp::Shl(lane_mod4, c1));
-            let col_off = self.alloc_val(blk, ValType::U32, SsaOp::Shl(lane_shr2, c1));
+            let row_pair = self.u32_op(blk, SsaOp::Shl(lane_mod4, c1));
+            let col_off = self.u32_op(blk, SsaOp::Shl(lane_shr2, c1));
             for (m, res) in results.iter_mut().enumerate().take(usize::from(count)) {
                 let mut halves = [self.zero_u32; 2];
                 for (half, slot) in halves.iter_mut().enumerate() {
                     let row_off = self.const_u32(blk, (m * 8 + half) as u32);
-                    let src_lane = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(row_pair, row_off));
+                    let src_lane = self.u32_op(blk, SsaOp::IAdd(row_pair, row_off));
                     let row_addr = self.shuffle_idx_guest(blk, base, src_lane, part_base);
-                    let byte_addr = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(row_addr, col_off));
-                    let word_idx = self.alloc_val(blk, ValType::U32, SsaOp::LShr(byte_addr, c2));
-                    let word = self.alloc_val(blk, ValType::U32, SsaOp::LoadSharedWord { word_idx });
+                    let byte_addr = self.u32_op(blk, SsaOp::IAdd(row_addr, col_off));
+                    let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
+                    let word = self.u32_op(blk, SsaOp::LoadSharedWord { word_idx });
                     *slot = self.extract_subword(blk, word, byte_addr, MemWidth::U16);
                 }
-                let lo = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(halves[0], c0xffff));
-                let hi = self.alloc_val(blk, ValType::U32, SsaOp::Shl(halves[1], c16));
-                *res = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo, hi));
+                let lo = self.u32_op(blk, SsaOp::BitAnd(halves[0], c0xffff));
+                let hi = self.u32_op(blk, SsaOp::Shl(halves[1], c16));
+                *res = self.u32_op(blk, SsaOp::BitOr(lo, hi));
             }
         } else {
-            let col_off = self.alloc_val(blk, ValType::U32, SsaOp::Shl(lane_mod4, c2));
+            let col_off = self.u32_op(blk, SsaOp::Shl(lane_mod4, c2));
             for (m, res) in results.iter_mut().enumerate().take(usize::from(count)) {
-                let src_lane = if m == 0 {
-                    lane_shr2
-                } else {
-                    let off = self.const_u32(blk, (m * 8) as u32);
-                    self.alloc_val(blk, ValType::U32, SsaOp::IAdd(lane_shr2, off))
-                };
+                let src_lane = self.word_idx_at(blk, lane_shr2, (m * 8) as u32);
                 let row_addr = self.shuffle_idx_guest(blk, base, src_lane, part_base);
-                let byte_addr = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(row_addr, col_off));
-                let word_idx = self.alloc_val(blk, ValType::U32, SsaOp::LShr(byte_addr, c2));
-                *res = self.alloc_val(blk, ValType::U32, SsaOp::LoadSharedWord { word_idx });
+                let byte_addr = self.u32_op(blk, SsaOp::IAdd(row_addr, col_off));
+                let word_idx = self.word_base_from_byte_addr(blk, byte_addr);
+                *res = self.u32_op(blk, SsaOp::LoadSharedWord { word_idx });
             }
         }
         for (m, &res) in results.iter().enumerate().take(usize::from(count)) {
@@ -3583,14 +3190,31 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
+    fn extract_masked_tex_comps(
+        &mut self,
+        blk: usize,
+        tex_op: ValueId,
+        mask: u8,
+        bitcast_f32_to_u32: bool,
+    ) -> Vec<ValueId> {
+        let mut out = Vec::with_capacity(4);
+        for comp in 0..4u8 {
+            if (mask & (1 << comp)) != 0 {
+                out.push(self.u32_op(
+                    blk,
+                    SsaOp::TexExtract { tex_op, comp, bitcast_f32_to_u32 },
+                ));
+            }
+        }
+        out
+    }
+
     fn lower_tex_surface_op(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
     ) -> Result<(), FallbackReason> {
-        let off = (insn.index * 16) as u32;
-        let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
         let read_split_inputs = |builder: &Self, state: &RegState, src_a: u8, src_b: u8, total: usize| -> [ValueId; 5] {
             let in_a = if total <= 4 { total.div_ceil(2) } else { 4 };
             let mut out = [builder.zero_u32; 5];
@@ -3609,105 +3233,62 @@ impl<'a> SsaBuilder<'a> {
             out
         };
         let reorder_tex_coords = |builder: &mut Self, raw: &[ValueId], dim: u8, array_as_f32: bool| -> ([ValueId; 4], usize) {
-            let c0xffff = builder.const_u32(blk, 0xffff);
             let mut coords = [builder.zero_u32; 4];
-            match dim {
-                0 => {
-                    coords[0] = raw[0];
-                    (coords, 1)
-                }
-                1 => {
-                    coords[0] = raw[0];
-                    coords[1] = raw[1];
-                    (coords, 2)
-                }
-                2 | 3 => {
-                    coords[0] = raw[0];
-                    coords[1] = raw[1];
-                    coords[2] = raw[2];
-                    (coords, 3)
-                }
-                4 => {
-                    let layer_u = builder.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw[0], c0xffff));
-                    let layer = if array_as_f32 {
-                        builder.alloc_val(blk, ValType::U32, SsaOp::UConvertToF32(layer_u))
-                    } else {
-                        layer_u
-                    };
-                    coords[0] = raw[1];
-                    coords[1] = layer;
-                    (coords, 2)
-                }
-                5 => {
-                    let layer_u = builder.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw[0], c0xffff));
-                    let layer = if array_as_f32 {
-                        builder.alloc_val(blk, ValType::U32, SsaOp::UConvertToF32(layer_u))
-                    } else {
-                        layer_u
-                    };
-                    coords[0] = raw[1];
-                    coords[1] = raw[2];
-                    coords[2] = layer;
-                    (coords, 3)
-                }
-                7 => {
-                    let layer_u = builder.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw[0], c0xffff));
-                    let layer = if array_as_f32 {
-                        builder.alloc_val(blk, ValType::U32, SsaOp::UConvertToF32(layer_u))
-                    } else {
-                        layer_u
-                    };
-                    coords[0] = raw[1];
-                    coords[1] = raw[2];
-                    coords[2] = raw[3];
-                    coords[3] = layer;
-                    (coords, 4)
-                }
-                _ => (coords, 0),
+            if matches!(dim, 4 | 5 | 7) {
+                let c0xffff = builder.const_u32(blk, 0xffff);
+                let layer_u = builder.u32_op(blk, SsaOp::BitAnd(raw[0], c0xffff));
+                let layer = if array_as_f32 {
+                    builder.u32_op(blk, SsaOp::UConvertToF32(layer_u))
+                } else {
+                    layer_u
+                };
+                let n = match dim {
+                    4 => 1usize,
+                    5 => 2,
+                    _ => 3,
+                };
+                coords[..n].copy_from_slice(&raw[1..=n]);
+                coords[n] = layer;
+                return (coords, n + 1);
             }
+            let n = match dim {
+                0 => 1usize,
+                1 => 2,
+                2 | 3 => 3,
+                _ => return (coords, 0),
+            };
+            coords[..n].copy_from_slice(&raw[..n]);
+            (coords, n)
         };
 
         match insn.op {
             DecodedOp::Tex { dst0, dst1, src_a, src_b, bank, cbuf_offset, dim, mask, lod_mode, packed_f16 } => {
                 let Some(tex_type) = Self::tex_type_from_sass_dim(dim) else {
-                    return fail("unsupported TEX dimension");
+                    return Err(self.fail(insn, "unsupported TEX dimension"));
                 };
                 let coord_count = match dim {
                     0 => 1,
                     1 | 4 => 2,
                     2 | 3 | 5 => 3,
                     7 => 4,
-                    _ => return fail("unsupported TEX dimension"),
+                    _ => return Err(self.fail(insn, "unsupported TEX dimension")),
                 };
                 let has_lod = lod_mode == 3;
                 let inputs = read_split_inputs(self, state, src_a, src_b, coord_count + usize::from(has_lod));
                 let (coords, coord_len) = reorder_tex_coords(self, &inputs, dim, true);
                 let lod = if has_lod { inputs[coord_count] } else { self.zero_u32 };
                 let tex_idx = self.info.record_texture(bank, cbuf_offset, tex_type, false, false, false);
-                let sample = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::TexSample { tex_idx, tex_type, coords, coord_len, lod },
-                );
-                let mut extracted = Vec::with_capacity(4);
-                for comp in 0..4u8 {
-                    if (mask & (1 << comp)) != 0 {
-                        extracted.push(self.alloc_val(
-                            blk,
-                            ValType::U32,
-                            SsaOp::TexExtract { tex_op: sample, comp, bitcast_f32_to_u32: true },
-                        ));
-                    }
-                }
+                let sample = self.u32_op(blk, SsaOp::TexSample { tex_idx, tex_type, coords, coord_len, lod });
+                let extracted = self.extract_masked_tex_comps(blk, sample, mask, true);
                 if packed_f16 {
                     let c16 = self.const_u32(blk, 16);
                     let mut packed = Vec::with_capacity(2);
                     for pair in extracted.chunks(2) {
-                        let h0 = self.alloc_val(blk, ValType::U32, SsaOp::FConvertF32ToF16Lo(pair[0]));
+                        let h0 = self.u32_op(blk, SsaOp::FConvertF32ToF16Lo(pair[0]));
                         let p = if pair.len() > 1 {
-                            let h1 = self.alloc_val(blk, ValType::U32, SsaOp::FConvertF32ToF16Lo(pair[1]));
-                            let h1_hi = self.alloc_val(blk, ValType::U32, SsaOp::Shl(h1, c16));
-                            self.alloc_val(blk, ValType::U32, SsaOp::BitOr(h0, h1_hi))
+                            let h1 = self.u32_op(blk, SsaOp::FConvertF32ToF16Lo(pair[1]));
+                            let h1_hi = self.u32_op(blk, SsaOp::Shl(h1, c16));
+                            self.u32_op(blk, SsaOp::BitOr(h0, h1_hi))
                         } else {
                             h0
                         };
@@ -3721,61 +3302,35 @@ impl<'a> SsaBuilder<'a> {
             }
             DecodedOp::Tld { dst0, dst1, src_a, src_b, bank, cbuf_offset, dim, mask, lod_mode } => {
                 let Some(tex_type) = Self::tex_type_from_sass_dim(dim) else {
-                    return fail("unsupported TLD dimension");
+                    return Err(self.fail(insn, "unsupported TLD dimension"));
                 };
                 let coord_count = match dim {
                     0 => 1,
                     1 => 2,
                     2 | 5 => 3,
-                    _ => return fail("unsupported TLD dimension"),
+                    _ => return Err(self.fail(insn, "unsupported TLD dimension")),
                 };
                 let has_lod = lod_mode == 3;
                 let inputs = read_split_inputs(self, state, src_a, src_b, coord_count + usize::from(has_lod));
                 let (coords, coord_len) = reorder_tex_coords(self, &inputs, dim, false);
                 let lod = if has_lod { inputs[coord_count] } else { self.zero_u32 };
                 let tex_idx = self.info.record_texture(bank, cbuf_offset, tex_type, false, false, false);
-                let fetch = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::TexFetch { tex_idx, tex_type, coords, coord_len, lod },
-                );
-                let mut extracted = Vec::with_capacity(4);
-                for comp in 0..4u8 {
-                    if (mask & (1 << comp)) != 0 {
-                        extracted.push(self.alloc_val(
-                            blk,
-                            ValType::U32,
-                            SsaOp::TexExtract { tex_op: fetch, comp, bitcast_f32_to_u32: true },
-                        ));
-                    }
-                }
+                let fetch = self.u32_op(blk, SsaOp::TexFetch { tex_idx, tex_type, coords, coord_len, lod });
+                let extracted = self.extract_masked_tex_comps(blk, fetch, mask, true);
                 self.write_tex_outputs(state, dst0, dst1, &extracted);
                 Ok(())
             }
             DecodedOp::Tld4 { dst0, dst1, src_a, src_b, bank, cbuf_offset, dim, mask, comp } => {
                 let Some(tex_type) = Self::tex_type_from_sass_dim(dim) else {
-                    return fail("unsupported TLD4 dimension");
+                    return Err(self.fail(insn, "unsupported TLD4 dimension"));
                 };
                 let coord_count = if dim == 5 { 3 } else { 2 };
                 let inputs = read_split_inputs(self, state, src_a, src_b, coord_count);
                 let (coords4, coord_len) = reorder_tex_coords(self, &inputs, dim, true);
                 let coords = [coords4[0], coords4[1], coords4[2]];
                 let tex_idx = self.info.record_texture(bank, cbuf_offset, tex_type, false, false, false);
-                let gather = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::TexGather { tex_idx, tex_type, coords, coord_len, comp },
-                );
-                let mut extracted = Vec::with_capacity(4);
-                for c in 0..4u8 {
-                    if (mask & (1 << c)) != 0 {
-                        extracted.push(self.alloc_val(
-                            blk,
-                            ValType::U32,
-                            SsaOp::TexExtract { tex_op: gather, comp: c, bitcast_f32_to_u32: true },
-                        ));
-                    }
-                }
+                let gather = self.u32_op(blk, SsaOp::TexGather { tex_idx, tex_type, coords, coord_len, comp });
+                let extracted = self.extract_masked_tex_comps(blk, gather, mask, true);
                 self.write_tex_outputs(state, dst0, dst1, &extracted);
                 Ok(())
             }
@@ -3787,81 +3342,47 @@ impl<'a> SsaBuilder<'a> {
                     .and_then(|h| self.snapshot.texture_types.get(h).copied())
                     .unwrap_or(crate::reflect::TEX_TYPE_2D);
                 if tex_type > crate::reflect::TEX_TYPE_ARRAY_CUBE {
-                    return fail("unsupported TXQ texture type");
+                    return Err(self.fail(insn, "unsupported TXQ texture type"));
                 }
                 let lod = if lod_reg == 255 { self.zero_u32 } else { self.read_reg(state, lod_reg) };
                 let tex_idx = self.info.record_texture(bank, cbuf_offset, tex_type, false, false, false);
-                let mut vals = Vec::with_capacity(4);
-                if (mask & 0x7) != 0 {
-                    let sz = self.alloc_val(blk, ValType::U32, SsaOp::TexQuerySize { tex_idx, tex_type, lod });
-                    for c in 0..3u8 {
-                        if (mask & (1 << c)) != 0 {
-                            vals.push(self.alloc_val(
-                                blk,
-                                ValType::U32,
-                                SsaOp::TexExtract { tex_op: sz, comp: c, bitcast_f32_to_u32: false },
-                            ));
-                        }
-                    }
-                }
+                let mut vals = if (mask & 0x7) != 0 {
+                    let sz = self.u32_op(blk, SsaOp::TexQuerySize { tex_idx, tex_type, lod });
+                    self.extract_masked_tex_comps(blk, sz, mask & 0x7, false)
+                } else {
+                    Vec::with_capacity(1)
+                };
                 if (mask & 0x8) != 0 {
-                    vals.push(self.alloc_val(blk, ValType::U32, SsaOp::TexQueryLevels { tex_idx, tex_type }));
+                    vals.push(self.u32_op(blk, SsaOp::TexQueryLevels { tex_idx, tex_type }));
                 }
                 self.write_tex_outputs(state, dst0, dst1, &vals);
                 Ok(())
             }
             DecodedOp::Suld { dst, coord_reg, bank, cbuf_offset, dim, channels } => {
                 if !self.profile.support_typeless_image_loads {
-                    return fail("typeless image loads unsupported");
+                    return Err(self.fail(insn, "typeless image loads unsupported"));
                 }
                 let Some(tex_type) = Self::surface_type_from_sass_dim(dim) else {
-                    return fail("unsupported SULD dimension");
+                    return Err(self.fail(insn, "unsupported SULD dimension"));
                 };
                 let (coords, coord_len) = self.read_surface_coords(blk, state, coord_reg, dim);
                 let img_idx = self.info.record_image(bank, cbuf_offset, tex_type, true, false, false);
-                let read = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::ImgRead { img_idx, tex_type, coords, coord_len },
-                );
-                let mut out_idx = 0u8;
-                for c in 0..4u8 {
-                    if (channels & (1 << c)) != 0 {
-                        let v = self.alloc_val(
-                            blk,
-                            ValType::U32,
-                            SsaOp::TexExtract { tex_op: read, comp: c, bitcast_f32_to_u32: false },
-                        );
-                        if dst < 255 {
-                            let r = dst.saturating_add(out_idx);
-                            if r < 255 {
-                                self.write_reg(state, r, v, None);
-                            }
-                        }
-                        out_idx += 1;
-                    }
-                }
+                let read = self.u32_op(blk, SsaOp::ImgRead { img_idx, tex_type, coords, coord_len });
+                let vals = self.extract_masked_tex_comps(blk, read, channels, false);
+                self.write_tex_outputs(state, dst, 255, &vals);
                 Ok(())
             }
             DecodedOp::Sust { data_reg, coord_reg, bank, cbuf_offset, dim, channels, strong } => {
                 if channels != 0xf && !self.profile.support_typeless_image_loads {
-                    return fail("partial SUST requires typeless image loads");
+                    return Err(self.fail(insn, "partial SUST requires typeless image loads"));
                 }
                 let Some(tex_type) = Self::surface_type_from_sass_dim(dim) else {
-                    return fail("unsupported SUST dimension");
+                    return Err(self.fail(insn, "unsupported SUST dimension"));
                 };
                 let (coords, coord_len) = self.read_surface_coords(blk, state, coord_reg, dim);
                 let need_read = channels != 0xf;
                 let img_idx = self.info.record_image(bank, cbuf_offset, tex_type, need_read, true, false);
-                let existing = if need_read {
-                    Some(self.alloc_val(
-                        blk,
-                        ValType::U32,
-                        SsaOp::ImgRead { img_idx, tex_type, coords, coord_len },
-                    ))
-                } else {
-                    None
-                };
+                let existing = need_read.then(|| self.u32_op(blk, SsaOp::ImgRead { img_idx, tex_type, coords, coord_len }));
                 let mut data = [self.zero_u32; 4];
                 let mut in_idx = 0u8;
                 for (c, slot) in data.iter_mut().enumerate() {
@@ -3873,9 +3394,8 @@ impl<'a> SsaBuilder<'a> {
                         };
                         in_idx += 1;
                     } else if let Some(prev) = existing {
-                        *slot = self.alloc_val(
+                        *slot = self.u32_op(
                             blk,
-                            ValType::U32,
                             SsaOp::TexExtract { tex_op: prev, comp: c as u8, bitcast_f32_to_u32: false },
                         );
                     }
@@ -3922,116 +3442,93 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_shfl(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        pred_out: u8,
+        src: u8,
+        lane: SrcOperand,
+        mask: SrcOperand,
+        mode: ShflMode,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::Shfl { dst, pred_out, src, lane, mask, mode } = insn.op else {
-            return Ok(());
-        };
         let stage_bit = 1u32 << (self.stage as u32);
         if (self.profile.supported_subgroup_stages & stage_bit) == 0 {
-            return Err(FallbackReason {
-                offset: (insn.index * 16) as u32,
-                opcode: insn.raw_opcode,
-                reason: "subgroup shuffle unsupported",
-            });
+            return Err(self.fail(insn, "subgroup shuffle unsupported"));
         }
         self.info.uses_subgroup_shuffles = true;
-        self.info.uses_subgroup_invocation_id = true;
         let val = self.read_reg(state, src);
         let c31 = self.const_u32(blk, 31);
         let c8 = self.const_u32(blk, 8);
         let raw_lane = self.eval_src(blk, state, lane);
-        let lane_arg = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw_lane, c31));
+        let lane_arg = self.u32_op(blk, SsaOp::BitAnd(raw_lane, c31));
         let raw_mask = self.eval_src(blk, state, mask);
-        let clamp = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw_mask, c31));
-        let mask_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(raw_mask, c8));
-        let seg_mask = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(mask_shr, c31));
-        let not_seg_mask = self.alloc_val(blk, ValType::U32, SsaOp::BitNot(seg_mask));
-        let host_lane_id = self.alloc_val(blk, ValType::U32, SsaOp::ReadBuiltin(S2rSpecial::LaneId));
-        let guest_lane_id = if self.profile.warp_size_potentially_larger_than_guest {
-            self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(host_lane_id, c31))
-        } else {
-            host_lane_id
-        };
-        let min_lane = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(guest_lane_id, seg_mask));
-        let clamp_masked = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(clamp, not_seg_mask));
-        let max_lane = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(min_lane, clamp_masked));
+        let clamp = self.u32_op(blk, SsaOp::BitAnd(raw_mask, c31));
+        let mask_shr = self.u32_op(blk, SsaOp::LShr(raw_mask, c8));
+        let seg_mask = self.u32_op(blk, SsaOp::BitAnd(mask_shr, c31));
+        let not_seg_mask = self.u32_op(blk, SsaOp::BitNot(seg_mask));
+        let (guest_lane_id, part_base) = self.guest_lane_id_and_part_base(blk);
+        let min_lane = self.u32_op(blk, SsaOp::BitAnd(guest_lane_id, seg_mask));
+        let clamp_masked = self.u32_op(blk, SsaOp::BitAnd(clamp, not_seg_mask));
+        let max_lane = self.u32_op(blk, SsaOp::BitOr(min_lane, clamp_masked));
 
         let (src_lane, in_range) = match mode {
             ShflMode::Idx => {
-                let lhs = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(lane_arg, not_seg_mask));
-                let s = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lhs, min_lane));
-                let ok = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Le, signed: true, a: s, b: max_lane });
+                let lhs = self.u32_op(blk, SsaOp::BitAnd(lane_arg, not_seg_mask));
+                let s = self.u32_op(blk, SsaOp::BitOr(lhs, min_lane));
+                let ok = self.icmp(blk, IntCmp::Le, true, s, max_lane);
                 (s, ok)
             }
             ShflMode::Up => {
-                let s = self.alloc_val(blk, ValType::U32, SsaOp::ISub(guest_lane_id, lane_arg));
-                let ok = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Ge, signed: true, a: s, b: max_lane });
+                let s = self.u32_op(blk, SsaOp::ISub(guest_lane_id, lane_arg));
+                let ok = self.icmp(blk, IntCmp::Ge, true, s, max_lane);
                 (s, ok)
             }
             ShflMode::Down => {
-                let s = self.alloc_val(blk, ValType::U32, SsaOp::IAdd(guest_lane_id, lane_arg));
-                let ok = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Le, signed: true, a: s, b: max_lane });
+                let s = self.u32_op(blk, SsaOp::IAdd(guest_lane_id, lane_arg));
+                let ok = self.icmp(blk, IntCmp::Le, true, s, max_lane);
                 (s, ok)
             }
             ShflMode::Bfly => {
-                let s = self.alloc_val(blk, ValType::U32, SsaOp::BitXor(guest_lane_id, lane_arg));
-                let ok = self.alloc_val(blk, ValType::Bool, SsaOp::IntCmp { cmp: IntCmp::Le, signed: true, a: s, b: max_lane });
+                let s = self.u32_op(blk, SsaOp::BitXor(guest_lane_id, lane_arg));
+                let ok = self.icmp(blk, IntCmp::Le, true, s, max_lane);
                 (s, ok)
             }
         };
 
-        let host_idx = |builder: &mut Self, guest_src: ValueId| -> ValueId {
-            let safe = builder.alloc_val(
-                blk,
-                ValType::U32,
-                SsaOp::Select { cond: in_range, t: guest_src, f: guest_lane_id },
-            );
-            if builder.profile.warp_size_potentially_larger_than_guest {
-                let not31 = builder.const_u32(blk, !31u32);
-                let part_base = builder.alloc_val(blk, ValType::U32, SsaOp::BitAnd(host_lane_id, not31));
-                builder.alloc_val(blk, ValType::U32, SsaOp::IAdd(safe, part_base))
-            } else {
-                safe
+        let shuffled = match mode {
+            ShflMode::Bfly => {
+                self.u32_op(blk, SsaOp::SubgroupShuffle { mode: ShflMode::Bfly, val, lane_or_delta: lane_arg })
+            }
+            ShflMode::Up | ShflMode::Down if self.profile.support_shuffle_relative => {
+                self.u32_op(blk, SsaOp::SubgroupShuffle { mode, val, lane_or_delta: lane_arg })
+            }
+            _ => {
+                let safe = self.select(blk, ValType::U32, in_range, src_lane, guest_lane_id);
+                self.shuffle_idx_guest(blk, val, safe, part_base)
             }
         };
-
-        let (emit_mode, arg) = match mode {
-            ShflMode::Idx => (ShflMode::Idx, host_idx(self, src_lane)),
-            ShflMode::Bfly => (ShflMode::Bfly, lane_arg),
-            ShflMode::Up | ShflMode::Down if self.profile.support_shuffle_relative => (mode, lane_arg),
-            ShflMode::Up | ShflMode::Down => (ShflMode::Idx, host_idx(self, src_lane)),
-        };
-        let shuffled = self.alloc_val(
-            blk,
-            ValType::U32,
-            SsaOp::SubgroupShuffle { mode: emit_mode, val, lane_or_delta: arg },
-        );
-        let masked = self.alloc_val(
-            blk,
-            ValType::U32,
-            SsaOp::Select { cond: in_range, t: shuffled, f: val },
-        );
+        let masked = self.select(blk, ValType::U32, in_range, shuffled, val);
         self.write_reg(state, dst, masked, None);
-        if pred_out < 7 {
-            state.p[pred_out as usize] = in_range;
-        }
+        self.write_pred(state, false, pred_out, in_range);
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_hmma(
         &mut self,
         insn: DecodedInsn,
         blk: usize,
         state: &mut RegState,
+        dst: u8,
+        ra: u8,
+        rb: u8,
+        rc: u8,
+        depth: u32,
     ) -> Result<(), FallbackReason> {
-        let DecodedOp::Hmma { dst, ra, rb, rc, depth } = insn.op else {
-            return Ok(());
-        };
         let off = (insn.index * 16) as u32;
         let fail = |reason: &'static str| Err(FallbackReason { offset: off, opcode: insn.raw_opcode, reason });
         if self.stage != Stage::Compute
@@ -4466,52 +3963,29 @@ impl<'a> SsaBuilder<'a> {
         dst: u8,
         width: MemWidth,
     ) {
-        let two = self.const_u32(blk, 2);
-        let word_base = self.alloc_val(blk, ValType::U32, SsaOp::LShr(byte_addr, two));
-        let words = width.word_count();
-        for w in 0..words {
-            let w_idx = if w == 0 {
-                word_base
-            } else {
-                let cw = self.const_u32(blk, w);
-                self.alloc_val(blk, ValType::U32, SsaOp::IAdd(word_base, cw))
-            };
-            let loaded = self.alloc_val(blk, ValType::U32, SsaOp::LoadSsboWord { ssbo_idx, word_idx: w_idx });
+        let word_base = self.word_base_from_byte_addr(blk, byte_addr);
+        for w in 0..width.word_count() {
+            let w_idx = self.word_idx_at(blk, word_base, w);
+            let loaded = self.u32_op(blk, SsaOp::LoadSsboWord { ssbo_idx, word_idx: w_idx });
             let final_val = self.extract_subword(blk, loaded, byte_addr, width);
             self.write_reg(state, dst.saturating_add(w as u8), final_val, None);
         }
     }
 
     fn extract_subword(&mut self, blk: usize, word: ValueId, byte_addr: ValueId, width: MemWidth) -> ValueId {
-        match width {
-            MemWidth::B32 | MemWidth::B64 | MemWidth::B128 => word,
-            MemWidth::U8 | MemWidth::S8 => {
-                let m3 = self.const_u32(blk, 3);
-                let byte_pos = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(byte_addr, m3));
-                let c8 = self.const_u32(blk, 3);
-                let bit_shift = self.alloc_val(blk, ValType::U32, SsaOp::Shl(byte_pos, c8));
-                let shifted = self.alloc_val(blk, ValType::U32, SsaOp::LShr(word, bit_shift));
-                if width == MemWidth::U8 {
-                    let m = self.const_u32(blk, 0xff);
-                    self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(shifted, m))
-                } else {
-                    self.alloc_val(blk, ValType::U32, SsaOp::SBitFieldExtract { val: shifted, offset: 0, count: 8 })
-                }
-            }
-            MemWidth::U16 | MemWidth::S16 => {
-                let m2 = self.const_u32(blk, 2);
-                let byte_pos = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(byte_addr, m2));
-                let c3 = self.const_u32(blk, 3);
-                let bit_shift = self.alloc_val(blk, ValType::U32, SsaOp::Shl(byte_pos, c3));
-                let shifted = self.alloc_val(blk, ValType::U32, SsaOp::LShr(word, bit_shift));
-                if width == MemWidth::U16 {
-                    let m = self.const_u32(blk, 0xffff);
-                    self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(shifted, m))
-                } else {
-                    self.alloc_val(blk, ValType::U32, SsaOp::SBitFieldExtract { val: shifted, offset: 0, count: 16 })
-                }
-            }
-        }
+        let (byte_mask, count, signed) = match width {
+            MemWidth::B32 | MemWidth::B64 | MemWidth::B128 => return word,
+            MemWidth::U8 => (3u32, 8u32, false),
+            MemWidth::S8 => (3u32, 8u32, true),
+            MemWidth::U16 => (2u32, 16u32, false),
+            MemWidth::S16 => (2u32, 16u32, true),
+        };
+        let bm = self.const_u32(blk, byte_mask);
+        let byte_pos = self.u32_op(blk, SsaOp::BitAnd(byte_addr, bm));
+        let c3 = self.const_u32(blk, 3);
+        let bit_shift = self.u32_op(blk, SsaOp::Shl(byte_pos, c3));
+        let shifted = self.u32_op(blk, SsaOp::LShr(word, bit_shift));
+        self.extract_bits(blk, shifted, 0, count, signed)
     }
 
     fn lower_lop3_lut(&mut self, blk: usize, a: ValueId, b: ValueId, c: ValueId, lut: u8) -> ValueId {
@@ -4595,6 +4069,36 @@ impl<'a> SsaBuilder<'a> {
         None
     }
 
+    fn combine_shf_pair(
+        &mut self,
+        blk: usize,
+        right: bool,
+        a: ValueId,
+        c: ValueId,
+        sh: ValueId,
+        inv_sh: ValueId,
+        is_zero: Option<ValueId>,
+    ) -> ValueId {
+        let (part1, part2, zero_val) = if right {
+            (
+                self.u32_op(blk, SsaOp::LShr(a, sh)),
+                self.u32_op(blk, SsaOp::Shl(c, inv_sh)),
+                a,
+            )
+        } else {
+            (
+                self.u32_op(blk, SsaOp::Shl(c, sh)),
+                self.u32_op(blk, SsaOp::LShr(a, inv_sh)),
+                c,
+            )
+        };
+        let comb = self.u32_op(blk, SsaOp::BitOr(part1, part2));
+        match is_zero {
+            Some(cond) => self.select(blk, ValType::U32, cond, zero_val, comb),
+            None => comb,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lower_shf(
         &mut self,
@@ -4615,25 +4119,11 @@ impl<'a> SsaBuilder<'a> {
             if eff < 32 {
                 let sh_v = self.const_u32(blk, eff);
                 return match (right, hi) {
-                    (true, true) => {
-                        if signed {
-                            self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, sh_v))
-                        } else {
-                            self.alloc_val(blk, ValType::U32, SsaOp::LShr(c, sh_v))
-                        }
-                    }
-                    (false, false) => self.alloc_val(blk, ValType::U32, SsaOp::Shl(a, sh_v)),
-                    (true, false) => {
+                    (true, true) => self.u32_op(blk, if signed { SsaOp::AShr(c, sh_v) } else { SsaOp::LShr(c, sh_v) }),
+                    (false, false) => self.u32_op(blk, SsaOp::Shl(a, sh_v)),
+                    _ => {
                         let inv_v = self.const_u32(blk, 32 - eff);
-                        let lo_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, sh_v));
-                        let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, inv_v));
-                        self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo_shr, c_shl))
-                    }
-                    (false, true) => {
-                        let inv_v = self.const_u32(blk, 32 - eff);
-                        let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, sh_v));
-                        let a_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, inv_v));
-                        self.alloc_val(blk, ValType::U32, SsaOp::BitOr(c_shl, a_shr))
+                        self.combine_shf_pair(blk, right, a, c, sh_v, inv_v, None)
                     }
                 };
             }
@@ -4641,7 +4131,7 @@ impl<'a> SsaBuilder<'a> {
                 (true, true) => {
                     if signed {
                         let c31 = self.const_u32(blk, 31);
-                        self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, c31))
+                        self.u32_op(blk, SsaOp::AShr(c, c31))
                     } else {
                         self.zero_u32
                     }
@@ -4650,12 +4140,7 @@ impl<'a> SsaBuilder<'a> {
                 (false, true) => {
                     if eff < 64 {
                         let s = eff - 32;
-                        if s == 0 {
-                            a
-                        } else {
-                            let sv = self.const_u32(blk, s);
-                            self.alloc_val(blk, ValType::U32, SsaOp::Shl(a, sv))
-                        }
+                        if s == 0 { a } else { let sv = self.const_u32(blk, s); self.u32_op(blk, SsaOp::Shl(a, sv)) }
                     } else {
                         self.zero_u32
                     }
@@ -4667,15 +4152,11 @@ impl<'a> SsaBuilder<'a> {
                             c
                         } else {
                             let sv = self.const_u32(blk, s);
-                            if signed {
-                                self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, sv))
-                            } else {
-                                self.alloc_val(blk, ValType::U32, SsaOp::LShr(c, sv))
-                            }
+                            self.u32_op(blk, if signed { SsaOp::AShr(c, sv) } else { SsaOp::LShr(c, sv) })
                         }
                     } else if signed {
                         let c31 = self.const_u32(blk, 31);
-                        self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, c31))
+                        self.u32_op(blk, SsaOp::AShr(c, c31))
                     } else {
                         self.zero_u32
                     }
@@ -4685,101 +4166,54 @@ impl<'a> SsaBuilder<'a> {
 
         let c31 = self.const_u32(blk, 31);
         let c32 = self.const_u32(blk, 32);
-        let sh_mod = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(shift_raw, c31));
-        let is_zero = self.alloc_val(
-            blk,
-            ValType::Bool,
-            SsaOp::IntCmp { cmp: IntCmp::Eq, signed: false, a: sh_mod, b: self.zero_u32 },
-        );
-        let raw_inv = self.alloc_val(blk, ValType::U32, SsaOp::ISub(c32, sh_mod));
-        let inv_sh = self.alloc_val(blk, ValType::U32, SsaOp::BitAnd(raw_inv, c31));
+        let sh_mod = self.u32_op(blk, SsaOp::BitAnd(shift_raw, c31));
+        let is_zero = self.icmp(blk, IntCmp::Eq, false, sh_mod, self.zero_u32);
+        let raw_inv = self.u32_op(blk, SsaOp::ISub(c32, sh_mod));
+        let inv_sh = self.u32_op(blk, SsaOp::BitAnd(raw_inv, c31));
 
         if wrap {
             return match (right, hi) {
-                (true, true) => {
-                    if signed {
-                        self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, sh_mod))
-                    } else {
-                        self.alloc_val(blk, ValType::U32, SsaOp::LShr(c, sh_mod))
-                    }
-                }
-                (true, false) => {
-                    let lo_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, sh_mod));
-                    let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, inv_sh));
-                    let comb = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo_shr, c_shl));
-                    self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_zero, t: a, f: comb })
-                }
-                (false, false) => self.alloc_val(blk, ValType::U32, SsaOp::Shl(a, sh_mod)),
-                (false, true) => {
-                    let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, sh_mod));
-                    let a_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, inv_sh));
-                    let comb = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(c_shl, a_shr));
-                    self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_zero, t: c, f: comb })
-                }
+                (true, true) => self.u32_op(blk, if signed { SsaOp::AShr(c, sh_mod) } else { SsaOp::LShr(c, sh_mod) }),
+                (false, false) => self.u32_op(blk, SsaOp::Shl(a, sh_mod)),
+                _ => self.combine_shf_pair(blk, right, a, c, sh_mod, inv_sh, Some(is_zero)),
             };
         }
 
-        let ge_32 = self.alloc_val(
-            blk,
-            ValType::Bool,
-            SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: shift_raw, b: c32 },
-        );
+        let ge_32 = self.icmp(blk, IntCmp::Ge, false, shift_raw, c32);
         match (right, hi) {
             (true, true) => {
                 if signed {
-                    let sh = self.alloc_val(blk, ValType::U32, SsaOp::Glsl2(GlslOp::UMin, shift_raw, c31));
-                    self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, sh))
+                    let sh = self.u32_op(blk, SsaOp::Glsl2(GlslOp::UMin, shift_raw, c31));
+                    self.u32_op(blk, SsaOp::AShr(c, sh))
                 } else {
-                    let base = self.alloc_val(blk, ValType::U32, SsaOp::LShr(c, sh_mod));
-                    self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: ge_32, t: self.zero_u32, f: base })
+                    let base = self.u32_op(blk, SsaOp::LShr(c, sh_mod));
+                    self.select(blk, ValType::U32, ge_32, self.zero_u32, base)
                 }
             }
             (false, false) => {
-                let base = self.alloc_val(blk, ValType::U32, SsaOp::Shl(a, sh_mod));
-                self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: ge_32, t: self.zero_u32, f: base })
+                let base = self.u32_op(blk, SsaOp::Shl(a, sh_mod));
+                self.select(blk, ValType::U32, ge_32, self.zero_u32, base)
             }
             (false, true) => {
-                let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, sh_mod));
-                let a_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, inv_sh));
-                let comb = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(c_shl, a_shr));
-                let lt_32 = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_zero, t: c, f: comb });
-                let mid = self.alloc_val(blk, ValType::U32, SsaOp::Shl(a, sh_mod));
+                let lt_32 = self.combine_shf_pair(blk, false, a, c, sh_mod, inv_sh, Some(is_zero));
+                let mid = self.u32_op(blk, SsaOp::Shl(a, sh_mod));
                 let c64 = self.const_u32(blk, 64);
-                let ge_64 = self.alloc_val(
-                    blk,
-                    ValType::Bool,
-                    SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: shift_raw, b: c64 },
-                );
-                let mid_or_zero = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: ge_64, t: self.zero_u32, f: mid });
-                self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: ge_32, t: mid_or_zero, f: lt_32 })
+                let ge_64 = self.icmp(blk, IntCmp::Ge, false, shift_raw, c64);
+                let mid_or_zero = self.select(blk, ValType::U32, ge_64, self.zero_u32, mid);
+                self.select(blk, ValType::U32, ge_32, mid_or_zero, lt_32)
             }
             (true, false) => {
-                let lo_shr = self.alloc_val(blk, ValType::U32, SsaOp::LShr(a, sh_mod));
-                let c_shl = self.alloc_val(blk, ValType::U32, SsaOp::Shl(c, inv_sh));
-                let comb = self.alloc_val(blk, ValType::U32, SsaOp::BitOr(lo_shr, c_shl));
-                let lt_32 = self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: is_zero, t: a, f: comb });
-                let mid = if signed {
-                    self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, sh_mod))
-                } else {
-                    self.alloc_val(blk, ValType::U32, SsaOp::LShr(c, sh_mod))
-                };
+                let lt_32 = self.combine_shf_pair(blk, true, a, c, sh_mod, inv_sh, Some(is_zero));
+                let mid = self.u32_op(blk, if signed { SsaOp::AShr(c, sh_mod) } else { SsaOp::LShr(c, sh_mod) });
                 let c64 = self.const_u32(blk, 64);
-                let ge_64 = self.alloc_val(
-                    blk,
-                    ValType::Bool,
-                    SsaOp::IntCmp { cmp: IntCmp::Ge, signed: false, a: shift_raw, b: c64 },
-                );
+                let ge_64 = self.icmp(blk, IntCmp::Ge, false, shift_raw, c64);
                 let hi_overflow = if signed {
-                    self.alloc_val(blk, ValType::U32, SsaOp::AShr(c, c31))
+                    self.u32_op(blk, SsaOp::AShr(c, c31))
                 } else {
                     self.zero_u32
                 };
-                let ge_32_res = self.alloc_val(
-                    blk,
-                    ValType::U32,
-                    SsaOp::Select { cond: ge_64, t: hi_overflow, f: mid },
-                );
-                self.alloc_val(blk, ValType::U32, SsaOp::Select { cond: ge_32, t: ge_32_res, f: lt_32 })
+                let ge_32_res = self.select(blk, ValType::U32, ge_64, hi_overflow, mid);
+                self.select(blk, ValType::U32, ge_32, ge_32_res, lt_32)
             }
         }
     }
@@ -5673,239 +5107,146 @@ fn resolve_copy(copies: &BTreeMap<ValueId, ValueId>, mut v: ValueId) -> ValueId 
     v
 }
 
+macro_rules! impl_ssa_operand_visitor {
+    ($fn_name:ident, $self_ref:ty, $val_ref:ty, $deref:expr $(, $mut_kw:tt)?) => {
+        fn $fn_name(& $($mut_kw)? self, mut f: impl FnMut($val_ref)) {
+            match self {
+                SsaOp::ConstU32(_)
+                | SsaOp::ConstBool(_)
+                | SsaOp::ConstU64(_)
+                | SsaOp::Undef
+                | SsaOp::ReadBuiltin(_)
+                | SsaOp::ReadCbuf { .. }
+                | SsaOp::ControlBarrier
+                | SsaOp::MemoryBarrier { .. }
+                | SsaOp::TexQueryLevels { .. } => {}
+                SsaOp::ReadCbufDynamic { byte_offset: a, .. }
+                | SsaOp::Copy(a)
+                | SsaOp::Bitcast { val: a, .. }
+                | SsaOp::BitNot(a)
+                | SsaOp::INeg(a)
+                | SsaOp::BitCount(a)
+                | SsaOp::BitReverse(a)
+                | SsaOp::SBitFieldExtract { val: a, .. }
+                | SsaOp::UBitFieldExtract { val: a, .. }
+                | SsaOp::BoolNot(a)
+                | SsaOp::FNeg(a)
+                | SsaOp::FAbs(a)
+                | SsaOp::Glsl1(_, a)
+                | SsaOp::SConvertToF32(a)
+                | SsaOp::UConvertToF32(a)
+                | SsaOp::F32ConvertToS(a)
+                | SsaOp::F32ConvertToU(a)
+                | SsaOp::FConvertF32ToF16Lo(a)
+                | SsaOp::FConvertF16LoToF32(a)
+                | SsaOp::LoadSsboWord { word_idx: a, .. }
+                | SsaOp::LoadSharedWord { word_idx: a }
+                | SsaOp::LoadLocalWord { word_idx: a }
+                | SsaOp::SubgroupVote { pred: a, .. }
+                | SsaOp::SubgroupBallot { pred: a }
+                | SsaOp::CoopHmmaExtract { hmma: a, .. }
+                | SsaOp::TexQuerySize { lod: a, .. }
+                | SsaOp::TexExtract { tex_op: a, .. } => f($deref(a)),
+                SsaOp::Phi(entries) => {
+                    for (_, v) in entries {
+                        f($deref(v));
+                    }
+                }
+                SsaOp::IAdd(a, b)
+                | SsaOp::ISub(a, b)
+                | SsaOp::IMul(a, b)
+                | SsaOp::UMulHi(a, b)
+                | SsaOp::SMulHi(a, b)
+                | SsaOp::BitAnd(a, b)
+                | SsaOp::BitOr(a, b)
+                | SsaOp::BitXor(a, b)
+                | SsaOp::Shl(a, b)
+                | SsaOp::LShr(a, b)
+                | SsaOp::AShr(a, b)
+                | SsaOp::IntCmp { a, b, .. }
+                | SsaOp::BoolAnd(a, b)
+                | SsaOp::BoolOr(a, b)
+                | SsaOp::BoolXor(a, b)
+                | SsaOp::FAdd(a, b)
+                | SsaOp::FSub(a, b)
+                | SsaOp::FMul(a, b)
+                | SsaOp::FDiv(a, b)
+                | SsaOp::FSet { a, b, .. }
+                | SsaOp::Glsl2(_, a, b)
+                | SsaOp::HAdd2 { a, b }
+                | SsaOp::HMul2 { a, b }
+                | SsaOp::StoreSsboWord { word_idx: a, val: b, .. }
+                | SsaOp::AtomicSsboWord { word_idx: a, data: b, .. }
+                | SsaOp::StoreSharedWord { word_idx: a, val: b }
+                | SsaOp::AtomicSharedWord { word_idx: a, data: b, .. }
+                | SsaOp::StoreLocalWord { word_idx: a, val: b }
+                | SsaOp::SubgroupShuffle { val: a, lane_or_delta: b, .. } => {
+                    f($deref(a));
+                    f($deref(b));
+                }
+                SsaOp::Select { cond: a, t: b, f: c }
+                | SsaOp::HFma2 { a, b, c }
+                | SsaOp::AtomicSharedCas { word_idx: a, comparator: b, value: c } => {
+                    f($deref(a));
+                    f($deref(b));
+                    f($deref(c));
+                }
+                SsaOp::CoopHmma { a, a_len, b, b_len, c, .. } => {
+                    for slot in & $($mut_kw)? a[..*a_len] {
+                        f($deref(slot));
+                    }
+                    for slot in & $($mut_kw)? b[..*b_len] {
+                        f($deref(slot));
+                    }
+                    for slot in c {
+                        f($deref(slot));
+                    }
+                }
+                SsaOp::TexSample { coords, coord_len, lod, .. }
+                | SsaOp::TexFetch { coords, coord_len, lod, .. } => {
+                    for c in & $($mut_kw)? coords[..*coord_len] {
+                        f($deref(c));
+                    }
+                    f($deref(lod));
+                }
+                SsaOp::TexGather { coords, coord_len, .. }
+                | SsaOp::ImgRead { coords, coord_len, .. } => {
+                    for c in & $($mut_kw)? coords[..*coord_len] {
+                        f($deref(c));
+                    }
+                }
+                SsaOp::ImgWrite { coords, coord_len, data, .. } => {
+                    for c in & $($mut_kw)? coords[..*coord_len] {
+                        f($deref(c));
+                    }
+                    for d in data {
+                        f($deref(d));
+                    }
+                }
+            }
+        }
+    };
+}
+
+#[inline]
+fn val_copy(v: &ValueId) -> ValueId {
+    *v
+}
+
+#[inline]
+fn val_mut(v: &mut ValueId) -> &mut ValueId {
+    v
+}
+
+impl SsaOp {
+    impl_ssa_operand_visitor!(visit_operands, &Self, ValueId, val_copy);
+    impl_ssa_operand_visitor!(visit_operands_mut, &mut Self, &mut ValueId, val_mut, mut);
+}
+
 fn rewrite_operands(op: &mut SsaOp, copies: &BTreeMap<ValueId, ValueId>) {
-    let r = |v: &mut ValueId| *v = resolve_copy(copies, *v);
-    match op {
-        SsaOp::ConstU32(_)
-        | SsaOp::ConstBool(_)
-        | SsaOp::ConstU64(_)
-        | SsaOp::Undef
-        | SsaOp::ReadBuiltin(_)
-        | SsaOp::ReadCbuf { .. }
-        | SsaOp::ControlBarrier
-        | SsaOp::MemoryBarrier { .. } => {}
-        SsaOp::ReadCbufDynamic { byte_offset, .. } => r(byte_offset),
-        SsaOp::Copy(a)
-        | SsaOp::Bitcast { val: a, .. }
-        | SsaOp::BitNot(a)
-        | SsaOp::INeg(a)
-        | SsaOp::BitCount(a)
-        | SsaOp::BitReverse(a)
-        | SsaOp::SBitFieldExtract { val: a, .. }
-        | SsaOp::UBitFieldExtract { val: a, .. }
-        | SsaOp::BoolNot(a)
-        | SsaOp::FNeg(a)
-        | SsaOp::FAbs(a)
-        | SsaOp::Glsl1(_, a)
-        | SsaOp::SConvertToF32(a)
-        | SsaOp::UConvertToF32(a)
-        | SsaOp::F32ConvertToS(a)
-        | SsaOp::F32ConvertToU(a)
-        | SsaOp::FConvertF32ToF16Lo(a)
-        | SsaOp::FConvertF16LoToF32(a)
-        | SsaOp::LoadSsboWord { word_idx: a, .. }
-        | SsaOp::LoadSharedWord { word_idx: a }
-        | SsaOp::LoadLocalWord { word_idx: a }
-        | SsaOp::SubgroupVote { pred: a, .. }
-        | SsaOp::SubgroupBallot { pred: a }
-        | SsaOp::CoopHmmaExtract { hmma: a, .. } => r(a),
-        SsaOp::Phi(entries) => {
-            for (_, v) in entries {
-                r(v);
-            }
-        }
-        SsaOp::Select { cond, t, f } => {
-            r(cond);
-            r(t);
-            r(f);
-        }
-        SsaOp::IAdd(a, b)
-        | SsaOp::ISub(a, b)
-        | SsaOp::IMul(a, b)
-        | SsaOp::UMulHi(a, b)
-        | SsaOp::SMulHi(a, b)
-        | SsaOp::BitAnd(a, b)
-        | SsaOp::BitOr(a, b)
-        | SsaOp::BitXor(a, b)
-        | SsaOp::Shl(a, b)
-        | SsaOp::LShr(a, b)
-        | SsaOp::AShr(a, b)
-        | SsaOp::IntCmp { a, b, .. }
-        | SsaOp::BoolAnd(a, b)
-        | SsaOp::BoolOr(a, b)
-        | SsaOp::BoolXor(a, b)
-        | SsaOp::FAdd(a, b)
-        | SsaOp::FSub(a, b)
-        | SsaOp::FMul(a, b)
-        | SsaOp::FDiv(a, b)
-        | SsaOp::FSet { a, b, .. }
-        | SsaOp::Glsl2(_, a, b)
-        | SsaOp::HAdd2 { a, b }
-        | SsaOp::HMul2 { a, b }
-        | SsaOp::StoreSsboWord { word_idx: a, val: b, .. }
-        | SsaOp::AtomicSsboWord { word_idx: a, data: b, .. }
-        | SsaOp::StoreSharedWord { word_idx: a, val: b }
-        | SsaOp::AtomicSharedWord { word_idx: a, data: b, .. }
-        | SsaOp::StoreLocalWord { word_idx: a, val: b }
-        | SsaOp::SubgroupShuffle { val: a, lane_or_delta: b, .. } => {
-            r(a);
-            r(b);
-        }
-        SsaOp::HFma2 { a, b, c } => {
-            r(a);
-            r(b);
-            r(c);
-        }
-        SsaOp::AtomicSharedCas { word_idx: a, comparator: b, value: c } => {
-            r(a);
-            r(b);
-            r(c);
-        }
-        SsaOp::CoopHmma { a, a_len, b, b_len, c, .. } => {
-            for slot in &mut a[..*a_len] {
-                r(slot);
-            }
-            for slot in &mut b[..*b_len] {
-                r(slot);
-            }
-            for slot in c {
-                r(slot);
-            }
-        }
-        SsaOp::TexSample { coords, coord_len, lod, .. }
-        | SsaOp::TexFetch { coords, coord_len, lod, .. } => {
-            for c in &mut coords[..*coord_len] {
-                r(c);
-            }
-            r(lod);
-        }
-        SsaOp::TexGather { coords, coord_len, .. }
-        | SsaOp::ImgRead { coords, coord_len, .. } => {
-            for c in &mut coords[..*coord_len] {
-                r(c);
-            }
-        }
-        SsaOp::TexQuerySize { lod, .. } => r(lod),
-        SsaOp::TexQueryLevels { .. } => {}
-        SsaOp::TexExtract { tex_op, .. } => r(tex_op),
-        SsaOp::ImgWrite { coords, coord_len, data, .. } => {
-            for c in &mut coords[..*coord_len] {
-                r(c);
-            }
-            for d in data {
-                r(d);
-            }
-        }
-    }
+    op.visit_operands_mut(|v| *v = resolve_copy(copies, *v));
 }
 
 fn collect_operands(op: &SsaOp, out: &mut Vec<ValueId>) {
-    match op {
-        SsaOp::ConstU32(_)
-        | SsaOp::ConstBool(_)
-        | SsaOp::ConstU64(_)
-        | SsaOp::Undef
-        | SsaOp::ReadBuiltin(_)
-        | SsaOp::ReadCbuf { .. }
-        | SsaOp::ControlBarrier
-        | SsaOp::MemoryBarrier { .. } => {}
-        SsaOp::ReadCbufDynamic { byte_offset, .. } => out.push(*byte_offset),
-        SsaOp::Copy(a)
-        | SsaOp::Bitcast { val: a, .. }
-        | SsaOp::BitNot(a)
-        | SsaOp::INeg(a)
-        | SsaOp::BitCount(a)
-        | SsaOp::BitReverse(a)
-        | SsaOp::SBitFieldExtract { val: a, .. }
-        | SsaOp::UBitFieldExtract { val: a, .. }
-        | SsaOp::BoolNot(a)
-        | SsaOp::FNeg(a)
-        | SsaOp::FAbs(a)
-        | SsaOp::Glsl1(_, a)
-        | SsaOp::SConvertToF32(a)
-        | SsaOp::UConvertToF32(a)
-        | SsaOp::F32ConvertToS(a)
-        | SsaOp::F32ConvertToU(a)
-        | SsaOp::FConvertF32ToF16Lo(a)
-        | SsaOp::FConvertF16LoToF32(a)
-        | SsaOp::LoadSsboWord { word_idx: a, .. }
-        | SsaOp::LoadSharedWord { word_idx: a }
-        | SsaOp::LoadLocalWord { word_idx: a }
-        | SsaOp::SubgroupVote { pred: a, .. }
-        | SsaOp::SubgroupBallot { pred: a }
-        | SsaOp::CoopHmmaExtract { hmma: a, .. } => out.push(*a),
-        SsaOp::Phi(entries) => {
-            for (_, v) in entries {
-                out.push(*v);
-            }
-        }
-        SsaOp::Select { cond, t, f } => {
-            out.push(*cond);
-            out.push(*t);
-            out.push(*f);
-        }
-        SsaOp::IAdd(a, b)
-        | SsaOp::ISub(a, b)
-        | SsaOp::IMul(a, b)
-        | SsaOp::UMulHi(a, b)
-        | SsaOp::SMulHi(a, b)
-        | SsaOp::BitAnd(a, b)
-        | SsaOp::BitOr(a, b)
-        | SsaOp::BitXor(a, b)
-        | SsaOp::Shl(a, b)
-        | SsaOp::LShr(a, b)
-        | SsaOp::AShr(a, b)
-        | SsaOp::IntCmp { a, b, .. }
-        | SsaOp::BoolAnd(a, b)
-        | SsaOp::BoolOr(a, b)
-        | SsaOp::BoolXor(a, b)
-        | SsaOp::FAdd(a, b)
-        | SsaOp::FSub(a, b)
-        | SsaOp::FMul(a, b)
-        | SsaOp::FDiv(a, b)
-        | SsaOp::FSet { a, b, .. }
-        | SsaOp::Glsl2(_, a, b)
-        | SsaOp::HAdd2 { a, b }
-        | SsaOp::HMul2 { a, b }
-        | SsaOp::StoreSsboWord { word_idx: a, val: b, .. }
-        | SsaOp::AtomicSsboWord { word_idx: a, data: b, .. }
-        | SsaOp::StoreSharedWord { word_idx: a, val: b }
-        | SsaOp::AtomicSharedWord { word_idx: a, data: b, .. }
-        | SsaOp::StoreLocalWord { word_idx: a, val: b }
-        | SsaOp::SubgroupShuffle { val: a, lane_or_delta: b, .. } => {
-            out.push(*a);
-            out.push(*b);
-        }
-        SsaOp::HFma2 { a, b, c } => {
-            out.push(*a);
-            out.push(*b);
-            out.push(*c);
-        }
-        SsaOp::AtomicSharedCas { word_idx: a, comparator: b, value: c } => {
-            out.push(*a);
-            out.push(*b);
-            out.push(*c);
-        }
-        SsaOp::CoopHmma { a, a_len, b, b_len, c, .. } => {
-            out.extend_from_slice(&a[..*a_len]);
-            out.extend_from_slice(&b[..*b_len]);
-            out.extend_from_slice(c);
-        }
-        SsaOp::TexSample { coords, coord_len, lod, .. }
-        | SsaOp::TexFetch { coords, coord_len, lod, .. } => {
-            out.extend_from_slice(&coords[..*coord_len]);
-            out.push(*lod);
-        }
-        SsaOp::TexGather { coords, coord_len, .. }
-        | SsaOp::ImgRead { coords, coord_len, .. } => {
-            out.extend_from_slice(&coords[..*coord_len]);
-        }
-        SsaOp::TexQuerySize { lod, .. } => out.push(*lod),
-        SsaOp::TexQueryLevels { .. } => {}
-        SsaOp::TexExtract { tex_op, .. } => out.push(*tex_op),
-        SsaOp::ImgWrite { coords, coord_len, data, .. } => {
-            out.extend_from_slice(&coords[..*coord_len]);
-            out.extend_from_slice(data);
-        }
-    }
+    op.visit_operands(|v| out.push(v));
 }

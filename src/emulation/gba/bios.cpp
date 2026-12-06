@@ -5,11 +5,14 @@
 #include "emulation/gba/bus.h"
 #include "emulation/gba/cpu_regs.h"
 #include "emulation/gba/types.h"
+#include "emulation/handheld_common/bios_hle.h"
+#include "emulation/handheld_common/endian.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace Emulation::Gba {
 namespace {
@@ -54,56 +57,6 @@ void BitUnPack(std::uint32_t src, std::uint32_t dst, std::uint32_t info, Bus& bu
                 out_bits = 0;
             }
             bit += src_width;
-        }
-    }
-}
-
-void Lz77Decomp(std::uint32_t src, std::uint32_t dst, bool vram_16bit, Bus& bus) {
-    const std::uint32_t header = bus.ReadU32(src);
-    src += 4u;
-    const std::size_t total = header >> 8;
-    std::vector<std::uint8_t> out;
-    out.reserve(total);
-
-    while (out.size() < total) {
-        const std::uint8_t flags = bus.ReadU8(src);
-        src += 1u;
-        for (int bit = 7; bit >= 0; --bit) {
-            if (out.size() >= total) {
-                break;
-            }
-            if ((flags & (1u << bit)) == 0) {
-                out.push_back(bus.ReadU8(src));
-                src += 1u;
-            } else {
-                const std::uint8_t b1 = bus.ReadU8(src);
-                const std::uint8_t b2 = bus.ReadU8(src + 1u);
-                src += 2u;
-                const std::size_t len = static_cast<std::size_t>(b1 >> 4) + 3u;
-                const std::size_t disp =
-                    ((static_cast<std::size_t>(b1 & 0xFu) << 8) | static_cast<std::size_t>(b2)) + 1u;
-                for (std::size_t k = 0; k < len; ++k) {
-                    if (out.size() >= total) {
-                        break;
-                    }
-                    const std::uint8_t byte = (out.size() >= disp) ? out[out.size() - disp] : 0u;
-                    out.push_back(byte);
-                }
-            }
-        }
-    }
-
-    if (vram_16bit) {
-        for (std::size_t i = 0; i < out.size(); i += 2) {
-            const std::uint16_t lo = out[i];
-            const std::uint16_t hi = (i + 1 < out.size()) ? out[i + 1] : 0u;
-            bus.WriteU16(dst, static_cast<std::uint16_t>(lo | (hi << 8)));
-            dst += 2u;
-        }
-    } else {
-        for (std::uint8_t b : out) {
-            bus.WriteU8(dst, b);
-            dst += 1u;
         }
     }
 }
@@ -182,11 +135,7 @@ std::uint16_t Bios::ReadU16(std::uint32_t addr, std::uint32_t pc) {
 std::uint32_t Bios::ReadU32(std::uint32_t addr, std::uint32_t pc) {
     const std::size_t aligned = addr & ~3u;
     if (!data_.empty() && pc < 0x00004000u && aligned + 3u < data_.size()) {
-        const std::uint32_t val =
-            static_cast<std::uint32_t>(data_[aligned]) |
-            (static_cast<std::uint32_t>(data_[aligned + 1u]) << 8) |
-            (static_cast<std::uint32_t>(data_[aligned + 2u]) << 16) |
-            (static_cast<std::uint32_t>(data_[aligned + 3u]) << 24);
+        const std::uint32_t val = Emulation::Handheld::ReadLe32(&data_[aligned]);
         latch = val;
         return val;
     }
@@ -306,32 +255,16 @@ void HleSwi(std::uint8_t comment, CpuRegs& regs, Bus& bus) {
         }
         break;
     }
-    case 0x06: {
-        const auto num = static_cast<std::int32_t>(regs.r[0]);
-        const auto den = static_cast<std::int32_t>(regs.r[1]);
-        if (den != 0) {
-            const std::int64_t q64 = static_cast<std::int64_t>(num) / static_cast<std::int64_t>(den);
-            const std::int64_t r64 = static_cast<std::int64_t>(num) % static_cast<std::int64_t>(den);
-            const auto q = static_cast<std::int32_t>(q64);
-            regs.r[0] = static_cast<std::uint32_t>(q);
-            regs.r[1] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r64));
-            regs.r[3] = static_cast<std::uint32_t>(q64 < 0 ? -q64 : q64);
-        }
+    case 0x06:
+        Emulation::Handheld::SignedDiv(static_cast<std::int32_t>(regs.r[0]),
+                                       static_cast<std::int32_t>(regs.r[1]), regs.r[0], regs.r[1],
+                                       regs.r[3], false);
         break;
-    }
-    case 0x07: {
-        const auto num = static_cast<std::int32_t>(regs.r[1]);
-        const auto den = static_cast<std::int32_t>(regs.r[0]);
-        if (den != 0) {
-            const std::int64_t q64 = static_cast<std::int64_t>(num) / static_cast<std::int64_t>(den);
-            const std::int64_t r64 = static_cast<std::int64_t>(num) % static_cast<std::int64_t>(den);
-            const auto q = static_cast<std::int32_t>(q64);
-            regs.r[0] = static_cast<std::uint32_t>(q);
-            regs.r[1] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r64));
-            regs.r[3] = static_cast<std::uint32_t>(q64 < 0 ? -q64 : q64);
-        }
+    case 0x07:
+        Emulation::Handheld::SignedDiv(static_cast<std::int32_t>(regs.r[1]),
+                                       static_cast<std::int32_t>(regs.r[0]), regs.r[0], regs.r[1],
+                                       regs.r[3], false);
         break;
-    }
     case 0x08: {
         const auto x = static_cast<double>(regs.r[0]);
         regs.r[0] = static_cast<std::uint32_t>(std::sqrt(x));
@@ -355,57 +288,20 @@ void HleSwi(std::uint8_t comment, CpuRegs& regs, Bus& bus) {
         regs.r[0] = scaled & 0xFFFFu;
         break;
     }
-    case 0x0B: {
-        std::uint32_t src = regs.r[0];
-        std::uint32_t dst = regs.r[1];
-        const std::uint32_t cnt = regs.r[2];
-        const std::uint32_t count = cnt & 0x1FFFFFu;
-        const bool fixed = (cnt & (1u << 24)) != 0;
-        const bool is_32 = (cnt & (1u << 26)) != 0;
-        if (is_32) {
-            src &= ~3u;
-            dst &= ~3u;
-            const std::uint32_t fixed_val = bus.ReadU32(src);
-            for (std::uint32_t i = 0; i < count; ++i) {
-                const std::uint32_t v = fixed ? fixed_val : bus.ReadU32(src);
-                bus.WriteU32(dst, v);
-                if (!fixed) {
-                    src += 4u;
-                }
-                dst += 4u;
-            }
-        } else {
-            src &= ~1u;
-            dst &= ~1u;
-            const std::uint16_t fixed_val = bus.ReadU16(src);
-            for (std::uint32_t i = 0; i < count; ++i) {
-                const std::uint16_t v = fixed ? fixed_val : bus.ReadU16(src);
-                bus.WriteU16(dst, v);
-                if (!fixed) {
-                    src += 2u;
-                }
-                dst += 2u;
-            }
-        }
+    case 0x0B:
+        Emulation::Handheld::CpuSet(
+            regs.r[0], regs.r[1], regs.r[2],
+            [&bus](std::uint32_t a) { return bus.ReadU16(a); },
+            [&bus](std::uint32_t a) { return bus.ReadU32(a); },
+            [&bus](std::uint32_t a, std::uint16_t v) { bus.WriteU16(a, v); },
+            [&bus](std::uint32_t a, std::uint32_t v) { bus.WriteU32(a, v); });
         break;
-    }
-    case 0x0C: {
-        std::uint32_t src = regs.r[0] & ~3u;
-        std::uint32_t dst = regs.r[1] & ~3u;
-        const std::uint32_t cnt = regs.r[2];
-        const std::uint32_t words = ((cnt & 0x1FFFFFu) + 7u) & ~7u;
-        const bool fixed = (cnt & (1u << 24)) != 0;
-        const std::uint32_t fixed_val = bus.ReadU32(src);
-        for (std::uint32_t i = 0; i < words; ++i) {
-            const std::uint32_t v = fixed ? fixed_val : bus.ReadU32(src);
-            bus.WriteU32(dst, v);
-            if (!fixed) {
-                src += 4u;
-            }
-            dst += 4u;
-        }
+    case 0x0C:
+        Emulation::Handheld::CpuFastSet(
+            regs.r[0], regs.r[1], regs.r[2],
+            [&bus](std::uint32_t a) { return bus.ReadU32(a); },
+            [&bus](std::uint32_t a, std::uint32_t v) { bus.WriteU32(a, v); });
         break;
-    }
     case 0x0D:
         regs.r[0] = 0xBAAE187Fu;
         break;
@@ -476,7 +372,13 @@ void HleSwi(std::uint8_t comment, CpuRegs& regs, Bus& bus) {
         break;
     case 0x11:
     case 0x12:
-        Lz77Decomp(regs.r[0], regs.r[1], comment == 0x12, bus);
+        Emulation::Handheld::Lz77Decompress(
+            regs.r[0], regs.r[1], comment == 0x12,
+            (std::numeric_limits<std::uint32_t>::max)(), false,
+            [&bus](std::uint32_t a) { return bus.ReadU8(a); },
+            [&bus](std::uint32_t a) { return bus.ReadU32(a); },
+            [&bus](std::uint32_t a, std::uint8_t v) { bus.WriteU8(a, v); },
+            [&bus](std::uint32_t a, std::uint16_t v) { bus.WriteU16(a, v); });
         break;
     case 0x14:
     case 0x15:

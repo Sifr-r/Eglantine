@@ -125,21 +125,9 @@ inline bool RemoveMod(const Service::FileSystem::FileSystemController& fs_contro
     return false;
 }
 
-/**
- * \brief Installs an NSP
- * \param system Reference to the system instance
- * \param vfs Reference to the VfsFilesystem instance in Core::System
- * \param filename Path to the NSP file
- * \param callback Callback to report the progress of the installation. The first size_t
- * parameter is the total size of the virtual file and the second is the current progress. If you
- * return true to the callback, it will cancel the installation as soon as possible.
- * \return [InstallResult] representing how the installation finished
- */
-inline InstallResult InstallNSP(Core::System& system, FileSys::VfsFilesystem& vfs,
-                                const std::string& filename,
-                                const std::function<bool(size_t, size_t)>& callback) {
-    const auto copy = [callback](const FileSys::VirtualFile& src, const FileSys::VirtualFile& dest,
-                                 std::size_t block_size) {
+inline auto MakeProgressCopyCallback(const std::function<bool(size_t, size_t)>& callback) {
+    return [callback](const FileSys::VirtualFile& src, const FileSys::VirtualFile& dest,
+                      std::size_t block_size) {
         if (src == nullptr || dest == nullptr) {
             return false;
         }
@@ -160,6 +148,37 @@ inline InstallResult InstallNSP(Core::System& system, FileSys::VfsFilesystem& vf
         }
         return true;
     };
+}
+
+inline InstallResult MapInstallResult(const FileSys::InstallResult res,
+                                      const bool report_base_install_error = false) {
+    switch (res) {
+    case FileSys::InstallResult::Success:
+        return InstallResult::Success;
+    case FileSys::InstallResult::OverwriteExisting:
+        return InstallResult::Overwrite;
+    case FileSys::InstallResult::ErrorBaseInstall:
+        return report_base_install_error ? InstallResult::BaseInstallAttempted
+                                         : InstallResult::Failure;
+    default:
+        return InstallResult::Failure;
+    }
+}
+
+/**
+ * \brief Installs an NSP
+ * \param system Reference to the system instance
+ * \param vfs Reference to the VfsFilesystem instance in Core::System
+ * \param filename Path to the NSP file
+ * \param callback Callback to report the progress of the installation. The first size_t
+ * parameter is the total size of the virtual file and the second is the current progress. If you
+ * return true to the callback, it will cancel the installation as soon as possible.
+ * \return [InstallResult] representing how the installation finished
+ */
+inline InstallResult InstallNSP(Core::System& system, FileSys::VfsFilesystem& vfs,
+                                const std::string& filename,
+                                const std::function<bool(size_t, size_t)>& callback) {
+    const auto copy = MakeProgressCopyCallback(callback);
 
     std::shared_ptr<FileSys::NSP> nsp;
     FileSys::VirtualFile file = vfs.OpenFile(filename, FileSys::OpenMode::Read);
@@ -182,16 +201,7 @@ inline InstallResult InstallNSP(Core::System& system, FileSys::VfsFilesystem& vf
     }
     const auto res =
         system.GetFileSystemController().GetUserNANDContents()->InstallEntry(*nsp, true, copy);
-    switch (res) {
-    case FileSys::InstallResult::Success:
-        return InstallResult::Success;
-    case FileSys::InstallResult::OverwriteExisting:
-        return InstallResult::Overwrite;
-    case FileSys::InstallResult::ErrorBaseInstall:
-        return InstallResult::BaseInstallAttempted;
-    default:
-        return InstallResult::Failure;
-    }
+    return MapInstallResult(res, true);
 }
 
 /**
@@ -209,28 +219,7 @@ inline InstallResult InstallNCA(FileSys::VfsFilesystem& vfs, const std::string& 
                                 FileSys::RegisteredCache& registered_cache,
                                 const FileSys::TitleType title_type,
                                 const std::function<bool(size_t, size_t)>& callback) {
-    const auto copy = [callback](const FileSys::VirtualFile& src, const FileSys::VirtualFile& dest,
-                                 std::size_t block_size) {
-        if (src == nullptr || dest == nullptr) {
-            return false;
-        }
-        if (!dest->Resize(src->GetSize())) {
-            return false;
-        }
-
-        using namespace Common::Literals;
-        std::vector<u8> buffer(1_MiB);
-
-        for (std::size_t i = 0; i < src->GetSize(); i += buffer.size()) {
-            if (callback(src->GetSize(), i)) {
-                dest->Resize(0);
-                return false;
-            }
-            const auto read = src->Read(buffer.data(), buffer.size(), i);
-            dest->Write(buffer.data(), read, i);
-        }
-        return true;
-    };
+    const auto copy = MakeProgressCopyCallback(callback);
 
     const auto nca =
         std::make_shared<FileSys::NCA>(vfs.OpenFile(filename, FileSys::OpenMode::Read));
@@ -243,13 +232,7 @@ inline InstallResult InstallNCA(FileSys::VfsFilesystem& vfs, const std::string& 
     }
 
     const auto res = registered_cache.InstallEntry(*nca, title_type, true, copy);
-    if (res == FileSys::InstallResult::Success) {
-        return InstallResult::Success;
-    } else if (res == FileSys::InstallResult::OverwriteExisting) {
-        return InstallResult::Overwrite;
-    } else {
-        return InstallResult::Failure;
-    }
+    return MapInstallResult(res);
 }
 
 /**

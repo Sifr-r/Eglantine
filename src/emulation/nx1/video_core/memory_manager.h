@@ -57,6 +57,10 @@ public:
 
     static constexpr bool HAS_FLUSH_INVALIDATION = true;
 
+    [[nodiscard]] static constexpr bool UsesNativeTiling() noexcept {
+        return false;
+    }
+
     inline size_t GetID() const noexcept {
         return unique_identifier;
     }

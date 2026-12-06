@@ -32,6 +32,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -789,64 +790,37 @@ void StopAbTestWork() {
 }
 
 void RegisterAbTestTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "ab_test",
-        .title = "A/B test a setting",
-        .description =
-            "How a setting affects performance, in one call: for each of `values` (2-6), set it "
-            "(as settings_set does), reboot the game if needed (reboot: auto = only when the "
-            "setting is not runtime-modifiable, always, never; after a reboot boot_route gets "
-            "back to the measuring point), then run `route` (a saved benchmark route with sample "
-            "steps) or a perf_sample of sample_seconds (default 8). Restores the original value "
-            "at the end, also on failure. Returns a table (fps_avg, one_percent_low, "
-            "frame_ms_median, frame_ms_p95, speed_pct, route_ok, notes per value), the best value "
-            "by fps_avg and the raw samples. background:true returns at once: follow it with "
-            "ab_test_status, end it with ab_test_stop.",
-        .input_schema =
-            {{"type", "object"},
-             {"properties",
-              {{"setting", {{"type", "string"},
-                            {"minLength", 1},
-                            {"description", "Setting name from settings_list, e.g. "
-                                            "resolution_setup."}}},
-               {"values", {{"type", "array"},
-                           {"items", {{"type", "string"}}},
-                           {"minItems", 2},
-                           {"maxItems", 6},
-                           {"description", "Values to compare; enums take names or indices."}}},
-               {"route", {{"type", "string"},
-                          {"description", "Saved route run per value; its sample steps are "
-                                          "the measurements."}}},
-               {"sample_seconds", {{"type", "number"}, {"minimum", 2}, {"maximum", 60}}},
-               {"boot_route", {{"type", "string"},
-                               {"description", "Saved route from a fresh boot to the measuring "
-                                               "point, run after each reboot."}}},
-               {"reboot", {{"type", "string"}, {"enum", {"auto", "always", "never"}}}},
-               {"background", {{"type", "boolean"}}}}},
-             {"required", {"setting", "values"}},
-             {"additionalProperties", false}},
-        .annotations = {.destructive = true},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = AbTest,
-    });
-    registry.Add(Tool{
-        .name = "ab_test_status",
-        .title = "A/B test status",
-        .description = "Progress of the running ab_test (value, phase, rows so far) or the full "
-                       "result of the last one.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = AbTestStatus,
-    });
-    registry.Add(Tool{
-        .name = "ab_test_stop",
-        .title = "Stop the A/B test",
-        .description = "End the running ab_test early. It still restores the original value "
-                       "(rebooting back if it rebooted) before reporting state 'stopped'.",
-        .requires_control = true,
-        .handler = AbTestStop,
-    });
+    registry.Add(MakeTool(
+        "ab_test", "A/B test a setting",
+        "How a setting affects performance, in one call: for each of `values` (2-6), set it "
+        "(as settings_set does), reboot the game if needed (reboot: auto = only when the "
+        "setting is not runtime-modifiable, always, never; after a reboot boot_route gets "
+        "back to the measuring point), then run `route` (a saved benchmark route with sample "
+        "steps) or a perf_sample of sample_seconds (default 8). Restores the original value "
+        "at the end, also on failure. Returns a table (fps_avg, one_percent_low, "
+        "frame_ms_median, frame_ms_p95, speed_pct, route_ok, notes per value), the best value "
+        "by fps_avg and the raw samples. background:true returns at once: follow it with "
+        "ab_test_status, end it with ab_test_stop.",
+        ObjSchema({{"setting", StrProp("Setting name from settings_list, e.g. resolution_setup.", 1)},
+                   {"values", ArrProp(StrProp(),
+                                      "Values to compare; enums take names or indices.", 2, 6)},
+                   {"route", StrProp("Saved route run per value; its sample steps are the measurements.")},
+                   {"sample_seconds", NumProp({}, 2, 60)},
+                   {"boot_route", StrProp("Saved route from a fresh boot to the measuring point, run after each reboot.")},
+                   {"reboot", EnumProp({"auto", "always", "never"})},
+                   {"background", BoolProp()}},
+                  {"setting", "values"}),
+        Flags::kWriteGame.Destructive(), AbTest));
+    registry.Add(MakeTool(
+        "ab_test_status", "A/B test status",
+        "Progress of the running ab_test (value, phase, rows so far) or the full "
+        "result of the last one.",
+        Flags::kReadOnly, AbTestStatus));
+    registry.Add(MakeTool(
+        "ab_test_stop", "Stop the A/B test",
+        "End the running ab_test early. It still restores the original value "
+        "(rebooting back if it rebooted) before reporting state 'stopped'.",
+        Flags::kControl, AbTestStop));
 }
 
 } // namespace Mcp

@@ -24,6 +24,7 @@
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -38,9 +39,13 @@ constexpr size_t kMaxScriptBytes = 4 * 1024 * 1024;
 
 /// Button names shared with the input tools; HOME and CAPTURE are left out (the TAS engine
 /// ignores them so scripts can't trigger hotkeys).
-constexpr std::array<std::string_view, 18> kTasButtons{
-    "A",     "B",    "X",   "Y",     "LSTICK", "RSTICK", "L",  "R",  "ZL",
-    "ZR",    "PLUS", "MINUS", "DLEFT", "DUP",  "DRIGHT", "DDOWN", "SL", "SR"};
+constexpr auto kTasButtons = [] {
+    std::array<std::string_view, 18> out{};
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = kButtonNames[i];
+    }
+    return out;
+}();
 
 /// The TAS button names as a JSON array, for schema enums.
 json TasButtonEnum() {
@@ -433,137 +438,76 @@ json StickProp() {
 
 /// Registers the TAS script, playback, recording and status tools.
 void RegisterTasTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "tas_status",
-        .title = "TAS status",
-        .description = "TAS engine state (stopped/running/recording), current script frame, the "
-                       "loaded script length per player, and options.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = TasStatus,
-    });
+    registry.Add(MakeTool(
+        "tas_status", "TAS status",
+        "TAS engine state (stopped/running/recording), current script frame, the "
+        "loaded script length per player, and options.",
+        Flags::kReadOnly, TasStatus));
 
-    registry.Add(Tool{
-        .name = "tas_write_script",
-        .title = "Write a TAS script",
-        .description =
-            "Write player N's TAS script and reload it. TAS input is frame-locked (one script line "
-            "per presented guest frame), so it is reliable when frame times swing, unlike the "
-            "wall-clock input tools. Give either 'steps' ([{frames, buttons?, left?, right?}], "
-            "expanded for you; e.g. [{frames:30}, {frames:4, buttons:[\"A\"]}, {frames:60}]) or a "
-            "raw TAS-nx 'script' ('<frame> KEY_A;KEY_B <lx;ly> <rx;ry>' per line, axes "
-            "+-32767, NONE for no buttons). Then call tas_play.",
-        .input_schema =
-            {{"type", "object"},
-             {"properties",
-              {{"player", PlayerProp()},
-               {"steps",
-                {{"type", "array"},
-                 {"minItems", 1},
-                 {"maxItems", 5000},
-                 {"items",
-                  {{"type", "object"},
-                   {"properties",
-                    {{"frames", {{"type", "integer"}, {"minimum", 1}, {"maximum", 216000}}},
-                     {"buttons", {{"type", "array"},
-                                  {"items", {{"type", "string"}, {"enum", TasButtonEnum()}}}}},
-                     {"left", StickProp()},
-                     {"right", StickProp()}}},
-                   {"required", {"frames"}},
-                   {"additionalProperties", false}}}}},
-               {"script", {{"type", "string"}, {"maxLength", 4194304}}}}},
-             {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasWriteScript,
-    });
+    registry.Add(MakeTool(
+        "tas_write_script", "Write a TAS script",
+        "Write player N's TAS script and reload it. TAS input is frame-locked (one script line "
+        "per presented guest frame), so it is reliable when frame times swing, unlike the "
+        "wall-clock input tools. Give either 'steps' ([{frames, buttons?, left?, right?}], "
+        "expanded for you; e.g. [{frames:30}, {frames:4, buttons:[\"A\"]}, {frames:60}]) or a "
+        "raw TAS-nx 'script' ('<frame> KEY_A;KEY_B <lx;ly> <rx;ry>' per line, axes "
+        "+-32767, NONE for no buttons). Then call tas_play.",
+        ObjSchema({
+            {"player", PlayerProp()},
+            {"steps", ArrProp(ObjSchema({{"frames", IntProp({}, 1, 216000)},
+                                         {"buttons", ArrProp(EnumProp(TasButtonEnum()))},
+                                         {"left", StickProp()},
+                                         {"right", StickProp()}},
+                                        {"frames"}),
+                              {}, 1, 5000)},
+            {"script", StrProp({}, std::nullopt, 4194304)},
+        }),
+        Flags::kWrite, TasWriteScript));
 
-    registry.Add(Tool{
-        .name = "tas_read_script",
-        .title = "Read a TAS script",
-        .description = "Read player N's script, or \"record\" for the last recording.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"which", {{"type", "string"},
-                                      {"description", "\"1\"-\"8\" (default \"1\") or \"record\"."}}},
-                           {"max_bytes", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1048576}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = TasReadScript,
-    });
+    registry.Add(MakeTool(
+        "tas_read_script", "Read a TAS script",
+        "Read player N's script, or \"record\" for the last recording.",
+        ObjSchema({{"which", StrProp("\"1\"-\"8\" (default \"1\") or \"record\".")},
+                   {"max_bytes", IntProp({}, 1, 1048576)}}),
+        Flags::kReadOnly, TasReadScript));
 
-    registry.Add(Tool{
-        .name = "tas_play",
-        .title = "Play the TAS scripts",
-        .description =
-            "Play the loaded scripts from frame 0 (all players at once). By default waits until "
-            "they finish (or timeout_ms) and returns frames played, warning+ timeline events, and "
-            "screenshots taken when the script reaches each frame in screenshot_at (approximate "
-            "by a frame or two: the game keeps running while capturing).",
-        .input_schema =
-            {{"type", "object"},
-             {"properties",
-              {{"wait", {{"type", "boolean"}, {"description", "Wait for the end (default true)."}}},
-               {"timeout_ms", {{"type", "integer"}, {"minimum", 1000}, {"maximum", 600000}}},
-               {"screenshot_at",
-                {{"type", "array"},
-                 {"maxItems", 12},
-                 {"items", {{"type", "integer"}, {"minimum", 0}}},
-                 {"description", "Script frames to screenshot at."}}},
-               {"max_width", {{"type", "integer"}, {"minimum", 160}, {"maximum", 3840}}}}},
-             {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasPlay,
-    });
+    registry.Add(MakeTool(
+        "tas_play", "Play the TAS scripts",
+        "Play the loaded scripts from frame 0 (all players at once). By default waits until "
+        "they finish (or timeout_ms) and returns frames played, warning+ timeline events, and "
+        "screenshots taken when the script reaches each frame in screenshot_at (approximate "
+        "by a frame or two: the game keeps running while capturing).",
+        ObjSchema({
+            {"wait", BoolProp("Wait for the end (default true).")},
+            {"timeout_ms", TimeoutProp(1000, 600000)},
+            {"screenshot_at", ArrProp(IntProp({}, 0), "Script frames to screenshot at.",
+                                      std::nullopt, 12)},
+            {"max_width", MaxWidthProp(160, 3840)},
+        }),
+        Flags::kWriteGame, TasPlay));
 
-    registry.Add(Tool{
-        .name = "tas_stop",
-        .title = "Stop TAS playback",
-        .description = "Stop TAS playback (input returns to the other sources).",
-        .annotations = {.idempotent = true},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasStop,
-    });
+    registry.Add(MakeTool(
+        "tas_stop", "Stop TAS playback",
+        "Stop TAS playback (input returns to the other sources).",
+        Flags::kWrite.Idempotent(), TasStop));
 
-    registry.Add(Tool{
-        .name = "tas_record_start",
-        .title = "Start recording input",
-        .description = "Start recording player 1's input every frame (a human playing, or the "
-                       "input tools). Stop with tas_record_stop.",
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasRecordStart,
-    });
+    registry.Add(MakeTool(
+        "tas_record_start", "Start recording input",
+        "Start recording player 1's input every frame (a human playing, or the "
+        "input tools). Stop with tas_record_stop.",
+        Flags::kWriteGame, TasRecordStart));
 
-    registry.Add(Tool{
-        .name = "tas_record_stop",
-        .title = "Stop recording and save",
-        .description = "Stop recording and save it as record.txt; with save_as_script also as "
-                       "player 1's script, ready for tas_play.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"save_as_script", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasRecordStop,
-    });
+    registry.Add(MakeTool(
+        "tas_record_stop", "Stop recording and save",
+        "Stop recording and save it as record.txt; with save_as_script also as "
+        "player 1's script, ready for tas_play.",
+        ObjSchema({{"save_as_script", BoolProp()}}), Flags::kWrite, TasRecordStop));
 
-    registry.Add(Tool{
-        .name = "tas_set_options",
-        .title = "TAS options",
-        .description = "Set TAS options: loop (replay forever), enabled (the TAS engine; the "
-                       "other TAS tools turn it on themselves). Returns the previous values.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"loop", {{"type", "boolean"}}}, {"enabled", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = TasSetOptions,
-    });
+    registry.Add(MakeTool(
+        "tas_set_options", "TAS options",
+        "Set TAS options: loop (replay forever), enabled (the TAS engine; the "
+        "other TAS tools turn it on themselves). Returns the previous values.",
+        ObjSchema({{"loop", BoolProp()}, {"enabled", BoolProp()}}), Flags::kWrite, TasSetOptions));
 }
 
 } // namespace Mcp

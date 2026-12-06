@@ -3,6 +3,7 @@
 
 #include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
 #include "audio_core/renderer/command/effect/delay.h"
+#include "audio_core/renderer/command/effect/effect_command_helpers.h"
 
 namespace AudioCore::Renderer {
 /**
@@ -196,37 +197,28 @@ static void ApplyDelayEffect(const DelayInfo::ParameterVersion1& params, DelayIn
 
 void DelayCommand::Dump([[maybe_unused]] const AudioRenderer::CommandListProcessor& processor,
                         std::string& string) {
-    string += fmt::format("DelayCommand\n\tenabled {} \n\tinputs: ", effect_enabled);
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+    DumpChannelEffect(fmt::format("DelayCommand\n\tenabled {} \n\tinputs: ", effect_enabled),
+                      inputs, outputs, MaxChannels, string);
 }
 
 void DelayCommand::Process(const AudioRenderer::CommandListProcessor& processor) {
     std::array<std::span<const s32>, MaxChannels> input_buffers{};
     std::array<std::span<s32>, MaxChannels> output_buffers{};
 
-    for (s16 i = 0; i < parameter.channel_count; i++) {
-        input_buffers[i] = processor.mix_buffers.subspan(inputs[i] * processor.sample_count,
-                                                         processor.sample_count);
-        output_buffers[i] = processor.mix_buffers.subspan(outputs[i] * processor.sample_count,
-                                                          processor.sample_count);
+    if (!ExtractChannelMixBuffers(processor, parameter.channel_count, inputs, outputs,
+                                  input_buffers, output_buffers)) {
+        return;
     }
 
     auto state_{reinterpret_cast<DelayInfo::State*>(state)};
-
-    if (effect_enabled) {
-        if (parameter.state == DelayInfo::ParameterState::Updating) {
-            SetDelayEffectParameter(parameter, *state_);
-        } else if (parameter.state == DelayInfo::ParameterState::Initialized) {
-            InitializeDelayEffect(parameter, *state_, workbuffer);
-        }
+    if (state_ == nullptr) {
+        return;
     }
+
+    DispatchEffectState(
+        effect_enabled, parameter.state,
+        [&]() { SetDelayEffectParameter(parameter, *state_); },
+        [&]() { InitializeDelayEffect(parameter, *state_, workbuffer); });
     ApplyDelayEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,
                      processor.sample_count);
 }

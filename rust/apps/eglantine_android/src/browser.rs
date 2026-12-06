@@ -5,43 +5,39 @@
 
 use std::ffi::CStr;
 
-use eglantine_library::ConsoleId;
+use eglantine_library::{ConsoleId, browse_indices, resolve_preferred_index};
 
 use crate::library::GameEntry;
 use crate::state::{Activity, App, status_with_detail};
 
 impl App {
-    pub(super) fn visible_game_indices(&self) -> Vec<usize> {
+    pub(super) fn visible_games(&self) -> impl Iterator<Item = (usize, &GameEntry)> {
         let active = self.library.active_console;
         self.library
             .games()
             .iter()
             .enumerate()
-            .filter_map(|(idx, game)| match active {
-                None => Some(idx),
-                Some(console) if game.console == Some(console) => Some(idx),
-                Some(_) => None,
-            })
-            .collect()
+            .filter(move |(_, game)| active.is_none_or(|console| game.console == Some(console)))
+    }
+
+    pub(super) fn visible_game_indices(&self) -> Vec<usize> {
+        let active = self.library.active_console;
+        browse_indices(
+            self.library.games(),
+            "",
+            false,
+            |game| active.is_none_or(|console| game.console == Some(console)),
+            |_| "",
+            |_| (),
+        )
     }
 
     pub(super) fn visible_game_count(&self) -> usize {
-        let active = self.library.active_console;
-        self.library
-            .games()
-            .iter()
-            .filter(|game| active.is_none_or(|console| game.console == Some(console)))
-            .count()
+        self.visible_games().count()
     }
 
     pub(super) fn visible_game_at(&self, visible_index: usize) -> Option<(usize, &GameEntry)> {
-        let active = self.library.active_console;
-        let games = self.library.games();
-        games
-            .iter()
-            .enumerate()
-            .filter(|(_, game)| active.is_none_or(|console| game.console == Some(console)))
-            .nth(visible_index)
+        self.visible_games().nth(visible_index)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -87,16 +83,10 @@ impl App {
 
         self.library.active_console = target;
         let visible = self.visible_game_indices();
-        let chosen_raw_idx = self
-            .console_selections
-            .get(&target)
-            .and_then(|saved_uri| {
-                visible
-                    .iter()
-                    .copied()
-                    .find(|&raw_idx| self.library.games()[raw_idx].uri == *saved_uri)
-            })
-            .or_else(|| visible.first().copied());
+        let saved_uri = self.console_selections.get(&target);
+        let chosen_raw_idx = resolve_preferred_index(self.library.games(), &visible, |game| {
+            saved_uri.is_some_and(|uri| game.uri == *uri)
+        });
 
         if let Some(raw_idx) = chosen_raw_idx {
             if let Some(uri) = self.library.select(raw_idx).map(CStr::to_owned) {

@@ -6,12 +6,21 @@ add_library(eglantine-core-dolphin SHARED
     "${CMAKE_CURRENT_LIST_DIR}/config_bootstrap.h"
     "${CMAKE_CURRENT_LIST_DIR}/gpui_protocol.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/gpui_protocol.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_embed_env.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_embed_env.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_pipe.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_pipe.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_wire.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../gpui_ipc/gpui_wire.h"
     "${CMAKE_CURRENT_LIST_DIR}/main.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/platform_window.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/platform_window.h"
 )
 
-target_include_directories(eglantine-core-dolphin PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_include_directories(eglantine-core-dolphin PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}"
+    "${CMAKE_CURRENT_LIST_DIR}/../.."
+)
 
 target_compile_features(eglantine-core-dolphin PRIVATE cxx_std_23)
 

@@ -5,6 +5,7 @@
 
 const RESOLUTION_LABELS: [&str; 5] = ["0.5x", "0.75x", "1x", "1.5x", "2x"];
 const GPU_ACCURACY_LABELS: [&str; 2] = ["Low", "High"];
+pub(super) const SETTING_ROW_COUNT: usize = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,22 +55,57 @@ impl SettingsSnapshot {
     }
 
     pub(super) fn cycle_resolution(&mut self) {
-        let len = RESOLUTION_LABELS.len() as i32;
-        self.resolution_index = (self.resolution_index.clamp(0, len - 1) + 1) % len;
+        self.resolution_index = cycle_index(self.resolution_index, RESOLUTION_LABELS.len());
     }
 
     pub(super) fn cycle_gpu_accuracy(&mut self) {
-        let len = GPU_ACCURACY_LABELS.len() as i32;
-        self.gpu_accuracy = (self.gpu_accuracy.clamp(0, len - 1) + 1) % len;
+        self.gpu_accuracy = cycle_index(self.gpu_accuracy, GPU_ACCURACY_LABELS.len());
     }
 
     pub(super) fn resolution_label(self) -> &'static str {
-        RESOLUTION_LABELS[self.resolution_index.clamp(0, (RESOLUTION_LABELS.len() - 1) as i32) as usize]
+        indexed_label(&RESOLUTION_LABELS, self.resolution_index)
     }
 
     pub(super) fn gpu_accuracy_label(self) -> &'static str {
-        GPU_ACCURACY_LABELS[self.gpu_accuracy.clamp(0, (GPU_ACCURACY_LABELS.len() - 1) as i32) as usize]
+        indexed_label(&GPU_ACCURACY_LABELS, self.gpu_accuracy)
     }
+
+    pub(super) fn activate_row(&mut self, slot: usize) -> bool {
+        match slot {
+            0 => self.toggle_docked(),
+            1 => self.toggle_async_gpu(),
+            2 => self.toggle_shader_cache(),
+            3 => self.toggle_vsync(),
+            4 => self.cycle_resolution(),
+            5 => self.cycle_gpu_accuracy(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn row_label(self, slot: usize) -> String {
+        match slot {
+            0 => format!("Mode: {}", if self.use_docked_mode { "Docked" } else { "Handheld" }),
+            1 => format!("Async GPU: {}", if self.async_gpu { "On" } else { "Off" }),
+            2 => format!(
+                "Disk Shader Cache: {}",
+                if self.disk_shader_cache { "On" } else { "Off" }
+            ),
+            3 => format!("VSync: {}", if self.use_vsync { "On" } else { "Off" }),
+            4 => format!("Resolution: {}", self.resolution_label()),
+            5 => format!("GPU Accuracy: {}", self.gpu_accuracy_label()),
+            _ => String::new(),
+        }
+    }
+}
+
+fn cycle_index(value: i32, len: usize) -> i32 {
+    let len = len as i32;
+    (value.clamp(0, len - 1) + 1) % len
+}
+
+fn indexed_label(labels: &[&'static str], index: i32) -> &'static str {
+    labels[index.clamp(0, (labels.len() - 1) as i32) as usize]
 }
 
 #[cfg(test)]

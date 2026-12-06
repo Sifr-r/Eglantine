@@ -121,6 +121,59 @@ struct CFContext {
         n.data.break_node = {.cond = cond, .merge = merge, .skip = skip};
     }
 
+    IR::U1 EvalCombinedGuard(IR::Block* blk, u32 guard_bits, u32 extra_bits,
+                             bool negate = false) const {
+        IR::IREmitter ir{*blk};
+        AmpereTranslator tr{ir, env, stage};
+        IR::U1 cond = tr.ReadGuard(guard_bits);
+        if (extra_bits != 7U) {
+            const IR::U1 extra = tr.ReadGuard(extra_bits);
+            cond = (guard_bits == 7U) ? extra : ir.LogicalAnd(cond, extra);
+        }
+        return ir.ConditionRef(negate ? ir.LogicalNot(cond) : cond);
+    }
+
+    void EmitExitBlock(IR::Block*& blk) {
+        IR::IREmitter ir{*blk};
+        if (stage == Stage::Fragment) {
+            EmitExitFragment(ir, env);
+        }
+        ir.Epilogue();
+        EmitBlockNode(blk);
+        EmitReturn();
+        blk = nullptr;
+    }
+
+    void EmitLoopBreak(IR::Block*& cur_block, const IR::U1& break_cond, IR::Block* loop_merge) {
+        IR::Block* skip_blk = NewBlock();
+        cur_block->AddBranch(loop_merge);
+        cur_block->AddBranch(skip_blk);
+        EmitBlockNode(cur_block);
+        EmitBreak(break_cond, loop_merge, skip_blk);
+        cur_block = skip_blk;
+    }
+
+    template <typename EmitBody>
+    bool EmitStructuredIf(IR::Block*& cur_block, const IR::U1& cond, EmitBody&& emit_body) {
+        IR::Block* then_blk = NewBlock();
+        IR::Block* merge_blk = NewBlock();
+        cur_block->AddBranch(then_blk);
+        cur_block->AddBranch(merge_blk);
+        EmitBlockNode(cur_block);
+        EmitIf(cond, then_blk, merge_blk);
+        IR::Block* then_tail = then_blk;
+        if (!emit_body(then_tail)) {
+            return false;
+        }
+        if (then_tail != nullptr) {
+            then_tail->AddBranch(merge_blk);
+            EmitBlockNode(then_tail);
+        }
+        EmitEndIf(merge_blk);
+        cur_block = merge_blk;
+        return true;
+    }
+
     /// Translates linear instruction range [begin, end) into `cur_block`, handling predicated
     /// side-effecting instructions, predicated early EXIT, and forward/loop structured branches.
     /// Returns the continuation block (or nullptr if control terminated in EXIT/Return).
@@ -194,27 +247,14 @@ struct CFContext {
                     bt.target_insn > static_cast<s64>(end)) {
                     return Fail(idx, opcode, "unstructured predicated CALL.REL.NOINC");
                 }
-                IR::IREmitter guard_ir{*cur_block};
-                AmpereTranslator guard_tr{guard_ir, env, stage};
-                const IR::U1 cond = guard_ir.ConditionRef(guard_tr.ReadGuard(insn.Bits(12, 4)));
+                const IR::U1 cond = EvalCombinedGuard(cur_block, insn.Bits(12, 4), 7U);
                 const u32 target = static_cast<u32>(bt.target_insn);
-                IR::Block* then_blk = NewBlock();
-                IR::Block* merge_blk = NewBlock();
-                cur_block->AddBranch(then_blk);
-                cur_block->AddBranch(merge_blk);
-                EmitBlockNode(cur_block);
-                EmitIf(cond, then_blk, merge_blk);
-                IR::Block* then_tail = then_blk;
-                if (!EmitRange(idx + 1U, target, then_tail, loop_header, loop_end, loop_merge,
-                               false, depth + 1U)) {
+                if (!EmitStructuredIf(cur_block, cond, [&](IR::Block*& then_tail) {
+                        return EmitRange(idx + 1U, target, then_tail, loop_header, loop_end,
+                                         loop_merge, false, depth + 1U);
+                    })) {
                     return false;
                 }
-                if (then_tail != nullptr) {
-                    then_tail->AddBranch(merge_blk);
-                    EmitBlockNode(then_tail);
-                }
-                EmitEndIf(merge_blk);
-                cur_block = merge_blk;
                 idx = target;
                 continue;
             }
@@ -228,43 +268,18 @@ struct CFContext {
                 const u32 extra_bits = insn.Bits(87, 4);
                 const bool uncond = (guard_bits == 7) && (extra_bits == 7);
                 if (uncond) {
-                    IR::IREmitter ir{*cur_block};
-                    if (stage == Stage::Fragment) {
-                        EmitExitFragment(ir, env);
-                    }
-                    ir.Epilogue();
-                    EmitBlockNode(cur_block);
-                    EmitReturn();
-                    cur_block = nullptr;
+                    EmitExitBlock(cur_block);
                     return true;
                 }
                 if (guard_bits == 15 || extra_bits == 15) {
                     ++idx;
                     continue;
                 }
-                IR::IREmitter ir{*cur_block};
-                AmpereTranslator tr{ir, env, stage};
-                IR::U1 cond = tr.ReadGuard(guard_bits);
-                if (extra_bits != 7) {
-                    const IR::U1 extra = tr.ReadGuard(extra_bits);
-                    cond = (guard_bits == 7) ? extra : ir.LogicalAnd(cond, extra);
-                }
-                const IR::U1 cond_ref = ir.ConditionRef(cond);
-                IR::Block* exit_blk = NewBlock();
-                IR::Block* cont_blk = NewBlock();
-                cur_block->AddBranch(exit_blk);
-                cur_block->AddBranch(cont_blk);
-                EmitBlockNode(cur_block);
-                EmitIf(cond_ref, exit_blk, cont_blk);
-                IR::IREmitter exit_ir{*exit_blk};
-                if (stage == Stage::Fragment) {
-                    EmitExitFragment(exit_ir, env);
-                }
-                exit_ir.Epilogue();
-                EmitBlockNode(exit_blk);
-                EmitReturn();
-                EmitEndIf(cont_blk);
-                cur_block = cont_blk;
+                const IR::U1 cond_ref = EvalCombinedGuard(cur_block, guard_bits, extra_bits);
+                EmitStructuredIf(cur_block, cond_ref, [&](IR::Block*& exit_blk) {
+                    EmitExitBlock(exit_blk);
+                    return true;
+                });
                 ++idx;
                 continue;
             }
@@ -304,20 +319,9 @@ struct CFContext {
                             ++idx;
                             continue;
                         }
-                        IR::IREmitter ir{*cur_block};
-                        AmpereTranslator tr{ir, env, stage};
-                        IR::U1 take = tr.ReadGuard(guard_bits);
-                        if (extra_bits != 7U) {
-                            const IR::U1 extra = tr.ReadGuard(extra_bits);
-                            take = (guard_bits == 7U) ? extra : ir.LogicalAnd(take, extra);
-                        }
-                        const IR::U1 break_cond = ir.ConditionRef(ir.LogicalNot(take));
-                        IR::Block* skip_blk = NewBlock();
-                        cur_block->AddBranch(loop_merge);
-                        cur_block->AddBranch(skip_blk);
-                        EmitBlockNode(cur_block);
-                        EmitBreak(break_cond, loop_merge, skip_blk);
-                        cur_block = skip_blk;
+                        const IR::U1 break_cond =
+                            EvalCombinedGuard(cur_block, guard_bits, extra_bits, true);
+                        EmitLoopBreak(cur_block, break_cond, loop_merge);
                         ++idx;
                         continue;
                     }
@@ -325,32 +329,12 @@ struct CFContext {
                         // Mid-body conditional continue (`if (take) continue;`):
                         // Guard the remainder [idx + 1, end) with `if (!take)` so taking the
                         // branch skips directly to merge_blk, which flows into the continue block.
-                        IR::IREmitter ir{*cur_block};
-                        AmpereTranslator tr{ir, env, stage};
-                        IR::U1 take = tr.ReadGuard(guard_bits);
-                        if (extra_bits != 7U) {
-                            const IR::U1 extra = tr.ReadGuard(extra_bits);
-                            take = (guard_bits == 7U) ? extra : ir.LogicalAnd(take, extra);
-                        }
-                        const IR::U1 skip_continue = ir.ConditionRef(ir.LogicalNot(take));
-                        IR::Block* then_blk = NewBlock();
-                        IR::Block* merge_blk = NewBlock();
-                        cur_block->AddBranch(then_blk);
-                        cur_block->AddBranch(merge_blk);
-                        EmitBlockNode(cur_block);
-                        EmitIf(skip_continue, then_blk, merge_blk);
-                        IR::Block* then_tail = then_blk;
-                        if (!EmitRange(idx + 1U, end, then_tail, loop_header, loop_end, loop_merge,
-                                       true, depth + 1U)) {
-                            return false;
-                        }
-                        if (then_tail != nullptr) {
-                            then_tail->AddBranch(merge_blk);
-                            EmitBlockNode(then_tail);
-                        }
-                        EmitEndIf(merge_blk);
-                        cur_block = merge_blk;
-                        return true;
+                        const IR::U1 skip_continue =
+                            EvalCombinedGuard(cur_block, guard_bits, extra_bits, true);
+                        return EmitStructuredIf(cur_block, skip_continue, [&](IR::Block*& then_tail) {
+                            return EmitRange(idx + 1U, end, then_tail, loop_header, loop_end,
+                                             loop_merge, true, depth + 1U);
+                        });
                     }
                     return Fail(idx, opcode,
                                 is_uncond
@@ -361,20 +345,8 @@ struct CFContext {
                 // Loop exit break: only when targeting the enclosing loop's merge PC (`loop_end`),
                 // never an inner `if`'s narrower `end`.
                 if (loop_merge != nullptr && target == loop_end) {
-                    IR::IREmitter ir{*cur_block};
-                    AmpereTranslator tr{ir, env, stage};
-                    IR::U1 take = tr.ReadGuard(guard_bits);
-                    if (extra_bits != 7U) {
-                        const IR::U1 extra = tr.ReadGuard(extra_bits);
-                        take = (guard_bits == 7U) ? extra : ir.LogicalAnd(take, extra);
-                    }
-                    const IR::U1 break_cond = ir.ConditionRef(take);
-                    IR::Block* skip_blk = NewBlock();
-                    cur_block->AddBranch(loop_merge);
-                    cur_block->AddBranch(skip_blk);
-                    EmitBlockNode(cur_block);
-                    EmitBreak(break_cond, loop_merge, skip_blk);
-                    cur_block = skip_blk;
+                    const IR::U1 break_cond = EvalCombinedGuard(cur_block, guard_bits, extra_bits);
+                    EmitLoopBreak(cur_block, break_cond, loop_merge);
                     ++idx;
                     continue;
                 }
@@ -392,31 +364,14 @@ struct CFContext {
                         continue;
                     }
                     // Conditional forward branch: if (!cond) { [idx+1, target) }
-                    IR::IREmitter ir{*cur_block};
-                    AmpereTranslator tr{ir, env, stage};
-                    IR::U1 skip_cond = tr.ReadGuard(guard_bits);
-                    if (extra_bits != 7U) {
-                        const IR::U1 extra = tr.ReadGuard(extra_bits);
-                        skip_cond = (guard_bits == 7U) ? extra : ir.LogicalAnd(skip_cond, extra);
-                    }
-                    const IR::U1 enter_cond = ir.ConditionRef(ir.LogicalNot(skip_cond));
-                    IR::Block* then_blk = NewBlock();
-                    IR::Block* merge_blk = NewBlock();
-                    cur_block->AddBranch(then_blk);
-                    cur_block->AddBranch(merge_blk);
-                    EmitBlockNode(cur_block);
-                    EmitIf(enter_cond, then_blk, merge_blk);
-                    IR::Block* then_tail = then_blk;
-                    if (!EmitRange(idx + 1U, target, then_tail, loop_header, loop_end, loop_merge,
-                                   false, depth + 1U)) {
+                    const IR::U1 enter_cond =
+                        EvalCombinedGuard(cur_block, guard_bits, extra_bits, true);
+                    if (!EmitStructuredIf(cur_block, enter_cond, [&](IR::Block*& then_tail) {
+                            return EmitRange(idx + 1U, target, then_tail, loop_header, loop_end,
+                                             loop_merge, false, depth + 1U);
+                        })) {
                         return false;
                     }
-                    if (then_tail != nullptr) {
-                        then_tail->AddBranch(merge_blk);
-                        EmitBlockNode(then_tail);
-                    }
-                    EmitEndIf(merge_blk);
-                    cur_block = merge_blk;
                     idx = target;
                     continue;
                 }
@@ -431,33 +386,20 @@ struct CFContext {
                     ++idx;
                     continue;
                 }
-                IR::IREmitter guard_ir{*cur_block};
-                AmpereTranslator guard_tr{guard_ir, env, stage};
-                const IR::U1 cond = guard_ir.ConditionRef(guard_tr.ReadGuard(guard_bits));
-                IR::Block* then_blk = NewBlock();
-                IR::Block* merge_blk = NewBlock();
-                cur_block->AddBranch(then_blk);
-                cur_block->AddBranch(merge_blk);
-                EmitBlockNode(cur_block);
-                EmitIf(cond, then_blk, merge_blk);
-
-                Instruction unpred = insn;
-                unpred.words[0] = (unpred.words[0] & ~(0xfU << 12)) | (7U << 12);
-                IR::IREmitter then_ir{*then_blk};
-                AmpereTranslator then_tr{then_ir, env, stage};
-                const auto res = then_tr.Translate(unpred, idx);
-                if (!res.ok) {
-                    return Fail(idx, opcode, res.reason);
+                const IR::U1 cond = EvalCombinedGuard(cur_block, guard_bits, 7U);
+                if (!EmitStructuredIf(cur_block, cond, [&](IR::Block*& then_blk) {
+                        Instruction unpred = insn;
+                        unpred.words[0] = (unpred.words[0] & ~(0xfU << 12)) | (7U << 12);
+                        IR::IREmitter then_ir{*then_blk};
+                        AmpereTranslator then_tr{then_ir, env, stage};
+                        const auto res = then_tr.Translate(unpred, idx);
+                        if (!res.ok) {
+                            return Fail(idx, opcode, res.reason);
+                        }
+                        return true;
+                    })) {
+                    return false;
                 }
-                if (res.is_kill) {
-                    then_blk->AddBranch(merge_blk);
-                    EmitBlockNode(then_blk);
-                } else {
-                    then_blk->AddBranch(merge_blk);
-                    EmitBlockNode(then_blk);
-                }
-                EmitEndIf(merge_blk);
-                cur_block = merge_blk;
                 ++idx;
                 continue;
             }
@@ -517,13 +459,7 @@ ControlFlowResult BuildNativeSyntaxList(ObjectPool<IR::Inst>& inst_pool,
         return out;
     }
     if (tail != nullptr) {
-        IR::IREmitter tail_ir{*tail};
-        if (stage == Stage::Fragment) {
-            EmitExitFragment(tail_ir, env);
-        }
-        tail_ir.Epilogue();
-        ctx.EmitBlockNode(tail);
-        ctx.EmitReturn();
+        ctx.EmitExitBlock(tail);
     }
 
     out.ok = true;

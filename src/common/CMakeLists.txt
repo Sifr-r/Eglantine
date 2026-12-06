@@ -87,6 +87,8 @@ add_library(
     fiber.h
     fixed_point.h
     free_region_manager.h
+    fs/atomic_file.cpp
+    fs/atomic_file.h
     fs/file.cpp
     fs/file.h
     fs/fs.cpp

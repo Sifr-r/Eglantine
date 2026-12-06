@@ -8,8 +8,8 @@ use crate::library::parse_system_console;
 use crate::nintendo_game;
 use crate::software_keyboard::{SwkbdShowRequest, SwkbdTextCheckKind};
 use eglantine_library::ConsoleId;
-use serde::Deserialize;
-use std::io::{BufRead, BufReader, Read, Write};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -31,11 +31,12 @@ pub enum TasState {
     Running,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct TasStatus {
     pub state: TasState,
     pub frame: u64,
     pub total_frames: u64,
+    #[serde(default)]
     pub last_saved: Option<String>,
 }
 
@@ -72,13 +73,6 @@ enum State {
 }
 
 #[derive(Debug, Deserialize)]
-struct Envelope {
-    version: u32,
-    #[serde(flatten)]
-    event: WireEvent,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum WireEvent {
     Ready,
@@ -86,38 +80,8 @@ enum WireEvent {
     HomeRequested,
     HomeReleased,
     ControllerClaimed,
-    TasStatus {
-        state: TasState,
-        frame: u64,
-        total_frames: u64,
-        #[serde(default)]
-        last_saved: Option<String>,
-    },
-    SwkbdShow {
-        #[serde(default)]
-        inline_mode: bool,
-        request_id: u64,
-        #[serde(default)]
-        header_text: String,
-        #[serde(default)]
-        sub_text: String,
-        #[serde(default)]
-        guide_text: String,
-        #[serde(default)]
-        ok_text: String,
-        #[serde(default)]
-        initial_text: String,
-        #[serde(default)]
-        min_length: u32,
-        #[serde(default)]
-        max_length: u32,
-        #[serde(default)]
-        password: bool,
-        #[serde(default)]
-        multiline: bool,
-        #[serde(default)]
-        disable_cancel: bool,
-    },
+    TasStatus(TasStatus),
+    SwkbdShow(SwkbdShowRequest),
     SwkbdTextCheck {
         request_id: u64,
         result: SwkbdTextCheckKind,
@@ -129,6 +93,60 @@ enum WireEvent {
     },
     Error { message: String },
     Reply { id: u64, ok: bool, state: Option<State>, message: Option<String> },
+}
+
+#[derive(Serialize)]
+struct CommandEnvelope<'a> {
+    version: u32,
+    id: u64,
+    #[serde(flatten)]
+    command: SessionCommand<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+enum SessionCommand<'a> {
+    Pause,
+    Resume,
+    Stop,
+    Reset,
+    SaveState { slot: u8 },
+    LoadState { slot: u8 },
+    SetFastForward { enabled: bool },
+    SetViewport { x: i32, y: i32, width: i32, height: i32 },
+    RewindStep,
+    SetVideoOptions { color_correction: bool, interframe_blending: bool },
+    SetCheats { codes: &'a [String] },
+    SwkbdSubmit { request_id: u64, text: &'a str, confirmed: bool },
+    SwkbdEdit { request_id: u64, text: &'a str },
+    SwkbdCancel { request_id: u64 },
+    TasRecordToggle,
+    TasPlayToggle,
+    TasReset,
+}
+
+impl SessionCommand<'_> {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Stop => "stop",
+            Self::Reset => "reset",
+            Self::SaveState { .. } => "save_state",
+            Self::LoadState { .. } => "load_state",
+            Self::SetFastForward { .. } => "set_fast_forward",
+            Self::SetViewport { .. } => "set_viewport",
+            Self::RewindStep => "rewind_step",
+            Self::SetVideoOptions { .. } => "set_video_options",
+            Self::SetCheats { .. } => "set_cheats",
+            Self::SwkbdSubmit { .. } => "swkbd_submit",
+            Self::SwkbdEdit { .. } => "swkbd_edit",
+            Self::SwkbdCancel { .. } => "swkbd_cancel",
+            Self::TasRecordToggle => "tas_record_toggle",
+            Self::TasPlayToggle => "tas_play_toggle",
+            Self::TasReset => "tas_reset",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +256,17 @@ pub fn resolve_core(
 }
 
 #[derive(Default)]
+pub struct LaunchOptions<'a> {
+    pub console: Option<ConsoleId>,
+    pub settings: Option<&'a EmulatorConfig>,
+    pub config: Option<&'a Path>,
+    pub fullscreen: bool,
+    pub user_profile_override: Option<u8>,
+    pub gba: GbaLaunchConfig,
+    pub embed: Option<EmbedTarget>,
+}
+
+#[derive(Default)]
 pub struct SessionClient {
     host: Option<Host>,
     restart: bool,
@@ -249,119 +278,63 @@ impl SessionClient {
     pub fn set_next_ble_handoff(&mut self, handoff: Option<String>) {
         self.pending_ble_handoff = handoff;
     }
-    pub fn launch(&mut self, game: &Path, fullscreen: bool, config: Option<&Path>) -> Result<(), String> {
-        self.launch_with_gba(game, fullscreen, config, GbaLaunchConfig::default())
-    }
 
-    pub fn launch_with_gba(
-        &mut self,
-        game: &Path,
-        fullscreen: bool,
-        config: Option<&Path>,
-        gba: GbaLaunchConfig,
-    ) -> Result<(), String> {
-        self.launch_with_embed(game, fullscreen, config, gba, None)
-    }
-
-    pub fn launch_with_embed(
-        &mut self,
-        game: &Path,
-        fullscreen: bool,
-        config: Option<&Path>,
-        gba: GbaLaunchConfig,
-        embed: Option<EmbedTarget>,
-    ) -> Result<(), String> {
-        self.launch_with_embed_for_console(game, None, fullscreen, config, gba, embed)
-    }
-
-    pub fn launch_with_embed_for_console(
-        &mut self,
-        game: &Path,
-        console: Option<ConsoleId>,
-        fullscreen: bool,
-        config: Option<&Path>,
-        gba: GbaLaunchConfig,
-        embed: Option<EmbedTarget>,
-    ) -> Result<(), String> {
-        let core = GameplayCore::probe(game, console)?
-            .unwrap_or_else(|| GameplayCore::BuiltIn(resolve_core(console, None, CoreBackend::Auto)));
+    pub fn launch(&mut self, game: &Path, options: LaunchOptions<'_>) -> Result<(), String> {
+        let probed = GameplayCore::probe(game, options.console)?;
+        let (core, fullscreen, config, home_key, home_button, user_profile, override_file) =
+            match options.settings {
+                Some(settings) => {
+                    let core = match probed {
+                        Some(core) => core,
+                        None => GameplayCore::BuiltIn(resolve_core(
+                            options.console,
+                            None,
+                            settings.game_core_backend(game)?,
+                        )),
+                    };
+                    let (fullscreen, override_file) = settings.session_file(game)?;
+                    let path = override_file.as_deref().unwrap_or(settings.path()).to_path_buf();
+                    let user_profile = options.user_profile_override.or_else(|| {
+                        let profile = settings.user_profile();
+                        (profile != 0).then_some(profile)
+                    });
+                    (
+                        core,
+                        fullscreen,
+                        Some(path),
+                        settings.home_key().to_owned(),
+                        settings.home_button().to_owned(),
+                        user_profile,
+                        override_file,
+                    )
+                }
+                None => (
+                    probed.unwrap_or_else(|| {
+                        GameplayCore::BuiltIn(resolve_core(
+                            options.console,
+                            None,
+                            CoreBackend::Auto,
+                        ))
+                    }),
+                    options.fullscreen,
+                    options.config.map(Path::to_path_buf),
+                    "F10".into(),
+                    "guide".into(),
+                    options.user_profile_override,
+                    None,
+                ),
+            };
         self.launch_with_config(Launch {
             game: game.into(),
             core,
             fullscreen,
-            config: config.map(Path::to_path_buf),
-            home_key: "F10".into(),
-            home_button: "guide".into(),
-            user_profile: None,
-            handoff: false,
-            gba,
-            embed,
-            ble_handoff: None,
-            _override_file: None,
-        })
-    }
-
-    pub fn launch_game(&mut self, game: &Path, config: &EmulatorConfig) -> Result<(), String> {
-        self.launch_game_with_profile(game, config, None)
-    }
-
-    pub fn launch_game_with_profile(
-        &mut self, game: &Path, config: &EmulatorConfig, user_profile_override: Option<u8>,
-    ) -> Result<(), String> {
-        self.launch_game_with_gba(game, config, user_profile_override, GbaLaunchConfig::default())
-    }
-
-    pub fn launch_game_with_gba(
-        &mut self,
-        game: &Path,
-        config: &EmulatorConfig,
-        user_profile_override: Option<u8>,
-        gba: GbaLaunchConfig,
-    ) -> Result<(), String> {
-        self.launch_game_with_embed(game, config, user_profile_override, gba, None)
-    }
-
-    pub fn launch_game_with_embed(
-        &mut self,
-        game: &Path,
-        config: &EmulatorConfig,
-        user_profile_override: Option<u8>,
-        gba: GbaLaunchConfig,
-        embed: Option<EmbedTarget>,
-    ) -> Result<(), String> {
-        self.launch_game_for_console(game, config, None, user_profile_override, gba, embed)
-    }
-
-    pub fn launch_game_for_console(
-        &mut self,
-        game: &Path,
-        config: &EmulatorConfig,
-        console: Option<ConsoleId>,
-        user_profile_override: Option<u8>,
-        gba: GbaLaunchConfig,
-        embed: Option<EmbedTarget>,
-    ) -> Result<(), String> {
-        let core = match GameplayCore::probe(game, console)? {
-            Some(core) => core,
-            None => GameplayCore::BuiltIn(resolve_core(console, None, config.game_core_backend(game)?)),
-        };
-        let (fullscreen, override_file) = config.session_file(game)?;
-        let path = override_file.as_deref().unwrap_or(config.path()).to_path_buf();
-        let user_profile = user_profile_override.or_else(|| {
-            let profile = config.user_profile();
-            (profile != 0).then_some(profile)
-        });
-        self.launch_with_config(Launch {
-            game: game.into(),
-            core,
-            fullscreen,
-            config: Some(path),
-            home_key: config.home_key().to_owned(),
-            home_button: config.home_button().to_owned(),
+            config,
+            home_key,
+            home_button,
             user_profile,
             handoff: false,
-            gba,
-            embed,
+            gba: options.gba,
+            embed: options.embed,
             ble_handoff: None,
             _override_file: override_file,
         })
@@ -411,34 +384,30 @@ impl SessionClient {
         Ok(())
     }
 
-    pub fn pause(&mut self) -> Result<(), String> { self.send("pause", Some(State::Running)) }
-    pub fn resume(&mut self) -> Result<(), String> { self.send("resume", Some(State::Paused)) }
-    pub fn stop(&mut self) -> Result<(), String> { self.send("stop", None) }
+    pub fn pause(&mut self) -> Result<(), String> { self.send_command(SessionCommand::Pause, Some(State::Running)) }
+    pub fn resume(&mut self) -> Result<(), String> { self.send_command(SessionCommand::Resume, Some(State::Paused)) }
+    pub fn stop(&mut self) -> Result<(), String> { self.send_command(SessionCommand::Stop, None) }
 
     pub fn save_state(&mut self, slot: u8) -> Result<(), String> {
-        self.send_fields("save_state", None, serde_json::json!({ "slot": slot }))
+        self.send_command(SessionCommand::SaveState { slot }, None)
     }
 
     pub fn load_state(&mut self, slot: u8) -> Result<(), String> {
-        self.send_fields("load_state", None, serde_json::json!({ "slot": slot }))
+        self.send_command(SessionCommand::LoadState { slot }, None)
     }
 
     pub fn set_fast_forward(&mut self, enabled: bool) -> Result<(), String> {
-        self.send_fields("set_fast_forward", None, serde_json::json!({ "enabled": enabled }))
+        self.send_command(SessionCommand::SetFastForward { enabled }, None)
     }
 
     pub fn rewind_step(&mut self) -> Result<(), String> {
-        self.send("rewind_step", None)
+        self.send_command(SessionCommand::RewindStep, None)
     }
 
     pub fn set_video_options(&mut self, color_correction: bool, interframe_blending: bool) -> Result<(), String> {
-        self.send_fields(
-            "set_video_options",
+        self.send_command(
+            SessionCommand::SetVideoOptions { color_correction, interframe_blending },
             None,
-            serde_json::json!({
-                "color_correction": color_correction,
-                "interframe_blending": interframe_blending,
-            }),
         )?;
         if let Some(host) = &mut self.host {
             host.launch.gba.color_correction = color_correction;
@@ -448,23 +417,23 @@ impl SessionClient {
     }
 
     pub fn set_cheats(&mut self, codes: &[String]) -> Result<(), String> {
-        self.send_fields("set_cheats", None, serde_json::json!({ "codes": codes }))
+        self.send_command(SessionCommand::SetCheats { codes }, None)
     }
 
     pub fn reset_game(&mut self) -> Result<(), String> {
-        self.send("reset", None)
+        self.send_command(SessionCommand::Reset, None)
     }
 
     pub fn tas_record_toggle(&mut self) -> Result<(), String> {
-        self.send("tas_record_toggle", None)
+        self.send_command(SessionCommand::TasRecordToggle, None)
     }
 
     pub fn tas_play_toggle(&mut self) -> Result<(), String> {
-        self.send("tas_play_toggle", None)
+        self.send_command(SessionCommand::TasPlayToggle, None)
     }
 
     pub fn tas_reset(&mut self) -> Result<(), String> {
-        self.send("tas_reset", None)
+        self.send_command(SessionCommand::TasReset, None)
     }
 
     pub fn is_switch_session(&self) -> bool {
@@ -495,33 +464,18 @@ impl SessionClient {
         text: &str,
         confirmed: bool,
     ) -> Result<(), String> {
-        self.send_fields(
-            "swkbd_submit",
+        self.send_command(
+            SessionCommand::SwkbdSubmit { request_id, text, confirmed },
             None,
-            serde_json::json!({
-                "request_id": request_id,
-                "text": text,
-                "confirmed": confirmed,
-            }),
         )
     }
 
     pub fn edit_software_keyboard(&mut self, request_id: u64, text: &str) -> Result<(), String> {
-        self.send_fields(
-            "swkbd_edit",
-            None,
-            serde_json::json!({ "request_id": request_id, "text": text }),
-        )
+        self.send_command(SessionCommand::SwkbdEdit { request_id, text }, None)
     }
 
     pub fn cancel_software_keyboard(&mut self, request_id: u64) -> Result<(), String> {
-        self.send_fields(
-            "swkbd_cancel",
-            None,
-            serde_json::json!({
-                "request_id": request_id,
-            }),
-        )
+        self.send_command(SessionCommand::SwkbdCancel { request_id }, None)
     }
 
     pub fn sync_viewport(&mut self, viewport: ViewportRect) {
@@ -533,11 +487,7 @@ impl SessionClient {
         }
     }
 
-    fn send(&mut self, command: &str, state: Option<State>) -> Result<(), String> {
-        self.send_fields(command, state, serde_json::json!({}))
-    }
-
-    fn send_fields(&mut self, command: &str, state: Option<State>, extra: serde_json::Value) -> Result<(), String> {
+    fn send_command(&mut self, command: SessionCommand<'_>, state: Option<State>) -> Result<(), String> {
         let host = self.host.as_mut().ok_or("No game session is active")?;
         if !host.ready || host.pending.is_some()
             || !matches!(host.state, Some(State::Running | State::Paused))
@@ -547,10 +497,11 @@ impl SessionClient {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let line = build_command_line(id, command, extra)?;
+        let name = command.name();
+        let line = build_command_line(id, command)?;
         let input = host.child.stdin.as_mut().ok_or("The game host input was closed")?;
         writeln!(input, "{line}")
-            .map_err(|error| format!("Could not send {command} to the game: {error}"))?;
+            .map_err(|error| format!("Could not send {name} to the game: {error}"))?;
         host.pending = Some((id, Instant::now() + CONTROL_TIMEOUT));
         Ok(())
     }
@@ -583,15 +534,14 @@ impl SessionClient {
                 .flatten();
                 if let Some(viewport) = pending_viewport
                     && self
-                        .send_fields(
-                            "set_viewport",
+                        .send_command(
+                            SessionCommand::SetViewport {
+                                x: viewport.x,
+                                y: viewport.y,
+                                width: viewport.width,
+                                height: viewport.height,
+                            },
                             None,
-                            serde_json::json!({
-                                "x": viewport.x,
-                                "y": viewport.y,
-                                "width": viewport.width,
-                                "height": viewport.height,
-                            }),
                         )
                         .is_ok()
                     && let Some(host) = &mut self.host
@@ -637,41 +587,8 @@ fn drain_events(host: &mut Host, events: &mut Vec<SessionEvent>, restart: &mut b
             Ok(WireEvent::HomeRequested) => events.push(SessionEvent::HomeRequested),
             Ok(WireEvent::HomeReleased) => events.push(SessionEvent::HomeReleased),
             Ok(WireEvent::ControllerClaimed) => events.push(SessionEvent::ControllerClaimed),
-            Ok(WireEvent::TasStatus { state, frame, total_frames, last_saved }) => {
-                events.push(SessionEvent::TasStatus(TasStatus {
-                    state,
-                    frame,
-                    total_frames,
-                    last_saved,
-                }));
-            }
-            Ok(WireEvent::SwkbdShow {
-                inline_mode,
-                request_id,
-                header_text,
-                sub_text,
-                guide_text,
-                ok_text,
-                initial_text,
-                min_length,
-                max_length,
-                password,
-                multiline,
-                disable_cancel,
-            }) => events.push(SessionEvent::SoftwareKeyboardShow(SwkbdShowRequest {
-                inline_mode,
-                request_id,
-                header_text,
-                sub_text,
-                guide_text,
-                ok_text,
-                initial_text,
-                min_length,
-                max_length,
-                password,
-                multiline,
-                disable_cancel,
-            })),
+            Ok(WireEvent::TasStatus(status)) => events.push(SessionEvent::TasStatus(status)),
+            Ok(WireEvent::SwkbdShow(req)) => events.push(SessionEvent::SoftwareKeyboardShow(req)),
             Ok(WireEvent::SwkbdTextCheck { request_id, result, message }) => {
                 events.push(SessionEvent::SoftwareKeyboardTextCheck { request_id, result, message });
             }
@@ -722,17 +639,8 @@ impl Drop for SessionClient {
     fn drop(&mut self) {
         if let Some(host) = &mut self.host {
             // EOF asks the host to tear down even when a reply is outstanding.
-            drop(host.child.stdin.take());
-            let deadline = Instant::now() + CONTROL_TIMEOUT;
-            while Instant::now() < deadline {
-                match host.child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) => thread::sleep(Duration::from_millis(20)),
-                    Err(_) => break,
-                }
-            }
-            let _ = host.child.kill();
-            let _ = host.child.wait();
+            let stdin = host.child.stdin.take();
+            host_tool::stop_child(&mut host.child, stdin, CONTROL_TIMEOUT, Duration::from_millis(20));
         }
     }
 }
@@ -802,30 +710,18 @@ fn build_command(launch: &Launch, current_exe: Option<&Path>) -> Result<(PathBuf
     Ok((executable, command))
 }
 
-fn build_command_line(id: u64, command: &str, mut extra: serde_json::Value) -> Result<String, String> {
-    let obj = extra.as_object_mut().ok_or("Session command payload must be an object")?;
-    obj.insert("version".into(), serde_json::json!(PROTOCOL));
-    obj.insert("id".into(), serde_json::json!(id));
-    obj.insert("command".into(), serde_json::json!(command));
-    serde_json::to_string(&extra).map_err(|error| format!("Could not encode {command}: {error}"))
+fn build_command_line(id: u64, command: SessionCommand<'_>) -> Result<String, String> {
+    let name = command.name();
+    serde_json::to_string(&CommandEnvelope {
+        version: PROTOCOL,
+        id,
+        command,
+    })
+    .map_err(|error| format!("Could not encode {name}: {error}"))
 }
 
 fn read_event(reader: &mut impl BufRead) -> Result<Option<WireEvent>, String> {
-    let mut frame = Vec::new();
-    let size = reader.take(MAX_FRAME + 1).read_until(b'\n', &mut frame)
-        .map_err(|error| format!("Could not read game host event: {error}"))?;
-    if size == 0 {
-        return Ok(None);
-    }
-    if size as u64 > MAX_FRAME || frame.last() != Some(&b'\n') {
-        return Err("Game host sent an incomplete or oversized event".into());
-    }
-    let envelope: Envelope = serde_json::from_slice(&frame)
-        .map_err(|error| format!("Invalid game host event: {error}"))?;
-    if envelope.version != PROTOCOL {
-        return Err(format!("Game host protocol {} is unsupported", envelope.version));
-    }
-    Ok(Some(envelope.event))
+    host_tool::read_protocol_frame(reader, MAX_FRAME, PROTOCOL, "Game host")
 }
 
 #[cfg(test)]
@@ -848,37 +744,33 @@ mod tests {
         let tas_line = &b"{\"version\":1,\"event\":\"tas_status\",\"state\":\"recording\",\"frame\":42,\"total_frames\":42}\n"[..];
         assert!(matches!(
             read_event(&mut &tas_line[..]),
-            Ok(Some(WireEvent::TasStatus { state: TasState::Recording, frame: 42, total_frames: 42, last_saved: None }))
+            Ok(Some(WireEvent::TasStatus(TasStatus { state: TasState::Recording, frame: 42, total_frames: 42, last_saved: None })))
         ));
         let tas_saved = &b"{\"version\":1,\"event\":\"tas_status\",\"state\":\"stopped\",\"frame\":0,\"total_frames\":42,\"last_saved\":\"record.txt\"}\n"[..];
         assert!(matches!(
             read_event(&mut &tas_saved[..]),
-            Ok(Some(WireEvent::TasStatus { state: TasState::Stopped, frame: 0, total_frames: 42, last_saved: Some(_) }))
+            Ok(Some(WireEvent::TasStatus(TasStatus { state: TasState::Stopped, frame: 0, total_frames: 42, last_saved: Some(_) })))
         ));
     }
 
     #[test]
     fn encodes_extended_gba_session_commands() {
-        let line = build_command_line(4, "save_state", serde_json::json!({ "slot": 3 })).unwrap();
+        let line = build_command_line(4, SessionCommand::SaveState { slot: 3 }).unwrap();
         let decoded: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(decoded["version"], 1);
         assert_eq!(decoded["id"], 4);
         assert_eq!(decoded["command"], "save_state");
         assert_eq!(decoded["slot"], 3);
 
-        let cheats = build_command_line(
-            5,
-            "set_cheats",
-            serde_json::json!({ "codes": ["02000010:BEEF"] }),
-        ).unwrap();
+        let codes = ["02000010:BEEF".to_string()];
+        let cheats = build_command_line(5, SessionCommand::SetCheats { codes: &codes }).unwrap();
         let decoded_cheats: serde_json::Value = serde_json::from_str(&cheats).unwrap();
         assert_eq!(decoded_cheats["command"], "set_cheats");
         assert_eq!(decoded_cheats["codes"][0], "02000010:BEEF");
 
         let viewport = build_command_line(
             6,
-            "set_viewport",
-            serde_json::json!({ "x": 0, "y": 48, "width": 1280, "height": 672 }),
+            SessionCommand::SetViewport { x: 0, y: 48, width: 1280, height: 672 },
         ).unwrap();
         let decoded_viewport: serde_json::Value = serde_json::from_str(&viewport).unwrap();
         assert_eq!(decoded_viewport["command"], "set_viewport");
@@ -893,7 +785,7 @@ mod tests {
         let mut show = r#"{"version":1,"event":"swkbd_show","request_id":3,"header_text":"Name","initial_text":"Églantine","min_length":2,"max_length":16,"password":false,"multiline":false,"disable_cancel":false}
 "#.as_bytes();
         match read_event(&mut show).unwrap().unwrap() {
-            WireEvent::SwkbdShow { request_id, header_text, initial_text, min_length, max_length, .. } => {
+            WireEvent::SwkbdShow(SwkbdShowRequest { request_id, header_text, initial_text, min_length, max_length, .. }) => {
                 assert_eq!(request_id, 3);
                 assert_eq!(header_text, "Name");
                 assert_eq!(initial_text, "Églantine");
@@ -916,8 +808,7 @@ mod tests {
 
         let submit = build_command_line(
             9,
-            "swkbd_submit",
-            serde_json::json!({ "request_id": 3, "text": "日本語", "confirmed": true }),
+            SessionCommand::SwkbdSubmit { request_id: 3, text: "日本語", confirmed: true },
         ).unwrap();
         let decoded_submit: serde_json::Value = serde_json::from_str(&submit).unwrap();
         assert_eq!(decoded_submit["command"], "swkbd_submit");
@@ -925,7 +816,7 @@ mod tests {
         assert_eq!(decoded_submit["text"], "日本語");
         assert_eq!(decoded_submit["confirmed"], true);
 
-        let cancel = build_command_line(10, "swkbd_cancel", serde_json::json!({ "request_id": 3 })).unwrap();
+        let cancel = build_command_line(10, SessionCommand::SwkbdCancel { request_id: 3 }).unwrap();
         let decoded_cancel: serde_json::Value = serde_json::from_str(&cancel).unwrap();
         assert_eq!(decoded_cancel["command"], "swkbd_cancel");
         assert_eq!(decoded_cancel["request_id"], 3);
@@ -946,30 +837,31 @@ mod tests {
         };
 
         // 1. Validate every command defined in the canonical schema via build_command_line.
-        let command_samples: std::collections::BTreeMap<&str, serde_json::Value> = [
-            ("pause", serde_json::json!({})),
-            ("resume", serde_json::json!({})),
-            ("stop", serde_json::json!({})),
-            ("reset", serde_json::json!({})),
-            ("save_state", serde_json::json!({ "slot": 2 })),
-            ("load_state", serde_json::json!({ "slot": 2 })),
-            ("set_fast_forward", serde_json::json!({ "enabled": true })),
-            ("set_viewport", serde_json::json!({ "x": 16, "y": 32, "width": 1280, "height": 720 })),
-            ("rewind_step", serde_json::json!({})),
+        let cheat_codes = ["02000010:BEEF".to_string()];
+        let mut command_samples: std::collections::BTreeMap<&str, SessionCommand<'_>> = [
+            ("pause", SessionCommand::Pause),
+            ("resume", SessionCommand::Resume),
+            ("stop", SessionCommand::Stop),
+            ("reset", SessionCommand::Reset),
+            ("save_state", SessionCommand::SaveState { slot: 2 }),
+            ("load_state", SessionCommand::LoadState { slot: 2 }),
+            ("set_fast_forward", SessionCommand::SetFastForward { enabled: true }),
+            ("set_viewport", SessionCommand::SetViewport { x: 16, y: 32, width: 1280, height: 720 }),
+            ("rewind_step", SessionCommand::RewindStep),
             (
                 "set_video_options",
-                serde_json::json!({ "color_correction": true, "interframe_blending": false }),
+                SessionCommand::SetVideoOptions { color_correction: true, interframe_blending: false },
             ),
-            ("set_cheats", serde_json::json!({ "codes": ["02000010:BEEF"] })),
+            ("set_cheats", SessionCommand::SetCheats { codes: &cheat_codes }),
             (
                 "swkbd_submit",
-                serde_json::json!({ "request_id": 7, "text": "Link", "confirmed": true }),
+                SessionCommand::SwkbdSubmit { request_id: 7, text: "Link", confirmed: true },
             ),
-            ("swkbd_edit", serde_json::json!({ "request_id": 7, "text": "Lin" })),
-            ("swkbd_cancel", serde_json::json!({ "request_id": 7 })),
-            ("tas_record_toggle", serde_json::json!({})),
-            ("tas_play_toggle", serde_json::json!({})),
-            ("tas_reset", serde_json::json!({})),
+            ("swkbd_edit", SessionCommand::SwkbdEdit { request_id: 7, text: "Lin" }),
+            ("swkbd_cancel", SessionCommand::SwkbdCancel { request_id: 7 }),
+            ("tas_record_toggle", SessionCommand::TasRecordToggle),
+            ("tas_play_toggle", SessionCommand::TasPlayToggle),
+            ("tas_reset", SessionCommand::TasReset),
         ]
         .into_iter()
         .collect();
@@ -979,11 +871,10 @@ mod tests {
         for (idx, entry) in schema_commands.iter().enumerate() {
             let spec = resolve(entry["$ref"].as_str().unwrap());
             let name = spec["properties"]["command"]["const"].as_str().unwrap();
-            let extra = command_samples
-                .get(name)
-                .unwrap_or_else(|| panic!("missing test sample for schema command '{name}'"))
-                .clone();
-            let encoded = build_command_line((idx + 1) as u64, name, extra).unwrap();
+            let command = command_samples
+                .remove(name)
+                .unwrap_or_else(|| panic!("missing test sample for schema command '{name}'"));
+            let encoded = build_command_line((idx + 1) as u64, command).unwrap();
             let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
             let obj = decoded.as_object().unwrap();
 
@@ -1000,7 +891,6 @@ mod tests {
                 assert!(props.contains_key(key), "command '{name}' emitted undeclared key '{key}'");
             }
         }
-        assert!(build_command_line(1, "pause", serde_json::json!(["not-an-object"])).is_err());
 
         // 2. Validate every session event defined in the canonical schema via read_event.
         let event_samples: std::collections::BTreeMap<&str, Vec<serde_json::Value>> = [

@@ -25,6 +25,10 @@ constexpr size_t NUM_PREDS = 8;
     return static_cast<size_t>(pred);
 }
 
+[[nodiscard]] constexpr bool IsAlwaysTruePred(Pred pred) noexcept {
+    return pred == Pred::PT;
+}
+
 } // namespace Shader::IR
 
 template <>

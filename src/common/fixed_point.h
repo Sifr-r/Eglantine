@@ -12,6 +12,7 @@
 #include <cstddef> // for size_t
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <ostream>
 #include <type_traits>
 
@@ -313,6 +314,27 @@ public:
 public: // comparison operators
     friend constexpr auto operator<=>(FixedPoint lhs, FixedPoint rhs) = default;
 
+    // basic math operators (hidden friends handle both FixedPoint and implicit IsArithmetic operands)
+    friend constexpr FixedPoint operator+(FixedPoint lhs, FixedPoint rhs) {
+        lhs += rhs;
+        return lhs;
+    }
+
+    friend constexpr FixedPoint operator-(FixedPoint lhs, FixedPoint rhs) {
+        lhs -= rhs;
+        return lhs;
+    }
+
+    friend constexpr FixedPoint operator*(FixedPoint lhs, FixedPoint rhs) {
+        lhs *= rhs;
+        return lhs;
+    }
+
+    friend constexpr FixedPoint operator/(FixedPoint lhs, FixedPoint rhs) {
+        lhs /= rhs;
+        return lhs;
+    }
+
 public: // unary operators
     [[nodiscard]] constexpr bool operator!() const {
         return !data_;
@@ -473,124 +495,44 @@ public:
     base_type data_{};
 };
 
+namespace detail {
+template <size_t I1, size_t I2, size_t F, typename Op>
+constexpr auto mixed_width_op(FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs, Op op) {
+    using T = std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>>;
+    return op(T::from_base(lhs.to_raw()), T::from_base(rhs.to_raw()));
+}
+} // namespace detail
+
 // if we have the same fractional portion, but differing integer portions, we trivially upgrade the
 // smaller type
 template <size_t I1, size_t I2, size_t F>
-constexpr std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>> operator+(
-    FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
-
-    using T = std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>>;
-
-    const T l = T::from_base(lhs.to_raw());
-    const T r = T::from_base(rhs.to_raw());
-    return l + r;
+    requires(I1 != I2)
+constexpr auto operator+(FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
+    return detail::mixed_width_op(lhs, rhs, std::plus<>{});
 }
 
 template <size_t I1, size_t I2, size_t F>
-constexpr std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>> operator-(
-    FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
-
-    using T = std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>>;
-
-    const T l = T::from_base(lhs.to_raw());
-    const T r = T::from_base(rhs.to_raw());
-    return l - r;
+    requires(I1 != I2)
+constexpr auto operator-(FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
+    return detail::mixed_width_op(lhs, rhs, std::minus<>{});
 }
 
 template <size_t I1, size_t I2, size_t F>
-constexpr std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>> operator*(
-    FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
-
-    using T = std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>>;
-
-    const T l = T::from_base(lhs.to_raw());
-    const T r = T::from_base(rhs.to_raw());
-    return l * r;
+    requires(I1 != I2)
+constexpr auto operator*(FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
+    return detail::mixed_width_op(lhs, rhs, std::multiplies<>{});
 }
 
 template <size_t I1, size_t I2, size_t F>
-constexpr std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>> operator/(
-    FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
-
-    using T = std::conditional_t<I1 >= I2, FixedPoint<I1, F>, FixedPoint<I2, F>>;
-
-    const T l = T::from_base(lhs.to_raw());
-    const T r = T::from_base(rhs.to_raw());
-    return l / r;
+    requires(I1 != I2)
+constexpr auto operator/(FixedPoint<I1, F> lhs, FixedPoint<I2, F> rhs) {
+    return detail::mixed_width_op(lhs, rhs, std::divides<>{});
 }
 
 template <size_t I, size_t F>
 std::ostream& operator<<(std::ostream& os, FixedPoint<I, F> f) {
     os << f.to_double();
     return os;
-}
-
-// basic math operators
-template <size_t I, size_t F>
-constexpr FixedPoint<I, F> operator+(FixedPoint<I, F> lhs, FixedPoint<I, F> rhs) {
-    lhs += rhs;
-    return lhs;
-}
-template <size_t I, size_t F>
-constexpr FixedPoint<I, F> operator-(FixedPoint<I, F> lhs, FixedPoint<I, F> rhs) {
-    lhs -= rhs;
-    return lhs;
-}
-template <size_t I, size_t F>
-constexpr FixedPoint<I, F> operator*(FixedPoint<I, F> lhs, FixedPoint<I, F> rhs) {
-    lhs *= rhs;
-    return lhs;
-}
-template <size_t I, size_t F>
-constexpr FixedPoint<I, F> operator/(FixedPoint<I, F> lhs, FixedPoint<I, F> rhs) {
-    lhs /= rhs;
-    return lhs;
-}
-
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator+(FixedPoint<I, F> lhs, Number rhs) {
-    lhs += FixedPoint<I, F>(rhs);
-    return lhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator-(FixedPoint<I, F> lhs, Number rhs) {
-    lhs -= FixedPoint<I, F>(rhs);
-    return lhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator*(FixedPoint<I, F> lhs, Number rhs) {
-    lhs *= FixedPoint<I, F>(rhs);
-    return lhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator/(FixedPoint<I, F> lhs, Number rhs) {
-    lhs /= FixedPoint<I, F>(rhs);
-    return lhs;
-}
-
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator+(Number lhs, FixedPoint<I, F> rhs) {
-    FixedPoint<I, F> tmp(lhs);
-    tmp += rhs;
-    return tmp;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator-(Number lhs, FixedPoint<I, F> rhs) {
-    FixedPoint<I, F> tmp(lhs);
-    tmp -= rhs;
-    return tmp;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator*(Number lhs, FixedPoint<I, F> rhs) {
-    FixedPoint<I, F> tmp(lhs);
-    tmp *= rhs;
-    return tmp;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr FixedPoint<I, F> operator/(Number lhs, FixedPoint<I, F> rhs) {
-    FixedPoint<I, F> tmp(lhs);
-    tmp /= rhs;
-    return tmp;
 }
 
 // shift operators
@@ -605,55 +547,14 @@ constexpr FixedPoint<I, F> operator>>(FixedPoint<I, F> lhs, Integer rhs) {
     return lhs;
 }
 
-// comparison operators
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator>(FixedPoint<I, F> lhs, Number rhs) {
-    return lhs > FixedPoint<I, F>(rhs);
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator<(FixedPoint<I, F> lhs, Number rhs) {
-    return lhs < FixedPoint<I, F>(rhs);
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator>=(FixedPoint<I, F> lhs, Number rhs) {
-    return lhs >= FixedPoint<I, F>(rhs);
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator<=(FixedPoint<I, F> lhs, Number rhs) {
-    return lhs <= FixedPoint<I, F>(rhs);
-}
+// comparison operators (C++20 synthesizes !=, <, <=, >, >=, and reversed forms)
 template <size_t I, size_t F, IsArithmetic Number>
 constexpr bool operator==(FixedPoint<I, F> lhs, Number rhs) {
     return lhs == FixedPoint<I, F>(rhs);
 }
 template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator!=(FixedPoint<I, F> lhs, Number rhs) {
-    return lhs != FixedPoint<I, F>(rhs);
-}
-
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator>(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) > rhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator<(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) < rhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator>=(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) >= rhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator<=(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) <= rhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator==(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) == rhs;
-}
-template <size_t I, size_t F, IsArithmetic Number>
-constexpr bool operator!=(Number lhs, FixedPoint<I, F> rhs) {
-    return FixedPoint<I, F>(lhs) != rhs;
+constexpr auto operator<=>(FixedPoint<I, F> lhs, Number rhs) {
+    return lhs <=> FixedPoint<I, F>(rhs);
 }
 
 } // namespace Common

@@ -14,38 +14,22 @@
 #include "audio_core/sink/sink_details.h"
 #include "common/settings.h"
 #include "core/core.h"
-#include "core/hle/service/audio/errors.h"
 
 namespace AudioCore::AudioIn {
 
-Manager::Manager(Core::System& system_) : system{system_} {
-    std::iota(session_ids.begin(), session_ids.end(), 0);
-    num_free_sessions = MaxInSessions;
-}
+Manager::Manager(Core::System& system_) : AudioSessionManagerBase{system_} {}
 
 Result Manager::AcquireSessionId(size_t& session_id) {
-    if (num_free_sessions == 0) {
-        LOG_ERROR(Service_Audio, "All 4 AudioIn sessions are in use, cannot create any more");
-        return Service::Audio::ResultOutOfSessions;
-    }
-    session_id = session_ids[next_session_id];
-    next_session_id = (next_session_id + 1) % MaxInSessions;
-    num_free_sessions--;
-    return ResultSuccess;
+    return AcquireSessionIdImpl(session_id,
+                                "All 4 AudioIn sessions are in use, cannot create any more");
 }
 
 void Manager::ReleaseSessionId(const size_t session_id) {
-    std::scoped_lock l{mutex};
-    ReleaseSessionIdLocked(session_id);
+    ReleaseSessionIdImpl(session_id, "AudioIn");
 }
 
 void Manager::ReleaseSessionIdLocked(const size_t session_id) {
-    LOG_DEBUG(Service_Audio, "Freeing AudioIn session {}", session_id);
-    session_ids[free_session_id] = session_id;
-    num_free_sessions++;
-    free_session_id = (free_session_id + 1) % MaxInSessions;
-    sessions[session_id].reset();
-    applet_resource_user_ids[session_id] = 0;
+    ReleaseSessionIdLockedImpl(session_id, "AudioIn");
 }
 
 Manager::~Manager() {
@@ -56,35 +40,12 @@ Manager::~Manager() {
 
 Result Manager::LinkToManager() {
     if (!linked_to_manager) {
-        system.AudioCore().GetAudioManager().SetInManager(std::bind(&Manager::BufferReleaseAndRegister, this));
+        system.AudioCore().GetAudioManager().SetInManager(
+            std::bind(&Manager::BufferReleaseAndRegister, this));
         linked_to_manager = true;
     }
 
     return ResultSuccess;
-}
-
-void Manager::Start() {
-    std::scoped_lock l{mutex};
-    if (sessions_started) {
-        return;
-    }
-
-    for (auto& session : sessions) {
-        if (session) {
-            session->StartSessionLocked();
-        }
-    }
-
-    sessions_started = true;
-}
-
-void Manager::BufferReleaseAndRegister() {
-    std::scoped_lock l{mutex};
-    for (auto& session : sessions) {
-        if (session != nullptr) {
-            session->ReleaseAndRegisterBuffersLocked();
-        }
-    }
 }
 
 u32 Manager::GetDeviceNames(std::span<Renderer::AudioDevice::AudioDeviceName> names,

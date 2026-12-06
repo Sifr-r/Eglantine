@@ -50,64 +50,101 @@ const CONSOLE_SCOPES: [Option<ConsoleId>; 10] = [
 const CONSOLE_LAYOUTS: [Option<ConsoleLayout>; 4] = [
     None, Some(ConsoleLayout::List), Some(ConsoleLayout::Grid), Some(ConsoleLayout::SplitPreview),
 ];
-const HOME_MODES: [HomeMode; 2] = [HomeMode::Shelf, HomeMode::Grid];
-const SHORTCUT_PLACEMENTS: [Placement; 3] = [Placement::Below, Placement::Left, Placement::Right];
-const LIBRARY_MODES: [LibraryMode; 2] = [LibraryMode::List, LibraryMode::Grid];
-const PANEL_SIDES: [PanelSide; 2] = [PanelSide::Left, PanelSide::Right];
 const SHORTCUT_VISIBILITY: [bool; 2] = [true, false];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeAction {
-    Name, Background, Surface, Text, Muted, FocusStart, FocusEnd, FocusText,
-    Font, TextSize, Spacing, Corners, CoverSize, Motion, HomeMode, Shortcuts,
-    MoveShortcutEarlier, MoveShortcutLater, ToggleShortcut, LibraryMode, SettingsSide, PauseSide, DialogWidth,
-    BackgroundImage, ClearBackground, FontFile, ClearFont, IconTarget, IconFile, ClearIcon,
-    ConsoleScope, ConsoleComponent, ComponentBackground, ComponentText, ComponentFocus,
-    ComponentSelected, ComponentPadding, ComponentCorners, ResetComponent, ConsoleLayoutPreset,
-    PreviewScreen, Duplicate, Apply, Import, Export, Discard, Default,
+struct ThemeActionMeta {
+    label: &'static str,
+    group: &'static str,
+    tooltip: &'static str,
+}
+
+macro_rules! define_theme_actions {
+    ($( $variant:ident => ($label:literal, $group:literal, $tooltip:literal) ),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ThemeAction {
+            $( $variant ),*
+        }
+
+        impl ThemeAction {
+            pub const ALL: [Self; 47] = [
+                $( Self::$variant ),*
+            ];
+
+            const fn meta(self) -> ThemeActionMeta {
+                match self {
+                    $(
+                        Self::$variant => ThemeActionMeta {
+                            label: $label,
+                            group: $group,
+                            tooltip: $tooltip,
+                        },
+                    )*
+                }
+            }
+
+            pub const fn label(self) -> &'static str {
+                self.meta().label
+            }
+
+            pub(crate) const fn catalog_entry(self) -> (&'static str, &'static str) {
+                let meta = self.meta();
+                (meta.group, meta.tooltip)
+            }
+        }
+    };
+}
+
+define_theme_actions! {
+    PreviewScreen => ("Preview screen", "Theme preview and files", "Choose which screen the theme preview shows."),
+    Duplicate => ("Duplicate theme", "Theme preview and files", "Make an editable copy of the current theme."),
+    Apply => ("Apply theme", "Theme preview and files", "Save the draft and make it the active theme."),
+    Import => ("Import theme", "Theme preview and files", "Open a theme package to edit and preview in Eglantine."),
+    Export => ("Export theme", "Theme preview and files", "Save the current theme as a package you can share or import later."),
+    Discard => ("Discard changes", "Theme preview and files", "Discard the draft and return to the active theme."),
+    Default => ("Restore default theme", "Theme preview and files", "Switch back to Eglantine's built-in theme."),
+    ConsoleScope => ("Console theme scope", "Console overrides", "Choose which console library receives the component overrides, or edit defaults for all consoles."),
+    ConsoleComponent => ("Component to edit", "Console overrides", "Choose the interface component to customize for the selected console."),
+    ComponentBackground => ("Component background", "Console overrides", "Set the background color of the selected component."),
+    ComponentText => ("Component text", "Console overrides", "Set the text color of the selected component."),
+    ComponentFocus => ("Component focus outline", "Console overrides", "Set the outline color when the selected component has focus."),
+    ComponentSelected => ("Selected surface", "Console overrides", "Set the background color for selected items in this component."),
+    ComponentPadding => ("Component padding", "Console overrides", "Adjust the space between this component's content and edges."),
+    ComponentCorners => ("Component corners", "Console overrides", "Set how rounded the selected component's corners are."),
+    ResetComponent => ("Reset component", "Console overrides", "Remove overrides for the selected component and use the theme's defaults."),
+    ConsoleLayoutPreset => ("Console library layout", "Console overrides", "Choose a library layout preset for the selected console."),
+    Name => ("Theme name", "Theme identity and colors", "Set the name shown for this theme."),
+    Background => ("Background", "Theme identity and colors", "Set the main background color behind interface content."),
+    Surface => ("Panels", "Theme identity and colors", "Set the background color of panels and controls."),
+    Text => ("Text", "Theme identity and colors", "Set the default color for primary text."),
+    Muted => ("Secondary text", "Theme identity and colors", "Set the color for secondary labels and supporting text."),
+    FocusStart => ("Focus gradient start", "Theme identity and colors", "Set the starting color of the highlight on focused controls."),
+    FocusEnd => ("Focus gradient end", "Theme identity and colors", "Set the ending color of the highlight on focused controls."),
+    FocusText => ("Focused text", "Theme identity and colors", "Set the text color of focused controls."),
+    Font => ("Font family", "Typography and spacing", "Choose the font family used for interface text."),
+    TextSize => ("Text scale", "Typography and spacing", "Adjust the text size throughout the interface."),
+    Spacing => ("Spacing", "Typography and spacing", "Adjust the space between interface elements."),
+    Corners => ("Corner radius", "Typography and spacing", "Set how rounded panels and controls appear by default."),
+    CoverSize => ("Cover size", "Typography and spacing", "Adjust the size of game covers in the library."),
+    Motion => ("Motion duration", "Typography and spacing", "Set how long interface animations take to finish."),
+    HomeMode => ("Home layout", "Home and shortcuts", "Choose whether Home presents games in a shelf or a grid."),
+    Shortcuts => ("Shortcut placement", "Home and shortcuts", "Choose where Home shortcuts sit relative to the game covers."),
+    IconTarget => ("Shortcut to edit", "Home and shortcuts", "Choose which Home shortcut to reorder, show, hide, or customize."),
+    MoveShortcutEarlier => ("Move shortcut earlier", "Home and shortcuts", "Move the selected shortcut one position earlier on Home."),
+    MoveShortcutLater => ("Move shortcut later", "Home and shortcuts", "Move the selected shortcut one position later on Home."),
+    ToggleShortcut => ("Home shortcut visibility", "Home and shortcuts", "Show or hide the selected shortcut on Home."),
+    IconFile => ("Choose shortcut icon", "Home and shortcuts", "Choose an image file to use as the selected shortcut's icon."),
+    ClearIcon => ("Use default shortcut icon", "Home and shortcuts", "Remove the custom icon for the selected shortcut and show its built-in icon."),
+    LibraryMode => ("Library layout", "Library and overlays", "Choose the list or grid layout for the main library."),
+    SettingsSide => ("Settings drawer", "Library and overlays", "Choose which side of the desktop window the settings drawer opens from."),
+    PauseSide => ("Pause sheet", "Library and overlays", "Choose which side of the window the in-game pause sheet opens from."),
+    DialogWidth => ("Dialog width", "Library and overlays", "Adjust how wide dialogs appear in the window."),
+    BackgroundImage => ("Choose background image", "Theme assets", "Choose an image for the interface background."),
+    ClearBackground => ("Remove background image", "Theme assets", "Remove the custom image and show the theme background color."),
+    FontFile => ("Choose font file", "Theme assets", "Choose a font file to include in the theme package."),
+    ClearFont => ("Remove embedded font", "Theme assets", "Remove the embedded font and restore the default font family."),
 }
 
 impl ThemeAction {
-    pub const ALL: [Self; 47] = [
-        Self::PreviewScreen, Self::Duplicate, Self::Apply, Self::Import, Self::Export, Self::Discard, Self::Default,
-        Self::ConsoleScope, Self::ConsoleComponent, Self::ComponentBackground, Self::ComponentText,
-        Self::ComponentFocus, Self::ComponentSelected, Self::ComponentPadding,
-        Self::ComponentCorners, Self::ResetComponent, Self::ConsoleLayoutPreset,
-        Self::Name, Self::Background, Self::Surface, Self::Text, Self::Muted, Self::FocusStart,
-        Self::FocusEnd, Self::FocusText, Self::Font, Self::TextSize, Self::Spacing, Self::Corners,
-        Self::CoverSize, Self::Motion, Self::HomeMode, Self::Shortcuts, Self::IconTarget,
-        Self::MoveShortcutEarlier, Self::MoveShortcutLater, Self::ToggleShortcut, Self::IconFile, Self::ClearIcon,
-        Self::LibraryMode, Self::SettingsSide, Self::PauseSide, Self::DialogWidth,
-        Self::BackgroundImage, Self::ClearBackground, Self::FontFile, Self::ClearFont,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Name => "Theme name", Self::Background => "Background", Self::Surface => "Panels",
-            Self::Text => "Text", Self::Muted => "Secondary text", Self::FocusStart => "Focus gradient start",
-            Self::FocusEnd => "Focus gradient end", Self::FocusText => "Focused text",
-            Self::Font => "Font family", Self::TextSize => "Text scale", Self::Spacing => "Spacing",
-            Self::Corners => "Corner radius", Self::CoverSize => "Cover size", Self::Motion => "Motion duration",
-            Self::HomeMode => "Home layout", Self::Shortcuts => "Shortcut placement",
-            Self::MoveShortcutEarlier => "Move shortcut earlier", Self::MoveShortcutLater => "Move shortcut later",
-            Self::ToggleShortcut => "Home shortcut visibility", Self::LibraryMode => "Library layout",
-            Self::SettingsSide => "Settings drawer", Self::PauseSide => "Pause sheet",
-            Self::DialogWidth => "Dialog width", Self::BackgroundImage => "Choose background image",
-            Self::ClearBackground => "Remove background image", Self::FontFile => "Choose font file",
-            Self::ClearFont => "Remove embedded font", Self::IconTarget => "Shortcut to edit",
-            Self::IconFile => "Choose shortcut icon", Self::ClearIcon => "Use default shortcut icon",
-            Self::PreviewScreen => "Preview screen", Self::Duplicate => "Duplicate theme",
-            Self::Apply => "Apply theme", Self::Import => "Import theme",
-            Self::Export => "Export theme", Self::Discard => "Discard changes", Self::Default => "Restore default theme",
-            Self::ConsoleScope => "Console theme scope", Self::ConsoleComponent => "Component to edit",
-            Self::ComponentBackground => "Component background", Self::ComponentText => "Component text",
-            Self::ComponentFocus => "Component focus outline", Self::ComponentSelected => "Selected surface",
-            Self::ComponentPadding => "Component padding", Self::ComponentCorners => "Component corners",
-            Self::ResetComponent => "Reset component",
-            Self::ConsoleLayoutPreset => "Console library layout",
-        }
-    }
-
     fn image_or_font(self) -> bool {
         matches!(self, Self::BackgroundImage | Self::FontFile | Self::IconFile)
     }
@@ -224,11 +261,11 @@ impl Appearance {
             Corners => style.corner_radius.to_string(),
             CoverSize => style.cover_size.to_string(),
             Motion => style.motion_ms.to_string(),
-            HomeMode => home_mode_label(layout.home_mode).into(),
-            Shortcuts => shortcut_placement_label(layout.home_navigation).into(),
-            LibraryMode => library_mode_label(layout.library_mode).into(),
-            SettingsSide => side_label(layout.settings_side).into(),
-            PauseSide => side_label(layout.pause_side).into(),
+            HomeMode => layout.home_mode.label().into(),
+            Shortcuts => layout.home_navigation.label().into(),
+            LibraryMode => layout.library_mode.label().into(),
+            SettingsSide => layout.settings_side.label().into(),
+            PauseSide => layout.pause_side.label().into(),
             DialogWidth => layout.dialog_width.to_string(),
             IconTarget => crate::views::shortcut_label(self.icon_target).into(),
             ToggleShortcut => shortcut_visibility_label(layout.home_shortcuts.contains(&self.icon_target)).into(),
@@ -246,10 +283,10 @@ impl Appearance {
             ConsoleLayoutPreset if self.console_layout_scope().is_some() => {
                 CONSOLE_LAYOUTS.into_iter().map(console_layout_label).collect()
             }
-            HomeMode => HOME_MODES.into_iter().map(home_mode_label).collect(),
-            Shortcuts => SHORTCUT_PLACEMENTS.into_iter().map(shortcut_placement_label).collect(),
-            LibraryMode => LIBRARY_MODES.into_iter().map(library_mode_label).collect(),
-            SettingsSide | PauseSide => PANEL_SIDES.into_iter().map(side_label).collect(),
+            HomeMode => self::HomeMode::ALL.into_iter().map(self::HomeMode::label).collect(),
+            Shortcuts => Placement::ALL.into_iter().map(Placement::label).collect(),
+            LibraryMode => self::LibraryMode::ALL.into_iter().map(self::LibraryMode::label).collect(),
+            SettingsSide | PauseSide => PanelSide::ALL.into_iter().map(PanelSide::label).collect(),
             IconTarget => ThemeLayout::default().home_shortcuts.into_iter()
                 .map(crate::views::shortcut_label).collect(),
             ToggleShortcut if self.icon_target != ComponentId::Settings => {
@@ -295,11 +332,11 @@ impl Appearance {
                 self.begin();
                 let layout = &mut self.draft.as_mut().expect("begin creates a draft").theme.layout;
                 match action {
-                    HomeMode => layout.home_mode = HOME_MODES[index],
-                    Shortcuts => layout.home_navigation = SHORTCUT_PLACEMENTS[index],
-                    LibraryMode => layout.library_mode = LIBRARY_MODES[index],
-                    SettingsSide => layout.settings_side = PANEL_SIDES[index],
-                    PauseSide => layout.pause_side = PANEL_SIDES[index],
+                    HomeMode => layout.home_mode = self::HomeMode::ALL[index],
+                    Shortcuts => layout.home_navigation = Placement::ALL[index],
+                    LibraryMode => layout.library_mode = self::LibraryMode::ALL[index],
+                    SettingsSide => layout.settings_side = PanelSide::ALL[index],
+                    PauseSide => layout.pause_side = PanelSide::ALL[index],
                     ToggleShortcut => {
                         let shortcuts = &mut layout.home_shortcuts;
                         if SHORTCUT_VISIBILITY[index] {
@@ -324,9 +361,9 @@ impl Appearance {
 
     pub fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Shell>) -> bool {
         let Some((action, text)) = &mut self.edit else { return false };
-        match &*event.keystroke.key {
-            "escape" => self.cancel_edit(),
-            "enter" => {
+        match crate::shell::apply_text_key(text, event, 120) {
+            crate::shell::TextKeyResult::Cancel => self.cancel_edit(),
+            crate::shell::TextKeyResult::Commit => {
                 let action = *action;
                 let text = text.trim().to_owned();
                 match self.set_value(action, &text) {
@@ -338,12 +375,7 @@ impl Appearance {
                     Err(error) => self.message = Some(error),
                 }
             }
-            "backspace" => { text.pop(); }
-            _ => if let Some(character) = &event.keystroke.key_char
-                && text.len() < 120 && !character.chars().any(char::is_control)
-            {
-                text.push_str(character);
-            }
+            crate::shell::TextKeyResult::Edited | crate::shell::TextKeyResult::Ignored => {}
         }
         true
     }
@@ -655,11 +687,7 @@ impl Appearance {
         let id = match action {
             ThemeAction::BackgroundImage => "background".to_owned(),
             ThemeAction::FontFile => "font".to_owned(),
-            ThemeAction::IconFile => format!("icon-{}", match self.icon_target {
-                ComponentId::Library => "library", ComponentId::Controllers => "controllers",
-                ComponentId::SavesMods => "saves-mods", ComponentId::Content => "content",
-                ComponentId::Settings => "settings", ComponentId::Exit => "exit",
-            }),
+            ThemeAction::IconFile => format!("icon-{}", self.icon_target.asset_slug()),
             _ => return Err("This action does not accept an asset.".into()),
         };
         draft.set_asset(&id, kind, bytes).map_err(|error| error.to_string())?;
@@ -710,16 +738,8 @@ fn hex(color: Color) -> String {
 }
 
 fn parse_color(text: &str) -> Result<Color, String> {
-    let raw = text.strip_prefix('#').unwrap_or(text);
-    if raw.len() == 6 && let Ok(value) = u32::from_str_radix(raw, 16) {
-        Ok(Color(value))
-    } else {
-        Err("Enter a six-digit hex color, such as #ffc875.".into())
-    }
-}
-
-fn side_label(side: PanelSide) -> &'static str {
-    match side { PanelSide::Left => "Left", PanelSide::Right => "Right" }
+    Color::parse_hex(text, false)
+        .map_err(|_| "Enter a six-digit hex color, such as #ffc875.".into())
 }
 
 fn scope_label(scope: Option<ConsoleId>) -> &'static str {
@@ -728,18 +748,6 @@ fn scope_label(scope: Option<ConsoleId>) -> &'static str {
 
 fn console_layout_label(layout: Option<ConsoleLayout>) -> &'static str {
     layout.map_or("Console default", ConsoleLayout::label)
-}
-
-fn home_mode_label(mode: HomeMode) -> &'static str {
-    match mode { HomeMode::Shelf => "Shelf", HomeMode::Grid => "Grid" }
-}
-
-fn shortcut_placement_label(placement: Placement) -> &'static str {
-    match placement { Placement::Below => "Below", Placement::Left => "Left", Placement::Right => "Right" }
-}
-
-fn library_mode_label(mode: LibraryMode) -> &'static str {
-    match mode { LibraryMode::List => "List", LibraryMode::Grid => "Grid" }
 }
 
 fn shortcut_visibility_label(on_home: bool) -> &'static str {

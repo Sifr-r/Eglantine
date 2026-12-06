@@ -15,11 +15,13 @@
 #include <fmt/format.h>
 
 #include "common/settings.h"
+#include "common/string_util.h"
 #include "mcp/context.h"
 #include "mcp/control.h"
 #include "mcp/host.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 #ifdef _WIN32
@@ -32,17 +34,10 @@ namespace Mcp {
 
 namespace {
 
-/// ASCII lower-case copy of s, for case-insensitive matching.
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 /// Settings agents may not read or change: credentials, console identity (serials), and the MCP
 /// server's own access control.
 bool Hidden(const Settings::BasicSetting& s) {
-    const std::string name = Lower(s.GetLabel());
+    const std::string name = Common::ToLower(s.GetLabel());
     return s.GetCategory() == Settings::Category::WebService || name.starts_with("mcp_") ||
            name == "enable_mcp_server" || name.find("token") != std::string::npos ||
            name.find("password") != std::string::npos || name.find("serial") != std::string::npos;
@@ -87,7 +82,7 @@ std::string SetFromString(Settings::BasicSetting& s, const std::string& value) {
     if (s.IsEnum() && !value.empty() && !std::isdigit(static_cast<unsigned char>(value[0]))) {
         for (int i = 0; i < 64; ++i) {
             s.LoadString(std::to_string(i));
-            if (Lower(s.Canonicalize()) == Lower(value)) {
+            if (Common::ToLower(s.Canonicalize()) == Common::ToLower(value)) {
                 return {};
             }
         }
@@ -101,17 +96,18 @@ std::string SetFromString(Settings::BasicSetting& s, const std::string& value) {
 /// settings_list: visible settings, optionally limited to one category (case-insensitive), a
 /// name substring, or values that differ from their default.
 ToolResult SettingsList(ToolContext&, const json& args) {
-    const std::string filter = Lower(args.value("filter", ""));
-    const std::string category = Lower(args.value("category", ""));
+    const std::string filter = Common::ToLower(args.value("filter", ""));
+    const std::string category = Common::ToLower(args.value("category", ""));
     const bool changed_only = args.value("changed_only", false);
     json list = json::array();
     for (const auto& [cat, settings] : Settings::values.linkage.by_category) {
-        const std::string cat_name = Lower(Settings::TranslateCategory(cat));
+        const std::string cat_name = Common::ToLower(Settings::TranslateCategory(cat));
         if (!category.empty() && cat_name != category) {
             continue;
         }
         for (const auto* s : settings) {
-            if (Hidden(*s) || (!filter.empty() && Lower(s->GetLabel()).find(filter) == std::string::npos)) {
+            if (Hidden(*s) ||
+                (!filter.empty() && Common::ToLower(s->GetLabel()).find(filter) == std::string::npos)) {
                 continue;
             }
             if (changed_only && s->ToString() == s->DefaultToString()) {
@@ -314,99 +310,60 @@ std::string SetSettingFromText(Settings::BasicSetting& setting, const std::strin
 
 /// Registers the settings, debug knob, determinism and environment switch tools.
 void RegisterSettingsTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "settings_list",
-        .title = "List settings",
-        .description = "Emulator settings with their current values, by category. filter matches "
-                       "names; changed_only lists only non-default ones (a quick 'what's unusual "
-                       "here'). Credentials and MCP security settings are hidden.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"filter", {{"type", "string"}}},
-                           {"category", {{"type", "string"}, {"description", "e.g. Renderer, Core, System, Debugging"}}},
-                           {"changed_only", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = SettingsList,
-    });
-    registry.Add(Tool{
-        .name = "settings_get",
-        .title = "Get settings",
-        .description = "Details of settings by name: value, default, type, range, whether they can "
-                       "change while a game runs, and per-game overrides.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"names", {{"type", "array"}, {"items", {{"type", "string"}}},
-                                      {"minItems", 1}, {"maxItems", 100}}}}},
-                         {"required", {"names"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = SettingsGet,
-    });
-    registry.Add(Tool{
-        .name = "settings_set",
-        .title = "Change settings",
-        .description = "Set settings by name, e.g. {values: {\"resolution_setup\": \"Res1X\", "
-                       "\"use_vsync\": \"Fifo\"}}. Enums take their names or indices. Applied to "
-                       "the running game where possible; others report reboot_needed.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"values", {{"type", "object"},
-                                       {"description", "Setting name -> new value."}}}}},
-                         {"required", {"values"}},
-                         {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = SettingsSet,
-    });
-    registry.Add(Tool{
-        .name = "debug_knobs",
-        .title = "Debug knobs",
-        .description = "Read or change the 16 debug knob bits (Settings::GetDebugKnobAt) that "
-                       "experimental code paths can check, to A/B a change live. set / clear take "
-                       "bit numbers, value replaces all. Changing needs writes. A set bit inverts "
-                       "the EDEN_NX2_* variable it belongs to (video_core/nx2_knobs.h): 0 "
-                       "FRONT_BATCH, 1 FRAMES_AHEAD, 2 FENCE_BATCH, 3 INLINE_DEFER, 4 MACRO_COPY, "
-                       "5 FLUSH_DRAWS=32, 6 FLUSH_DRAWS=512, 7 BANK_REUPLOAD off, 8 COND_MACRO off (default on), 9 BACK_WAIT (present waits for the back thread), 10 HOST_IMPORT (native 64 KiB banks read guest memory in place).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"value", {{"type", "integer"}, {"minimum", 0}, {"maximum", 65535}}},
-                           {"set", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}, {"maximum", 15}}}}},
-                           {"clear", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}, {"maximum", 15}}}}}}},
-                         {"additionalProperties", false}},
-        .handler = DebugKnobs,
-    });
-    registry.Add(Tool{
-        .name = "set_determinism",
-        .title = "Determinism settings",
-        .description = "Make runs repeatable: fixed RNG seed, fixed RTC (unix seconds), language "
-                       "and region (names or indices); clear:true turns the seed and RTC back off. "
-                       "Most take effect on the next boot.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"rng_seed", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4294967295LL}}},
-                           {"rtc", {{"type", "integer"}}},
-                           {"language", {{"type", "string"}, {"description", "e.g. EnglishAmerican, Japanese, or an index"}}},
-                           {"region", {{"type", "string"}, {"description", "e.g. Usa, Europe, Japan, or an index"}}},
-                           {"clear", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_write = true,
-        .requires_control = true,
-        .handler = SetDeterminism,
-    });
-    registry.Add(Tool{
-        .name = "env_switches",
-        .title = "Environment switches",
-        .description = "The emulator's EDEN_* environment variables, i.e. which EDEN_NX2_* "
-                       "diagnostics and workarounds are on. prefix narrows the list and must start "
-                       "with EDEN_; other variables are never returned.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"prefix", {{"type", "string"}, {"pattern", "^EDEN_"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = EnvSwitches,
-    });
+    registry.Add(MakeTool(
+        "settings_list", "List settings",
+        "Emulator settings with their current values, by category. filter matches "
+        "names; changed_only lists only non-default ones (a quick 'what's unusual "
+        "here'). Credentials and MCP security settings are hidden.",
+        ObjSchema({{"filter", StrProp()},
+                   {"category", StrProp("e.g. Renderer, Core, System, Debugging")},
+                   {"changed_only", BoolProp()}}),
+        Flags::kReadOnly, SettingsList));
+    registry.Add(MakeTool(
+        "settings_get", "Get settings",
+        "Details of settings by name: value, default, type, range, whether they can "
+        "change while a game runs, and per-game overrides.",
+        ObjSchema({{"names", ArrProp(StrProp(), {}, 1, 100)}}, {"names"}),
+        Flags::kReadOnly, SettingsGet));
+    registry.Add(MakeTool(
+        "settings_set", "Change settings",
+        "Set settings by name, e.g. {values: {\"resolution_setup\": \"Res1X\", "
+        "\"use_vsync\": \"Fifo\"}}. Enums take their names or indices. Applied to "
+        "the running game where possible; others report reboot_needed.",
+        ObjSchema({{"values", {{"type", "object"}, {"description", "Setting name -> new value."}}}},
+                  {"values"}),
+        Flags::kWrite, SettingsSet));
+    registry.Add(MakeTool(
+        "debug_knobs", "Debug knobs",
+        "Read or change the 16 debug knob bits (Settings::GetDebugKnobAt) that "
+        "experimental code paths can check, to A/B a change live. set / clear take "
+        "bit numbers, value replaces all. Changing needs writes. A set bit inverts "
+        "the EDEN_NX2_* variable it belongs to (video_core/nx2_knobs.h): 0 "
+        "FRONT_BATCH, 1 FRAMES_AHEAD, 2 FENCE_BATCH, 3 INLINE_DEFER, 4 MACRO_COPY, "
+        "5 FLUSH_DRAWS=32, 6 FLUSH_DRAWS=512, 7 BANK_REUPLOAD off, 8 COND_MACRO off (default on), 9 BACK_WAIT (present waits for the back thread), 10 HOST_IMPORT (native 64 KiB banks read guest memory in place).",
+        ObjSchema({{"value", IntProp({}, 0, 65535)},
+                   {"set", ArrProp(IntProp({}, 0, 15))},
+                   {"clear", ArrProp(IntProp({}, 0, 15))}}),
+        Flags::kNone, DebugKnobs));
+    registry.Add(MakeTool(
+        "set_determinism", "Determinism settings",
+        "Make runs repeatable: fixed RNG seed, fixed RTC (unix seconds), language "
+        "and region (names or indices); clear:true turns the seed and RTC back off. "
+        "Most take effect on the next boot.",
+        ObjSchema({{"rng_seed", IntProp({}, 0, 4294967295LL)},
+                   {"rtc", IntProp()},
+                   {"language", StrProp("e.g. EnglishAmerican, Japanese, or an index")},
+                   {"region", StrProp("e.g. Usa, Europe, Japan, or an index")},
+                   {"clear", BoolProp()}}),
+        Flags::kWrite, SetDeterminism));
+    json env_prefix = StrProp();
+    env_prefix["pattern"] = "^EDEN_";
+    registry.Add(MakeTool(
+        "env_switches", "Environment switches",
+        "The emulator's EDEN_* environment variables, i.e. which EDEN_NX2_* "
+        "diagnostics and workarounds are on. prefix narrows the list and must start "
+        "with EDEN_; other variables are never returned.",
+        ObjSchema({{"prefix", std::move(env_prefix)}}), Flags::kReadOnly, EnvSwitches));
 }
 
 } // namespace Mcp

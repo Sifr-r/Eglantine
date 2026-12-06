@@ -7,6 +7,7 @@
 
 #include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
 #include "audio_core/renderer/command/effect/compressor.h"
+#include "audio_core/renderer/command/effect/effect_command_helpers.h"
 #include "audio_core/renderer/effect/compressor.h"
 
 namespace AudioCore::Renderer {
@@ -115,17 +116,10 @@ void CompressorCommand::Dump([[maybe_unused]] const AudioRenderer::CommandListPr
                              std::string& string) {
     const auto channel_count =
         parameter.channel_count > 0
-            ? (std::min<s16>)(parameter.channel_count, static_cast<s16>(MaxChannels))
-            : s16{0};
-    string += fmt::format("CompressorCommand\n\tenabled {} \n\tinputs: ", effect_enabled);
-    for (s16 i = 0; i < channel_count; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (s16 i = 0; i < channel_count; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+            ? (std::min<u32>)(static_cast<u32>(parameter.channel_count), MaxChannels)
+            : u32{0};
+    DumpChannelEffect(fmt::format("CompressorCommand\n\tenabled {} \n\tinputs: ", effect_enabled),
+                      inputs, outputs, channel_count, string);
 }
 
 void CompressorCommand::Process(const AudioRenderer::CommandListProcessor& processor) {
@@ -142,20 +136,15 @@ void CompressorCommand::Process(const AudioRenderer::CommandListProcessor& proce
     std::array<std::span<const s32>, MaxChannels> input_buffers{};
     std::array<std::span<s32>, MaxChannels> output_buffers{};
 
-    for (s16 i = 0; i < parameter.channel_count; i++) {
-        input_buffers[i] = processor.mix_buffers.subspan(inputs[i] * processor.sample_count,
-                                                         processor.sample_count);
-        output_buffers[i] = processor.mix_buffers.subspan(outputs[i] * processor.sample_count,
-                                                          processor.sample_count);
+    if (!ExtractChannelMixBuffers(processor, static_cast<u32>(parameter.channel_count), inputs,
+                                  outputs, input_buffers, output_buffers)) {
+        return;
     }
 
-    if (effect_enabled) {
-        if (parameter.state == CompressorInfo::ParameterState::Updating) {
-            SetCompressorEffectParameter(parameter, *state_);
-        } else if (parameter.state == CompressorInfo::ParameterState::Initialized) {
-            InitializeCompressorEffect(parameter, *state_);
-        }
-    }
+    DispatchEffectState(
+        effect_enabled, parameter.state,
+        [&]() { SetCompressorEffectParameter(parameter, *state_); },
+        [&]() { InitializeCompressorEffect(parameter, *state_); });
 
     ApplyCompressorEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,
                           processor.sample_count);

@@ -15,6 +15,7 @@ use gpui::{
     linear_gradient, prelude::*, px, rgb,
 };
 
+use super::console_views::{local_time_label, shortcut_glyph};
 use super::rounded_image::{inner_radius, rounded_cover_img};
 use super::{Shell, Target, column, row, shortcut_label};
 use crate::shell::{Overlay, Screen};
@@ -536,7 +537,7 @@ impl Shell {
                         ("home-shortcut", component as usize),
                         shortcut_label(component),
                         icon,
-                        shortcut_icon_glyph(component),
+                        shortcut_glyph(component),
                         tint,
                         primary,
                     )
@@ -856,127 +857,6 @@ impl Shell {
     }
 }
 
-pub(super) fn local_time_label() -> String {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTime {
-            year: u16,
-            month: u16,
-            day_of_week: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            milliseconds: u16,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetLocalTime(lp_system_time: *mut SystemTime);
-        }
-        let mut st = SystemTime {
-            year: 0,
-            month: 0,
-            day_of_week: 0,
-            day: 0,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            milliseconds: 0,
-        };
-        unsafe {
-            GetLocalTime(&mut st);
-        }
-        let period = if st.hour >= 12 { "PM" } else { "AM" };
-        let hour12 = match st.hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        format!("{hour12}:{:02} {period}", st.minute)
-    }
-    #[cfg(not(windows))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let mins = (secs / 60) % (24 * 60);
-        let hour = mins / 60;
-        let minute = mins % 60;
-        format!("{hour:02}:{minute:02}")
-    }
-}
-
-pub(super) fn local_date_label() -> String {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTime {
-            year: u16,
-            month: u16,
-            day_of_week: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            milliseconds: u16,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetLocalTime(lp_system_time: *mut SystemTime);
-        }
-        let mut st = SystemTime {
-            year: 0,
-            month: 0,
-            day_of_week: 0,
-            day: 0,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            milliseconds: 0,
-        };
-        unsafe {
-            GetLocalTime(&mut st);
-        }
-        let weekday = match st.day_of_week {
-            0 => "Sun",
-            1 => "Mon",
-            2 => "Tue",
-            3 => "Wed",
-            4 => "Thu",
-            5 => "Fri",
-            6 => "Sat",
-            _ => "",
-        };
-        format!("{weekday} {}/{}", st.month, st.day)
-    }
-    #[cfg(not(windows))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let days = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() / 86_400);
-        let weekday = match (days + 4) % 7 {
-            0 => "Sun",
-            1 => "Mon",
-            2 => "Tue",
-            3 => "Wed",
-            4 => "Thu",
-            5 => "Fri",
-            _ => "Sat",
-        };
-        let z = days as i64 + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = mp + if mp < 10 { 3 } else { -9 };
-        format!("{weekday} {month}/{day}")
-    }
-}
-
 fn switch_focus_ring(
     hw: SwitchHardware,
     custom_focus: Option<u32>,
@@ -1034,30 +914,6 @@ const fn applet_tint(hw: SwitchHardware, component: ComponentId) -> u32 {
         (SwitchHardware::Switch2, ComponentId::Content) => 0xe63928,
         (_, ComponentId::Settings) => 0xbec5d0,
         (_, ComponentId::Exit) => 0xff5a5f,
-    }
-}
-
-#[cfg(windows)]
-const fn shortcut_icon_glyph(component: ComponentId) -> &'static str {
-    match component {
-        ComponentId::Library => "\u{e8f1}",
-        ComponentId::Controllers => "\u{e7fc}",
-        ComponentId::SavesMods => "\u{e74e}",
-        ComponentId::Content => "\u{e81e}",
-        ComponentId::Settings => "\u{e713}",
-        ComponentId::Exit => "\u{e8bb}",
-    }
-}
-
-#[cfg(not(windows))]
-const fn shortcut_icon_glyph(component: ComponentId) -> &'static str {
-    match component {
-        ComponentId::Library => "▤",
-        ComponentId::Controllers => "◈",
-        ComponentId::SavesMods => "▣",
-        ComponentId::Content => "◉",
-        ComponentId::Settings => "⚙",
-        ComponentId::Exit => "⏻",
     }
 }
 

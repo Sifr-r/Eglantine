@@ -5,7 +5,8 @@
 
 use std::ffi::{CStr, CString, c_char};
 
-use crate::state::{App, VISIBLE_GAME_ROWS, ViewMode};
+use crate::settings::SETTING_ROW_COUNT;
+use crate::state::{App, VISIBLE_GAME_ROWS, ViewMode, sanitize_ascii_truncated};
 
 pub(super) const VIEWPORT_WIDTH: i32 = 480;
 pub(super) const VIEWPORT_HEIGHT: i32 = 320;
@@ -75,7 +76,6 @@ const ROW_WIDTH: f32 = 436.0;
 const ROW_HEIGHT: f32 = 22.0;
 const ROW_STEP: f32 = 25.0;
 
-const SETTING_ROWS: usize = 6;
 const SETTING_ROW_HEIGHT: f32 = 19.0;
 const SETTING_ROW_STEP: f32 = 21.0;
 const SETTING_START_Y: f32 = 100.0;
@@ -114,6 +114,48 @@ impl FrameDrawList {
 
     pub(super) fn len(&self) -> usize {
         self.cmds.len()
+    }
+}
+
+struct FrameBuilder {
+    texts: Vec<CString>,
+    cmds: Vec<DrawCmd>,
+    deferred_texts: Vec<(f32, f32, Color, usize)>,
+}
+
+impl FrameBuilder {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            texts: Vec::new(),
+            cmds: Vec::with_capacity(capacity),
+            deferred_texts: Vec::new(),
+        }
+    }
+
+    fn fill_rect(&mut self, rect: Rect, color: Color) {
+        self.cmds.push(fill_rect(rect, color));
+    }
+
+    fn static_text(&mut self, x: f32, y: f32, color: Color, text: &'static CStr) {
+        self.cmds.push(draw_text(x, y, color, text.as_ptr()));
+    }
+
+    fn owned_text(&mut self, x: f32, y: f32, color: Color, text: impl Into<Vec<u8>>) {
+        if let Ok(cstr) = CString::new(text) {
+            let idx = self.texts.len();
+            self.texts.push(cstr);
+            self.deferred_texts.push((x, y, color, idx));
+        }
+    }
+
+    fn finish(mut self) -> FrameDrawList {
+        for (x, y, color, idx) in self.deferred_texts {
+            self.cmds.push(draw_text(x, y, color, self.texts[idx].as_ptr()));
+        }
+        FrameDrawList {
+            _texts: self.texts,
+            cmds: self.cmds,
+        }
     }
 }
 
@@ -169,18 +211,9 @@ fn handle_library_pointer_up(app: &mut App, x: f32, y: f32) -> i32 {
 }
 
 fn handle_settings_pointer_up(app: &mut App, x: f32, y: f32) -> i32 {
-    for slot in 0..SETTING_ROWS {
+    for slot in 0..SETTING_ROW_COUNT {
         if setting_row_rect(slot).contains(x, y) {
-            let s = app.settings_mut();
-            match slot {
-                0 => s.toggle_docked(),
-                1 => s.toggle_async_gpu(),
-                2 => s.toggle_shader_cache(),
-                3 => s.toggle_vsync(),
-                4 => s.cycle_resolution(),
-                5 => s.cycle_gpu_accuracy(),
-                _ => {}
-            }
+            app.settings_mut().activate_row(slot);
             return ACTION_APPLY_SETTINGS;
         }
     }
@@ -209,8 +242,7 @@ pub(super) fn build_frame(
     picker_label: &'static CStr,
     launch_label: &'static CStr,
 ) -> FrameDrawList {
-    let mut texts = Vec::new();
-    let mut cmds = Vec::with_capacity(32);
+    let mut frame = FrameBuilder::with_capacity(32);
 
     let keys_badge = if app.has_prod_keys() {
         KEYS_READY
@@ -228,74 +260,49 @@ pub(super) fn build_frame(
         BUTTON_DISABLED_COLOR
     };
 
-    cmds.push(fill_rect(
+    frame.fill_rect(
         Rect { x: 0.0, y: 0.0, w: VIEWPORT_WIDTH as f32, h: VIEWPORT_HEIGHT as f32 },
         BG_COLOR,
-    ));
-    cmds.push(fill_rect(VIEW_TOGGLE_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(fill_rect(PICKER_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(fill_rect(FOLDER_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(fill_rect(KEYS_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(fill_rect(LAUNCH_BUTTON, launch_color));
-    cmds.push(fill_rect(LIBRARY_PANEL, PANEL_BG_COLOR));
-
-    cmds.push(draw_text(16.0, 14.0, TEXT_COLOR, title.as_ptr()));
-    cmds.push(draw_text(
-        VIEW_TOGGLE_BUTTON.x + 16.0,
-        15.0,
-        TEXT_COLOR,
-        toggle_label.as_ptr(),
-    ));
-    cmds.push(draw_text(358.0, 14.0, TEXT_COLOR, keys_badge.as_ptr()));
-    cmds.push(draw_text(16.0, 34.0, MUTED_TEXT_COLOR, instruction.as_ptr()));
-
-    cmds.push(draw_text(PICKER_BUTTON.x + 8.0, 65.0, TEXT_COLOR, picker_label.as_ptr()));
-    cmds.push(draw_text(FOLDER_BUTTON.x + 8.0, 65.0, TEXT_COLOR, c"Add folder".as_ptr()));
-    cmds.push(draw_text(KEYS_BUTTON.x + 8.0, 65.0, TEXT_COLOR, c"Install keys".as_ptr()));
-    cmds.push(draw_text(LAUNCH_BUTTON.x + 8.0, 65.0, TEXT_COLOR, launch_label.as_ptr()));
-
-    let mut deferred_texts: Vec<(f32, f32, Color, usize)> = Vec::new();
-    match app.view() {
-        ViewMode::Library => build_library_panel(app, &mut texts, &mut cmds, &mut deferred_texts),
-        ViewMode::Settings => build_settings_panel(app, &mut texts, &mut cmds, &mut deferred_texts),
-    }
-
-    let status_start_index = texts.len();
-    let mut status_ys = Vec::new();
-    push_wrapped_lines(
-        app.status().to_string_lossy().as_ref(),
-        264.0,
-        &mut texts,
-        &mut status_ys,
     );
+    frame.fill_rect(VIEW_TOGGLE_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.fill_rect(PICKER_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.fill_rect(FOLDER_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.fill_rect(KEYS_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.fill_rect(LAUNCH_BUTTON, launch_color);
+    frame.fill_rect(LIBRARY_PANEL, PANEL_BG_COLOR);
 
-    for (x, y, color, text_idx) in deferred_texts {
-        cmds.push(draw_text(x, y, color, texts[text_idx].as_ptr()));
-    }
-    for (&y, text) in status_ys.iter().zip(&texts[status_start_index..]) {
-        cmds.push(draw_text(16.0, y, TEXT_COLOR, text.as_ptr()));
+    frame.static_text(16.0, 14.0, TEXT_COLOR, title);
+    frame.static_text(VIEW_TOGGLE_BUTTON.x + 16.0, 15.0, TEXT_COLOR, toggle_label);
+    frame.static_text(358.0, 14.0, TEXT_COLOR, keys_badge);
+    frame.static_text(16.0, 34.0, MUTED_TEXT_COLOR, instruction);
+
+    frame.static_text(PICKER_BUTTON.x + 8.0, 65.0, TEXT_COLOR, picker_label);
+    frame.static_text(FOLDER_BUTTON.x + 8.0, 65.0, TEXT_COLOR, c"Add folder");
+    frame.static_text(KEYS_BUTTON.x + 8.0, 65.0, TEXT_COLOR, c"Install keys");
+    frame.static_text(LAUNCH_BUTTON.x + 8.0, 65.0, TEXT_COLOR, launch_label);
+
+    match app.view() {
+        ViewMode::Library => build_library_panel(app, &mut frame),
+        ViewMode::Settings => build_settings_panel(app, &mut frame),
     }
 
-    FrameDrawList { _texts: texts, cmds }
+    push_wrapped_lines(app.status().to_string_lossy().as_ref(), 264.0, &mut frame);
+
+    frame.finish()
 }
 
-fn build_library_panel(
-    app: &App,
-    texts: &mut Vec<CString>,
-    cmds: &mut Vec<DrawCmd>,
-    deferred_texts: &mut Vec<(f32, f32, Color, usize)>,
-) {
+fn build_library_panel(app: &App, frame: &mut FrameBuilder) {
     let visible_count = app.visible_game_count();
     let scroll = app.scroll_offset();
     let selected = app.selected_game_index();
 
     if visible_count == 0 {
-        cmds.push(draw_text(
+        frame.static_text(
             24.0,
             116.0,
             MUTED_TEXT_COLOR,
-            c"No games in library yet. Use Open file or Add folder.".as_ptr(),
-        ));
+            c"No games in library yet. Use Open file or Add folder.",
+        );
         return;
     }
 
@@ -305,79 +312,49 @@ fn build_library_panel(
             break;
         };
         let label = format_row_label(game.title.to_string_lossy().as_ref());
-        if let Ok(cstr) = CString::new(label) {
-            let rect = row_rect(slot);
-            let color = if selected == Some(index) {
-                ROW_SELECTED_COLOR
-            } else {
-                ROW_BG_COLOR
-            };
-            cmds.push(fill_rect(rect, color));
-            let text_idx = texts.len();
-            texts.push(cstr);
-            deferred_texts.push((rect.x + 8.0, rect.y + 7.0, TEXT_COLOR, text_idx));
-        }
+        let rect = row_rect(slot);
+        let color = if selected == Some(index) {
+            ROW_SELECTED_COLOR
+        } else {
+            ROW_BG_COLOR
+        };
+        frame.fill_rect(rect, color);
+        frame.owned_text(rect.x + 8.0, rect.y + 7.0, TEXT_COLOR, label);
     }
 
     if visible_count > VISIBLE_GAME_ROWS {
         let range_end = (scroll + VISIBLE_GAME_ROWS).min(visible_count);
-        cmds.push(fill_rect(PREV_BUTTON, BUTTON_ENABLED_COLOR));
-        cmds.push(fill_rect(NEXT_BUTTON, BUTTON_ENABLED_COLOR));
-        cmds.push(draw_text(PREV_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Prev".as_ptr()));
-        cmds.push(draw_text(NEXT_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Next".as_ptr()));
-        if let Ok(page_text) =
-            CString::new(format!("Games {}-{} of {}", scroll + 1, range_end, visible_count))
-        {
-            let text_idx = texts.len();
-            texts.push(page_text);
-            deferred_texts.push((22.0, 234.0, MUTED_TEXT_COLOR, text_idx));
-        }
+        frame.fill_rect(PREV_BUTTON, BUTTON_ENABLED_COLOR);
+        frame.fill_rect(NEXT_BUTTON, BUTTON_ENABLED_COLOR);
+        frame.static_text(PREV_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Prev");
+        frame.static_text(NEXT_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Next");
+        frame.owned_text(
+            22.0,
+            234.0,
+            MUTED_TEXT_COLOR,
+            format!("Games {}-{} of {}", scroll + 1, range_end, visible_count),
+        );
     }
 }
 
-fn build_settings_panel(
-    app: &App,
-    texts: &mut Vec<CString>,
-    cmds: &mut Vec<DrawCmd>,
-    deferred_texts: &mut Vec<(f32, f32, Color, usize)>,
-) {
+fn build_settings_panel(app: &App, frame: &mut FrameBuilder) {
     let s = app.settings();
-    let labels = [
-        format!("Mode: {}", if s.use_docked_mode { "Docked" } else { "Handheld" }),
-        format!("Async GPU: {}", if s.async_gpu { "On" } else { "Off" }),
-        format!(
-            "Disk Shader Cache: {}",
-            if s.disk_shader_cache { "On" } else { "Off" }
-        ),
-        format!("VSync: {}", if s.use_vsync { "On" } else { "Off" }),
-        format!("Resolution: {}", s.resolution_label()),
-        format!("GPU Accuracy: {}", s.gpu_accuracy_label()),
-    ];
-
-    for (slot, label) in labels.into_iter().enumerate() {
+    for slot in 0..SETTING_ROW_COUNT {
         let rect = setting_row_rect(slot);
-        cmds.push(fill_rect(rect, ROW_BG_COLOR));
-        if let Ok(cstr) = CString::new(label) {
-            let text_idx = texts.len();
-            texts.push(cstr);
-            deferred_texts.push((rect.x + 8.0, rect.y + 6.0, TEXT_COLOR, text_idx));
-        }
+        frame.fill_rect(rect, ROW_BG_COLOR);
+        frame.owned_text(rect.x + 8.0, rect.y + 6.0, TEXT_COLOR, s.row_label(slot));
     }
 
-    cmds.push(fill_rect(DRIVER_PICK_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(fill_rect(DRIVER_RESET_BUTTON, BUTTON_ENABLED_COLOR));
-    cmds.push(draw_text(DRIVER_PICK_BUTTON.x + 10.0, 234.0, TEXT_COLOR, c"Pick .so".as_ptr()));
-    cmds.push(draw_text(DRIVER_RESET_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Reset".as_ptr()));
+    frame.fill_rect(DRIVER_PICK_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.fill_rect(DRIVER_RESET_BUTTON, BUTTON_ENABLED_COLOR);
+    frame.static_text(DRIVER_PICK_BUTTON.x + 10.0, 234.0, TEXT_COLOR, c"Pick .so");
+    frame.static_text(DRIVER_RESET_BUTTON.x + 12.0, 234.0, TEXT_COLOR, c"Reset");
 
     let driver_label = format_row_label(&format!(
         "Driver: {}",
         app.driver_name().to_string_lossy()
     ));
-    if let Ok(cstr) = CString::new(driver_label) {
-        let text_idx = texts.len();
-        texts.push(cstr);
-        deferred_texts.push((22.0, 234.0, MUTED_TEXT_COLOR, text_idx));
-    }
+    frame.owned_text(22.0, 234.0, MUTED_TEXT_COLOR, driver_label);
 }
 
 const fn row_rect(slot: usize) -> Rect {
@@ -424,19 +401,11 @@ fn draw_text(x: f32, y: f32, color: Color, text: *const c_char) -> DrawCmd {
 
 fn format_row_label(title: &str) -> String {
     let mut out = String::new();
-    let mut chars = title.chars();
-    out.extend(chars.by_ref().take(ROW_TEXT_COLUMNS).map(|c| match c {
-        ' '..='~' => c,
-        _ if c.is_whitespace() => ' ',
-        _ => '?',
-    }));
-    if chars.next().is_some() {
-        out.push_str("...");
-    }
+    sanitize_ascii_truncated(&mut out, title, ROW_TEXT_COLUMNS);
     out
 }
 
-fn push_wrapped_lines(text: &str, start_y: f32, texts: &mut Vec<CString>, ys: &mut Vec<f32>) {
+fn push_wrapped_lines(text: &str, start_y: f32, frame: &mut FrameBuilder) {
     let mut y = start_y;
     let mut rest = text;
     while !rest.is_empty() {
@@ -445,10 +414,7 @@ fn push_wrapped_lines(text: &str, start_y: f32, texts: &mut Vec<CString>, ys: &m
             .nth(WRAP_COLUMNS)
             .map_or(rest.len(), |(idx, _)| idx);
         let (chunk, next) = rest.split_at(split);
-        if let Ok(line) = CString::new(chunk) {
-            texts.push(line);
-            ys.push(y);
-        }
+        frame.owned_text(16.0, y, TEXT_COLOR, chunk);
         rest = next;
         y += LINE_HEIGHT;
     }

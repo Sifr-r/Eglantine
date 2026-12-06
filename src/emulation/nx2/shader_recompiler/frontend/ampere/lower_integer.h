@@ -19,8 +19,7 @@ inline StepOutcome LowerImadUniform(LoweringState& s) {
     const u32 b = s.Operand(1, false);
     u32 c = s.Operand(2, false);
     if (negate_c) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 252 | (u64{255} << 8) | (u64{c} << 20) |
-               (u64{1} << 48));
+        s.EmitIAdd(252, 255, c, u64{1} << 48);
         c = 252;
     }
     s.MultiplyLow(a, b, c, false);
@@ -30,13 +29,12 @@ inline StepOutcome LowerImadUniform(LoweringState& s) {
 inline StepOutcome LowerImadReg(LoweringState& s) {
     if (s.insn.Bits(24, 8) == 255 && s.insn.words[1] == 255 && s.insn.Bits(75, 1) &&
         (s.insn.words[2] & ~0xaffU) == 0x078e0000) {
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{255} << 8) |
-               (u64{s.insn.Bits(64, 8)} << 20) | (u64{1} << 48));
+        s.EmitIAdd(s.DestReg(), 255, s.insn.Bits(64, 8), u64{1} << 48);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(24, 8) == 255 && s.insn.words[1] == 255 &&
         (s.insn.words[2] & ~0xffU) == 0x078e0000) {
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{s.insn.Bits(64, 8)} << 20));
+        s.MovPred(s.DestReg(), s.insn.Bits(64, 8));
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(24, 8) == 255 && s.insn.words[1] == 255 &&
@@ -47,7 +45,7 @@ inline StepOutcome LowerImadReg(LoweringState& s) {
         if (s.insn.Bits(75, 1)) {
             s.EmitInvert(c, 251);
         }
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{c} << 8) | (u64{250} << 20));
+        s.EmitIAdd(s.DestReg(), c, 250);
         return StepOutcome::Continue;
     }
     if ((s.insn.words[2] & ~0x2ffU) != 0x078e0000 || (s.insn.words[1] & ~0xffU)) {
@@ -72,11 +70,11 @@ inline StepOutcome LowerUimadWide(LoweringState& s) {
         return s.Fail("native uniform wide multiply mode");
     }
     s.EmitLongMul64High(a, b, false);
-    s.Emit(0x5c10000000070000ULL | 253 | (u64{250} << 8) | (u64{252} << 20));
+    s.EmitIAdd(253, 250, 252);
     s.EmitLongMul64Low(a, b, false);
-    s.Emit(0x5c10000000070000ULL | 250 | (u64{250} << 8) | (u64{c_low} << 20) | (u64{1} << 47));
-    s.Emit(0x5c10000000070000ULL | d_high | (u64{253} << 8) | (u64{c_high} << 20) | (u64{1} << 43));
-    s.Emit(0x5c10000000070000ULL | d_low | (u64{250} << 8) | (u64{255} << 20));
+    s.EmitIAdd(250, 250, c_low, u64{1} << 47);
+    s.EmitIAdd(d_high, 253, c_high, u64{1} << 43);
+    s.EmitIAdd(d_low, 250, 255);
     return StepOutcome::Continue;
 }
 
@@ -88,10 +86,8 @@ inline StepOutcome LowerIdp2a(LoweringState& s) {
     const u32 b = s.insn.Bits(32, 8);
     const u32 c = s.insn.Bits(64, 8);
     for (u32 component = 0; component < 2; ++component) {
-        s.Emit(0x3828000000000000ULL | s.predicate | (250 + component) | (u64{b} << 8) |
-               (u64{component * 8} << 20));
-        s.Emit(0x0400000000000000ULL | s.predicate | (250 + component) |
-               (u64{250 + component} << 8) | (u64{0xff} << 20));
+        s.EmitShrImm(250 + component, b, component * 8);
+        s.EmitLop32I(250 + component, 250 + component, 0xff);
     }
     s.Xmad(252, a, 250, c, false, false, 0, false);
     s.Xmad(s.DestReg(), a, 251, 252, true, false, 0, false);
@@ -116,68 +112,54 @@ inline StepOutcome LowerImadHiWide(LoweringState& s) {
                 : s.opcode == 0xa27 ? 254U
                                     : s.insn.Bits(s.opcode == 0x625 ? 64 : 32, 8);
     if (s.opcode == 0xa27) {
-        s.Emit(0x4c98000000000000ULL | s.predicate | 254 | (u64{15} << 39) | s.Cbuf());
+        s.EmitMovC(254, s.Cbuf());
     }
     if (signed_product) {
         const u32 b_register = immediate ? 254U : b;
         if (immediate) s.MovImm(254, b);
-        s.Emit(0x3828000000000000ULL | s.predicate | 253 | (u64{a} << 8) | (u64{31} << 20) |
-               (u64{1} << 48));
-        s.Emit(0x5c40000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{b_register} << 20) |
-               (u64{7} << 48));
-        s.Emit(0x3828000000000000ULL | s.predicate | 252 | (u64{b_register} << 8) | (u64{31} << 20) |
-               (u64{1} << 48));
-        s.Emit(0x5c40000000000000ULL | s.predicate | 252 | (u64{252} << 8) | (u64{a} << 20) |
-               (u64{7} << 48));
-        s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{252} << 20));
+        s.EmitShrImm(253, a, 31, u64{1} << 48);
+        s.EmitLop(253, 253, b_register, u64{7} << 48);
+        s.EmitShrImm(252, b_register, 31, u64{1} << 48);
+        s.EmitLop(252, 252, a, u64{7} << 48);
+        s.EmitIAdd(253, 253, 252);
     }
     s.EmitLongMul64High(a, b, immediate);
     if (signed_product) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{253} << 20) |
-               (u64{1} << 48));
+        s.EmitIAdd(250, 250, 253, u64{1} << 48);
     }
     if (!wide && c == 255 && carry_output == 7) {
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{252} << 20));
+        s.EmitIAdd(s.DestReg(), 250, 252);
         return StepOutcome::Continue;
     }
-    s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{250} << 8) | (u64{252} << 20));
+    s.EmitIAdd(253, 250, 252);
     s.EmitLongMul64Low(a, b, immediate);
     u32 c_low = c;
     u32 c_high = c == 255 ? 255U : c + 1;
     if (s.opcode == 0x625) {
-        s.Emit(0x4c98000000000000ULL | s.predicate | 252 | (u64{15} << 39) | s.Cbuf());
-        s.Emit(0x4c98000000000000ULL | s.predicate | 254 | (u64{15} << 39) |
-               (s.Cbuf() + (u64{1} << 20)));
+        s.EmitMovC(252, s.Cbuf());
+        s.EmitMovC(254, s.Cbuf() + (u64{1} << 20));
         c_low = 252;
         c_high = 254;
     }
     const u32 high = wide ? s.DestReg() + 1 : s.DestReg();
-    s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{c_low} << 20) |
-           (u64{1} << 47));
+    s.EmitIAdd(250, 250, c_low, u64{1} << 47);
     if (carry_output == 7) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | high | (u64{253} << 8) | (u64{c_high} << 20) |
-               (u64{1} << 43));
+        s.EmitIAdd(high, 253, c_high, u64{1} << 43);
         if (wide) {
-            s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{255} << 20));
+            s.EmitIAdd(s.DestReg(), 250, 255);
         }
         return StepOutcome::Continue;
     }
-    s.Emit(0x5c10000000000000ULL | s.predicate | 251 | (u64{255} << 8) | (u64{255} << 20) |
-           (u64{1} << 43));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{c_high} << 20) |
-           (u64{1} << 47));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{255} << 8) | (u64{255} << 20) |
-           (u64{1} << 43));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{251} << 20) |
-           (u64{1} << 47));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{254} << 8) | (u64{255} << 20) |
-           (u64{1} << 43));
-    s.Emit(0x5c98000000000000ULL | s.predicate | high | (u64{253} << 20) | (u64{15} << 39));
+    s.EmitIAdd(251, 255, 255, u64{1} << 43);
+    s.EmitIAdd(253, 253, c_high, u64{1} << 47);
+    s.EmitIAdd(254, 255, 255, u64{1} << 43);
+    s.EmitIAdd(253, 253, 251, u64{1} << 47);
+    s.EmitIAdd(254, 254, 255, u64{1} << 43);
+    s.MovPred(high, 253);
     if (wide) {
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{250} << 20) | (u64{15} << 39));
+        s.MovPred(s.DestReg(), 250);
     }
-    s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{carry_output} << 3) | (u64{254} << 8) |
-           (u64{255} << 20) | (u64{7} << 39) | (u64{5} << 49));
+    s.EmitIsetp(carry_output, 254, 255, 5);
     return StepOutcome::Continue;
 }
 
@@ -186,7 +168,7 @@ inline StepOutcome LowerImadMov(LoweringState& s) {
         (s.insn.words[2] & ~0x07800000U) == 0x000e06ffU) {
         const u32 source = s.Operand(2, false);
         s.EmitPredicateToBool(250, s.insn.Bits(87, 3), s.insn.Bits(90, 1));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{source} << 8) | (u64{250} << 20));
+        s.EmitIAdd(s.DestReg(), source, 250);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(24, 8) != 255 || s.insn.Bits(64, 8) != 255 || s.insn.words[2] != 0x078e00ff) {
@@ -204,9 +186,9 @@ inline StepOutcome LowerImadMov(LoweringState& s) {
         if (!s.ValidCbuf() || s.insn.Bits(62, 2)) {
             return s.Fail("native integer move constant buffer");
         }
-        s.Emit(s.Base(0x4c98000000000000ULL) | (u64{15} << 39) | s.Cbuf());
+        s.EmitMovC(s.DestReg(), s.Cbuf());
     } else {
-        s.Emit(s.Base(0x0100000000000000ULL) | (u64{15} << 12) | (u64{s.insn.words[1]} << 20));
+        s.MovImm(s.DestReg(), s.insn.words[1]);
     }
     return StepOutcome::Continue;
 }
@@ -219,14 +201,12 @@ inline StepOutcome LowerImadImm(LoweringState& s) {
         if (negate_c) {
             s.EmitInvert(c, 251);
         }
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{c} << 20));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{252} << 20));
+        s.EmitIAdd(250, s.insn.Bits(24, 8), c);
+        s.EmitIAdd(s.DestReg(), 250, 252);
         return StepOutcome::Continue;
     }
     if (s.insn.words[1] == 1 && (s.insn.words[2] & 0xfffff700U) == 0x078e0200) {
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.Bits(64, 8)} << 20) | (u64{negate_c} << 48));
+        s.EmitIAdd(s.DestReg(), s.insn.Bits(24, 8), s.insn.Bits(64, 8), u64{negate_c} << 48);
         return StepOutcome::Continue;
     }
     const u32 multiplier = s.insn.words[1];
@@ -234,15 +214,13 @@ inline StepOutcome LowerImadImm(LoweringState& s) {
         !(multiplier & (multiplier - 1)) && (s.insn.words[2] & ~0x2ffU) == 0x078e0000) {
         u32 shift = 0;
         while ((1U << shift) != multiplier) ++shift;
-        s.Emit(s.Base(0x3848000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{shift} << 20));
+        s.EmitShlImm(s.DestReg(), s.insn.Bits(24, 8), shift);
         return StepOutcome::Continue;
     }
     if (s.insn.words[1] == 48 && s.insn.words[2] == 0x078e02ff) {
-        const u64 source = s.insn.Bits(24, 8);
-        s.Emit(0x5c18000000000000ULL | s.predicate | 250 | (source << 8) | (source << 20) |
-               (u64{1} << 39));
-        s.Emit(s.Base(0x3848000000000000ULL) | (u64{250} << 8) | (u64{4} << 20));
+        const u32 source = s.insn.Bits(24, 8);
+        s.EmitIscadd(250, source, source, 1);
+        s.EmitShlImm(s.DestReg(), 250, 4);
         return StepOutcome::Continue;
     }
     if ((s.insn.words[2] & ~0xaffU) != 0x078e0000) {
@@ -250,8 +228,7 @@ inline StepOutcome LowerImadImm(LoweringState& s) {
     }
     u32 c = s.insn.Bits(64, 8);
     if (negate_c && c != 255) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 252 | (u64{255} << 8) | (u64{c} << 20) |
-               (u64{1} << 48));
+        s.EmitIAdd(252, 255, c, u64{1} << 48);
         c = 252;
     }
     s.MultiplyLow(s.insn.Bits(24, 8), s.insn.words[1], c, true);
@@ -275,15 +252,13 @@ inline StepOutcome LowerUshfImm(LoweringState& s) {
     }
     if (s.insn.words[2] == (0x08011400U | high) && low == 63 && high_ok && dst_ok &&
         s.insn.words[1] <= 32) {
-        s.Emit(0x3828000000000000ULL | s.predicate | dst_reg | (u64{high_reg} << 8) |
-               (u64{s.insn.words[1]} << 20) | (u64{1} << 48));
+        s.EmitShrImm(dst_reg, high_reg, s.insn.words[1], u64{1} << 48);
         return StepOutcome::Continue;
     }
     const bool right_low = s.insn.words[2] == 0x0800163f && low_ok;
     const bool right_high = s.insn.words[2] == (0x08011600U | high) && low == 63 && high_ok;
     if ((right_low || right_high) && dst_ok && s.insn.words[1] <= 32) {
-        s.Emit(0x3828000000000000ULL | s.predicate | dst_reg |
-               (u64{right_high ? high_reg : low_reg} << 8) | (u64{s.insn.words[1]} << 20));
+        s.EmitShrImm(dst_reg, right_high ? high_reg : low_reg, s.insn.words[1]);
         return StepOutcome::Continue;
     }
     const bool high_result = s.insn.words[2] == (0x08010600U | high) && low == 63 && high_ok;
@@ -291,8 +266,7 @@ inline StepOutcome LowerUshfImm(LoweringState& s) {
     if (!dst_ok || s.insn.words[1] > 32 || (!high_result && !low_result)) {
         return s.Fail("native uniform shift mode");
     }
-    s.Emit(0x3848000000000000ULL | s.predicate | dst_reg |
-           (u64{high_result ? high_reg : low_reg} << 8) | (u64{s.insn.words[1]} << 20));
+    s.EmitShlImm(dst_reg, high_result ? high_reg : low_reg, s.insn.words[1]);
     return StepOutcome::Continue;
 }
 
@@ -351,14 +325,12 @@ inline StepOutcome LowerShfImm(LoweringState& s) {
     }
     if (!s.insn.Bits(80, 1) && !s.insn.Bits(76, 1) && s.insn.Bits(64, 8) == 255 &&
         s.insn.Bits(73, 2) == 3 && !s.insn.Bits(75, 1) && s.insn.words[1] <= 32) {
-        s.Emit(s.Base(0x3848000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.words[1]} << 20));
+        s.EmitShlImm(s.DestReg(), s.insn.Bits(24, 8), s.insn.words[1]);
         return StepOutcome::Continue;
     }
     if (!s.insn.Bits(80, 1) && s.insn.Bits(76, 1) && s.insn.Bits(64, 8) == 255 &&
         (s.insn.Bits(73, 2) == 3 || is_signed) && !s.insn.Bits(75, 1) && s.insn.words[1] <= 32) {
-        s.Emit(s.Base(0x3828000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.words[1]} << 20));
+        s.EmitShrImm(s.DestReg(), s.insn.Bits(24, 8), s.insn.words[1]);
         return StepOutcome::Continue;
     }
     if ((s.insn.Bits(73, 2) != 3 && !is_signed) || s.insn.Bits(75, 1) || !s.insn.Bits(80, 1) ||
@@ -372,8 +344,7 @@ inline StepOutcome LowerShfImm(LoweringState& s) {
         if (low != 255) {
             return s.Fail("native nonzero low right-shift word");
         }
-        s.Emit(s.Base(0x3828000000000000ULL) | (u64{high} << 8) | (u64{shift} << 20) |
-               (u64{is_signed} << 48));
+        s.EmitShrImm(s.DestReg(), high, shift, u64{is_signed} << 48);
     } else {
         if (is_signed) {
             return s.Fail("native signed left funnel shift");
@@ -406,64 +377,66 @@ inline StepOutcome LowerPrmt(LoweringState& s) {
             s.Emit(0x36f0000000000000ULL | s.predicate | 250 | (u64{251} << 8) |
                    (u64{(i * 8) | (8U << 8)} << 20) | (u64{250} << 39));
         }
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{255} << 20));
+        s.EmitIAdd(s.DestReg(), 250, 255);
         return StepOutcome::Continue;
     }
     const u32 a = s.insn.Bits(24, 8);
     const u32 b = s.insn.Bits(64, 8);
     if (pattern != 0x5432 && pattern != 0x7632) {
-        s.Emit(0x0400000000000000ULL | s.predicate | 250 | (u64{a} << 8) | (u64{0xffff} << 20));
+        s.EmitLop32I(250, a, 0xffff);
     } else {
-        s.Emit(0x3828000000000000ULL | s.predicate | 250 | (u64{a} << 8) | (u64{16} << 20));
+        s.EmitShrImm(250, a, 16);
     }
     if (pattern == 0x7610 || pattern == 0x7632) {
-        s.Emit(0x0400000000000000ULL | s.predicate | 251 | (u64{b} << 8) |
-               (u64{0xffff0000} << 20));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{251} << 20));
+        s.EmitLop32I(251, b, 0xffff0000U);
+        s.EmitIAdd(s.DestReg(), 250, 251);
     } else {
-        s.Emit(s.Base(0x5c18000000000000ULL) | (u64{b} << 8) | (u64{250} << 20) | (u64{16} << 39));
+        s.EmitIscadd(s.DestReg(), b, 250, 16);
     }
     return StepOutcome::Continue;
 }
 
+inline void EmitLeaCarryOut(LoweringState& s, u32 a, u32 b, u32 carry_out, u32 scratch_reg = 253) {
+    const u32 target = s.rewritten_uniform ? 6 - carry_out : carry_out;
+    const u32 mask = s.rewritten_uniform ? (1U << target) : 0U;
+    s.WithUniformPred(
+        mask, [&] { s.EmitIsetp(target, a, b, 1); }, scratch_reg);
+    s.MovPred(s.DestReg(), a);
+}
+
 inline StepOutcome LowerConstLea(LoweringState& s) {
-    if ((s.insn.words[2] & ~(0x0780f800U | 0xffU)) == 0x000f0400U && !s.insn.Bits(62, 2)) {
+    const bool ext_a = (s.insn.words[2] & ~(0x0780f800U | 0xffU)) == 0x000f0400U;
+    const bool ext_b = (s.insn.words[2] & ~(0x07800000U | 0x0000f800U)) == 0x000f06ffU &&
+                       s.insn.Bits(75, 5) != 0;
+    if ((ext_a || ext_b) && !s.insn.Bits(62, 2)) {
         const u32 b = s.Operand(1, false);
-        s.Emit(0x36f8000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.Bits(64, 8)} << 39) | (u64{s.insn.Bits(75, 5)} << 20));
+        if (ext_a) {
+            s.Emit(0x36f8000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
+                   (u64{s.insn.Bits(64, 8)} << 39) | (u64{s.insn.Bits(75, 5)} << 20));
+        } else {
+            s.EmitShrImm(250, s.insn.Bits(24, 8), 32 - s.insn.Bits(75, 5), u64{1} << 48);
+        }
         s.EmitPredicateToBool(252, s.insn.Bits(87, 3), s.insn.Bits(90, 1));
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{b} << 20));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{252} << 20));
-        return StepOutcome::Continue;
-    }
-    if ((s.insn.words[2] & ~(0x07800000U | 0x0000f800U)) == 0x000f06ffU && !s.insn.Bits(62, 2) &&
-        s.insn.Bits(75, 5) != 0) {
-        const u32 b = s.Operand(1, false);
-        s.Emit(0x3828000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{32 - s.insn.Bits(75, 5)} << 20) | (u64{1} << 48));
-        s.EmitPredicateToBool(252, s.insn.Bits(87, 3), s.insn.Bits(90, 1));
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{b} << 20));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{252} << 20));
+        s.EmitIAdd(250, 250, b);
+        s.EmitIAdd(s.DestReg(), 250, 252);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(80, 1) && !s.insn.Bits(72, 1) && !s.insn.Bits(74, 1) &&
         s.insn.Bits(81, 3) == 7 && s.insn.Bits(64, 8) == 255 && !s.insn.Bits(62, 2) &&
         s.insn.Bits(75, 5) != 0) {
         const u32 b = s.Operand(1, false);
-        s.Emit(0x3828000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{32 - s.insn.Bits(75, 5)} << 20) | (u64{s.insn.Bits(73, 1)} << 48));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{b} << 20));
+        s.EmitShrImm(250, s.insn.Bits(24, 8), 32 - s.insn.Bits(75, 5),
+                     u64{s.insn.Bits(73, 1)} << 48);
+        s.EmitIAdd(s.DestReg(), 250, b);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(72, 1) || s.insn.Bits(74, 1) || s.insn.Bits(80, 1) || s.insn.Bits(62, 2)) {
         return s.Fail("native constant LEA carry mode");
     }
     const u32 b = s.Operand(1, false);
-    s.Emit(s.Base(0x5c18000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) | (u64{b} << 20) |
-           (u64{s.insn.Bits(75, 5)} << 39));
+    s.EmitIscadd(s.DestReg(), s.insn.Bits(24, 8), b, s.insn.Bits(75, 5));
     if (s.insn.Bits(81, 3) != 7) {
-        s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{s.insn.Bits(81, 3)} << 3) |
-               (s.dest << 8) | (u64{b} << 20) | (u64{7} << 39) | (u64{1} << 49));
+        s.EmitIsetp(s.insn.Bits(81, 3), s.DestReg(), b, 1);
     }
     return StepOutcome::Continue;
 }
@@ -483,26 +456,23 @@ inline StepOutcome LowerLea(LoweringState& s) {
             b = s.insn.words[1] ? 251U : 255U;
             if (b == 251) s.MovImm(251, s.insn.words[1]);
         }
-        const u64 shift = (u64{32 - s.insn.Bits(75, 5)} << 20) | (u64{s.insn.Bits(73, 1)} << 48);
-        const auto high_word = [&](u64 target) {
-            if (high == 255) {
-                s.Emit(target | 0x3828000000000000ULL | (u64{s.insn.Bits(24, 8)} << 8) | shift);
-            } else {
-                s.Emit(target | 0x36f8000000000000ULL | (u64{s.insn.Bits(24, 8)} << 8) |
-                       (u64{high} << 39) | (u64{s.insn.Bits(75, 5)} << 20));
-            }
-        };
+        const u32 target_reg = (b == 255 && !extended) ? s.DestReg() : 250U;
+        if (high == 255) {
+            s.EmitShrImm(target_reg, s.insn.Bits(24, 8), 32 - s.insn.Bits(75, 5),
+                         u64{s.insn.Bits(73, 1)} << 48);
+        } else {
+            s.Emit(0x36f8000000000000ULL | s.predicate | target_reg |
+                   (u64{s.insn.Bits(24, 8)} << 8) | (u64{high} << 39) |
+                   (u64{s.insn.Bits(75, 5)} << 20));
+        }
         if (b == 255 && !extended) {
-            high_word(s.Base(0));
             return StepOutcome::Continue;
         }
-        high_word(s.predicate | 250);
         if (extended) {
             s.EmitPredicateToBool(252, s.insn.Bits(87, 3), s.insn.Bits(90, 1));
-            s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{250} << 8) | (u64{252} << 20));
+            s.EmitIAdd(250, 250, 252);
         }
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{b} << 20) |
-               (u64{s.opcode == 0x211 ? s.insn.Bits(63, 1) : 0U} << 48));
+        s.EmitIAdd(s.DestReg(), 250, b, u64{s.opcode == 0x211 ? s.insn.Bits(63, 1) : 0U} << 48);
         return StepOutcome::Continue;
     }
     const u32 carry_out = s.insn.Bits(81, 3);
@@ -521,23 +491,12 @@ inline StepOutcome LowerLea(LoweringState& s) {
         b = 251;
     }
     if (carry_out != 7) {
-        const u32 target = s.rewritten_uniform ? 6 - carry_out : carry_out;
-        const u32 mask = 1U << target;
-        s.Emit(0x5c18000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{b} << 20) | (u64{s.insn.Bits(75, 5)} << 39));
-        if (s.rewritten_uniform) s.SavePredicate(mask);
-        s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{target} << 3) | (u64{250} << 8) |
-               (u64{b} << 20) | (u64{7} << 39) | (u64{1} << 49));
-        if (s.rewritten_uniform) {
-            s.MergePredicateToUniform(mask);
-            s.RestorePredicate(mask);
-        }
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{250} << 20));
+        s.EmitIscadd(250, s.insn.Bits(24, 8), b, s.insn.Bits(75, 5));
+        EmitLeaCarryOut(s, 250, b, carry_out);
         return StepOutcome::Continue;
     }
-    s.Emit(s.Base(0x5c18000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) | (u64{b} << 20) |
-           (u64{s.insn.Bits(75, 5)} << 39) |
-           (u64{s.opcode != 0x811 ? s.insn.Bits(63, 1) : 0U} << 48));
+    s.EmitIscadd(s.DestReg(), s.insn.Bits(24, 8), b, s.insn.Bits(75, 5),
+               u64{s.opcode != 0x811 ? s.insn.Bits(63, 1) : 0U} << 48);
     return StepOutcome::Continue;
 }
 
@@ -549,25 +508,14 @@ inline StepOutcome LowerIadd3SimpleCarry(LoweringState& s) {
         return s.Fail("native integer carry mode");
     }
     if (s.opcode == 0x810) {
-        s.Emit(0x1c00000000000000ULL | s.predicate | 250 | (u64{a} << 8) |
-               (u64{s.insn.words[1]} << 20));
+        s.EmitIAdd32I(250, a, s.insn.words[1]);
     } else {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{a} << 8) |
-               (u64{s.insn.Bits(32, 8)} << 20));
+        s.EmitIAdd(250, a, s.insn.Bits(32, 8));
     }
     // When guarded_uniform is active, R253 holds the saved guard predicate; use R254 instead.
     const u32 scratch_reg = s.guarded_uniform ? 254U : 253U;
     if (!carry_in) {
-        const u32 target = s.rewritten_uniform ? 6 - carry_out : carry_out;
-        const u32 mask = 1U << target;
-        if (s.rewritten_uniform) s.SavePredicate(mask, scratch_reg);
-        s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{target} << 3) | (u64{250} << 8) |
-               (u64{a} << 20) | (u64{7} << 39) | (u64{1} << 49));
-        if (s.rewritten_uniform) {
-            s.MergePredicateToUniform(mask);
-            s.RestorePredicate(mask, scratch_reg);
-        }
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{250} << 20));
+        EmitLeaCarryOut(s, 250, a, carry_out, scratch_reg);
         return StepOutcome::Continue;
     }
     const u32 condition = s.insn.Bits(87, 3);
@@ -580,10 +528,9 @@ inline StepOutcome LowerIadd3SimpleCarry(LoweringState& s) {
         s.SavePredicate(mask, scratch_reg);
         s.LoadPredicateFromUniform(mask);
     }
-    s.Emit(0x5ca0000000000000ULL | s.predicate | 251 | (u64{252} << 8) | (u64{255} << 20) |
-           (u64{source} << 39) | (u64{s.insn.Bits(90, 1)} << 42));
+    s.EmitSel(251, 252, 255, source, u64{s.insn.Bits(90, 1)} << 42);
     if (swap_carry) s.RestorePredicate(mask, scratch_reg);
-    s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{251} << 20));
+    s.EmitIAdd(s.DestReg(), 250, 251);
     return StepOutcome::Continue;
 }
 
@@ -606,23 +553,18 @@ inline StepOutcome LowerIadd3ThreeInputCarry(LoweringState& s, bool extended, bo
     if (negate_b) s.EmitInvert(b, 251);
     if (negate_c) s.EmitInvert(c, 252);
     const auto accumulate = [&](u32 source) {
-        s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{253} << 8) | (u64{source} << 20) |
-               (u64{1} << 47));
-        s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{254} << 8) | (u64{255} << 20) |
-               (u64{1} << 43));
+        s.EmitIAdd(253, 253, source, u64{1} << 47);
+        s.EmitIAdd(254, 254, 255, u64{1} << 43);
     };
-    s.Emit(0x5c10000000000000ULL | s.predicate | 253 | (u64{a} << 8) | (u64{b} << 20) |
-           (u64{1} << 47));
-    s.Emit(0x5c10000000000000ULL | s.predicate | 254 | (u64{255} << 8) | (u64{255} << 20) |
-           (u64{1} << 43));
+    s.EmitIAdd(253, a, b, u64{1} << 47);
+    s.EmitIAdd(254, 255, 255, u64{1} << 43);
     accumulate(c);
     if (extended) {
         for (const u32 carry : {s.insn.Bits(87, 4), s.insn.Bits(77, 4)}) {
             if (carry == 15) continue;
             s.MovImm(250, 1);
             if (carry != 7) {
-                s.Emit(0x5ca0000000000000ULL | s.predicate | 250 | (u64{250} << 8) |
-                       (u64{255} << 20) | (u64{carry & 7} << 39) | (u64{carry >> 3} << 42));
+                s.EmitSel(250, 250, 255, carry & 7, u64{carry >> 3} << 42);
             }
             accumulate(250);
         }
@@ -631,7 +573,7 @@ inline StepOutcome LowerIadd3ThreeInputCarry(LoweringState& s, bool extended, bo
         accumulate(250);
     }
     if (s.dest != 255) {
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{253} << 20) | (u64{15} << 39));
+        s.MovPred(s.DestReg(), 253);
     }
     const bool guard_first =
         (s.native_predicate & 7) != 7 && first_output == (s.native_predicate & 7);
@@ -639,8 +581,7 @@ inline StepOutcome LowerIadd3ThreeInputCarry(LoweringState& s, bool extended, bo
         const u32 target = output ? second_output : first_output;
         if (target == 7) continue;
         s.MovImm(250, output + 1);
-        s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{target} << 3) | (u64{254} << 8) |
-               (u64{250} << 20) | (u64{7} << 39) | (u64{6} << 49));
+        s.EmitIsetp(target, 254, 250, 6);
     }
     return StepOutcome::Continue;
 }
@@ -669,9 +610,8 @@ inline StepOutcome LowerIadd3(LoweringState& s) {
             return s.Fail("native constant add carry mode");
         }
         const u32 b = s.Operand(1, false);
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) | (u64{b} << 20));
-        s.Emit(0x5b60000000000000ULL | s.predicate | 7 | (u64{s.insn.Bits(81, 3)} << 3) |
-               (s.dest << 8) | (u64{b} << 20) | (u64{7} << 39) | (u64{1} << 49));
+        s.EmitIAdd(s.DestReg(), s.insn.Bits(24, 8), b);
+        s.EmitIsetp(s.insn.Bits(81, 3), s.DestReg(), b, 1);
         return StepOutcome::Continue;
     }
     if ((s.opcode == 0xa10 || s.opcode == 0xc10) && s.insn.Bits(74, 1)) {
@@ -684,18 +624,17 @@ inline StepOutcome LowerIadd3(LoweringState& s) {
         const u32 b = s.Operand(1, false);
         s.EmitPredicateToBool(250, s.insn.Bits(87, 3), s.insn.Bits(90, 1));
         if (a != 255) {
-            s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{a} << 8) | (u64{250} << 20));
+            s.EmitIAdd(250, a, 250);
         }
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{b} << 8) | (u64{250} << 20));
+        s.EmitIAdd(s.DestReg(), b, 250);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(64, 8) != 255 && (s.insn.Bits(73, 4) & ~4U) == 0 &&
         s.insn.Bits(77, 7) == 0x7f && s.insn.Bits(84, 7) == 0x7f) {
         const u32 b = s.Operand(1, false);
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{b} << 20) | (u64{negate_b} << 48) | (u64{negate_a} << 49));
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{s.insn.Bits(64, 8)} << 20) |
-               (u64{s.insn.Bits(75, 1)} << 48));
+        s.EmitIAdd(250, s.insn.Bits(24, 8), b,
+                   (u64{negate_b} << 48) | (u64{negate_a} << 49));
+        s.EmitIAdd(s.DestReg(), 250, s.insn.Bits(64, 8), u64{s.insn.Bits(75, 1)} << 48);
         return StepOutcome::Continue;
     }
     if (s.insn.Bits(64, 8) != 255 || s.insn.Bits(73, 4) || s.insn.Bits(77, 7) != 0x7f ||
@@ -707,18 +646,17 @@ inline StepOutcome LowerIadd3(LoweringState& s) {
             return s.Fail("native uniform add operand");
         }
         const u32 b = s.Operand(1, false);
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) | (u64{b} << 20) |
-               (u64{s.insn.Bits(63, 1)} << 48) | (u64{s.insn.Bits(72, 1)} << 49));
+        s.EmitIAdd(s.DestReg(), s.insn.Bits(24, 8), b,
+                   (u64{s.insn.Bits(63, 1)} << 48) | (u64{s.insn.Bits(72, 1)} << 49));
     } else if (s.opcode == 0x210) {
         if (s.insn.words[1] & ~0x800000ffU) {
             return s.Fail("native integer add register modifiers");
         }
-        s.Emit(s.Base(0x5c10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.Bits(32, 8)} << 20) | (u64{s.insn.Bits(63, 1)} << 48) |
-               (u64{s.insn.Bits(72, 1)} << 49));
+        s.EmitIAdd(s.DestReg(), s.insn.Bits(24, 8), s.insn.Bits(32, 8),
+                   (u64{s.insn.Bits(63, 1)} << 48) | (u64{s.insn.Bits(72, 1)} << 49));
     } else {
-        s.Emit(s.Base(0x1c00000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.words[1]} << 20) | (u64{s.insn.Bits(72, 1)} << 56));
+        s.EmitIAdd32I(s.DestReg(), s.insn.Bits(24, 8), s.insn.words[1],
+                      u64{s.insn.Bits(72, 1)} << 56);
     }
     return StepOutcome::Continue;
 }
@@ -777,20 +715,19 @@ inline StepOutcome LowerMov(LoweringState& s) {
         return s.Fail("native MOV modifiers");
     }
     if (s.opcode == 0x802) {
-        s.Emit(s.Base(0x0100000000000000ULL) | (u64{15} << 12) | (u64{s.insn.words[1]} << 20));
+        s.MovImm(s.DestReg(), s.insn.words[1]);
     } else if (s.opcode == 0xc02) {
         const u32 source = s.insn.words[1] < 64 ? s.UniformRegister(s.insn.words[1]) : ~0U;
         if (source == ~0U || s.insn.words[2] != 0x08000f00) {
             return s.Fail("native uniform move source");
         }
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{source} << 20));
+        s.MovPred(s.DestReg(), source);
     } else if (s.opcode == 0x202) {
         if (s.insn.Bits(40, 24)) return s.Fail("native MOV register modifiers");
-        s.Emit(s.Base(0x5c98000000000000ULL) | (u64{15} << 39) |
-               (u64{s.insn.Bits(32, 8)} << 20));
+        s.MovPred(s.DestReg(), s.insn.Bits(32, 8));
     } else {
         if (!s.ValidCbuf() || s.insn.Bits(62, 2)) return s.Fail("native MOV constant buffer");
-        s.Emit(s.Base(0x4c98000000000000ULL) | (u64{15} << 39) | s.Cbuf());
+        s.EmitMovC(s.DestReg(), s.Cbuf());
     }
     return StepOutcome::Continue;
 }
@@ -798,9 +735,10 @@ inline StepOutcome LowerMov(LoweringState& s) {
 inline StepOutcome LowerUniformBitOp(LoweringState& s) {
     const u32 target = s.UniformRegister(s.DestReg());
     const u32 source = s.UniformRegister(s.insn.Bits(32, 8));
+    const bool common_ok = s.dest != 63 && target != ~0U && source != ~0U && s.native_predicate == 7;
     if (s.opcode == 0x2bd) {
-        if (s.dest == 63 || target == ~0U || source == ~0U || (s.insn.words[1] & ~0xffU) ||
-            (s.insn.words[2] & ~0x400U) != 0x080e0000 || s.native_predicate != 7) {
+        if (!common_ok || (s.insn.words[1] & ~0xffU) ||
+            (s.insn.words[2] & ~0x400U) != 0x080e0000) {
             return s.Fail("native uniform leading bit mode");
         }
         s.Emit(0x5c30000000000000ULL | s.predicate | target | (u64{source} << 20) |
@@ -808,16 +746,13 @@ inline StepOutcome LowerUniformBitOp(LoweringState& s) {
         return StepOutcome::Continue;
     }
     if (s.opcode == 0x2be) {
-        if (s.dest == 63 || target == ~0U || source == ~0U || (s.insn.words[1] & ~0xffU) ||
-            s.insn.words[2] != 0x08000000 || s.native_predicate != 7) {
+        if (!common_ok || (s.insn.words[1] & ~0xffU) || s.insn.words[2] != 0x08000000) {
             return s.Fail("native uniform bit reverse mode");
         }
-        s.Emit(0x3828000000000000ULL | s.predicate | target | (u64{source} << 8) | (u64{1} << 39) |
-               (u64{1} << 40));
+        s.EmitShrImm(target, source, 0, (u64{1} << 39) | (u64{1} << 40));
         return StepOutcome::Continue;
     }
-    if (s.dest == 63 || target == ~0U || source == ~0U || (s.insn.words[1] & ~0x800000ffU) ||
-        s.insn.words[2] != 0x08000000 || s.native_predicate != 7) {
+    if (!common_ok || (s.insn.words[1] & ~0x800000ffU) || s.insn.words[2] != 0x08000000) {
         return s.Fail("native uniform population count mode");
     }
     s.Emit(0x5c08000000000000ULL | s.predicate | target | (u64{source} << 20) |
@@ -878,7 +813,7 @@ inline std::optional<StepOutcome> TryLowerIntegerOp(LoweringState& s) {
         if ((s.insn.words[2] & ~0x2ffU) != 0x078e0000 || !s.ValidCbuf() || s.insn.Bits(62, 2)) {
             return s.Fail("native integer constant-buffer multiply mode");
         }
-        s.Emit(0x4c98000000000000ULL | s.predicate | 252 | (u64{15} << 39) | s.Cbuf());
+        s.EmitMovC(252, s.Cbuf());
         s.MultiplyLow(s.insn.Bits(24, 8), 252, s.insn.Bits(64, 8), false);
         return StepOutcome::Continue;
     case 0x424: case 0x624:
@@ -908,8 +843,7 @@ inline std::optional<StepOutcome> TryLowerIntegerOp(LoweringState& s) {
         return LowerUshfRegOrImmHi(s);
     case 0x301:
         if (s.insn.words[2] || s.insn.words[1] > 255) return s.Fail("native bit reverse mode");
-        s.Emit(s.Base(0x3828000000000000ULL) | (u64{s.insn.words[1]} << 8) | (u64{1} << 39) |
-               (u64{1} << 40));
+        s.EmitShrImm(s.DestReg(), s.insn.words[1], 0, (u64{1} << 39) | (u64{1} << 40));
         return StepOutcome::Continue;
     case 0x219: case 0xa19: case 0xc19:
         return LowerShfReg(s);
@@ -965,8 +899,7 @@ inline std::optional<StepOutcome> TryLowerIntegerOp(LoweringState& s) {
             return s.Fail("native integer absolute mode");
         }
         const u32 source = s.Operand(1, false);
-        s.Emit(0x5c10000000000000ULL | s.predicate | 250 | (u64{255} << 8) |
-               (u64{source} << 20) | (u64{1} << 48));
+        s.EmitIAdd(250, 255, source, u64{1} << 48);
         s.Emit(s.Base(0x5c20000000000000ULL) | (u64{source} << 8) | (u64{250} << 20) |
                (u64{15} << 39) | (u64{1} << 48));
         return StepOutcome::Continue;
@@ -977,8 +910,7 @@ inline std::optional<StepOutcome> TryLowerIntegerOp(LoweringState& s) {
         const bool floating = (s.opcode & 0x1ff) == 0x008;
         const u32 a = s.Operand(0, floating);
         const u32 b = s.Operand(1, floating);
-        s.Emit(s.Base(0x5ca0000000000000ULL) | (u64{a} << 8) | (u64{b} << 20) |
-               (u64{s.insn.Bits(87, 3)} << 39) | (u64{s.insn.Bits(90, 1)} << 42));
+        s.EmitSel(s.DestReg(), a, b, s.insn.Bits(87, 3), u64{s.insn.Bits(90, 1)} << 42);
         return StepOutcome::Continue;
     }
     case 0xc02: case 0x202: case 0x802: case 0xa02:

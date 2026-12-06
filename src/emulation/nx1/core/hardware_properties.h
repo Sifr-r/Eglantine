@@ -50,6 +50,8 @@ static constexpr inline u64 ConvertVirtualCoreMaskToPhysical(u64 v_core_mask) {
 // Cortex-A57 supports 4 memory watchpoints
 constexpr u64 NUM_WATCHPOINTS = 4;
 
+constexpr u32 DevicePhysicalMaxBits = 34;
+
 } // namespace Hardware
 
 } // namespace Core

@@ -18,7 +18,6 @@ namespace Shader::Ampere::Translate {
 
 struct TranslateOutcome {
     bool ok{true};
-    bool is_exit{false};
     bool is_kill{false};
     std::string reason;
 };
@@ -32,12 +31,6 @@ public:
         : ir{ir_}, env{env_}, stage{stage_} {}
 
     [[nodiscard]] TranslateOutcome Translate(const Instruction& insn, u32 index);
-
-    [[nodiscard]] static bool IsControlFlowOpcode(u32 opcode) noexcept {
-        return opcode == 0x94d || opcode == 0x947 || opcode == 0x945 || opcode == 0x941 ||
-               opcode == 0x944 || opcode == 0x950 || opcode == 0x949 || opcode == 0x958 ||
-               opcode == 0x942 || opcode == 0x946;
-    }
 
     [[nodiscard]] static bool HasSideEffects(u32 opcode) noexcept {
         switch (opcode) {
@@ -75,18 +68,15 @@ private:
     };
 
     [[nodiscard]] GuardState DecodeGuard(const Instruction& insn) const;
-    [[nodiscard]] IR::U32 ReadReg(u32 reg) const;
-    [[nodiscard]] IR::U32 ReadUReg(u32 ureg) const;
-    void WriteReg(u32 reg, const IR::U32& value, const GuardState& guard);
-    void WriteUReg(u32 ureg, const IR::U32& value, const GuardState& guard);
-    void WritePred(u32 pred_id, const IR::U1& value, const GuardState& guard);
-    void WriteUPred(u32 upred_id, const IR::U1& value, const GuardState& guard);
-    [[nodiscard]] IR::U1 ReadPred(u32 pred_bits) const;
-    [[nodiscard]] IR::U1 ReadUPred(u32 upred_bits) const;
+    [[nodiscard]] IR::U32 ReadReg(u32 reg, bool uniform = false) const;
+    void WriteReg(u32 reg, const IR::U32& value, const GuardState& guard, bool uniform = false);
+    void WritePred(u32 pred_id, const IR::U1& value, const GuardState& guard, bool uniform = false);
+    [[nodiscard]] IR::U1 ReadPred(u32 pred_bits, bool uniform = false) const;
 
-    [[nodiscard]] IR::U32 ReadSrcOperand(const Instruction& insn, u32 form, bool uniform_op = false);
-    [[nodiscard]] IR::F32 ReadFloatSrc(const Instruction& insn, u32 form, bool abs_bit,
-                                         bool neg_bit);
+    [[nodiscard]] IR::Value ReadVectorReg(u32 base_reg, u32 count) const;
+    void WriteVectorReg(u32 base_reg, const IR::Value& value, u32 count, const GuardState& guard);
+    [[nodiscard]] IR::U64 PackGlobalAddr(const IR::U32& lo, const IR::U32& hi, s32 offset) const;
+
     [[nodiscard]] IR::U32 ReadPackedSrc(const Instruction& insn, u32 bit_offset);
     [[nodiscard]] IR::U32 ReadAluOperand(const Instruction& insn, u32 which, bool is_float = false,
                                          bool uniform_op = false);

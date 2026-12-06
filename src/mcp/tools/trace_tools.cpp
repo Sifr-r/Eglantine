@@ -25,6 +25,7 @@
 #include "mcp/server.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -253,72 +254,44 @@ void RemoveTraceHooks() {
 
 /// Registers ipc_trace, ipc_summary, svc_trace and list_services.
 void RegisterTraceTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "ipc_trace",
-        .title = "Trace IPC calls",
-        .description = "Turn IPC (service command) tracing on or off at runtime. Each call becomes "
-                       "an 'ipc' timeline event with service, command id, handler name, result "
-                       "word, calling thread and request words; ipc_summary aggregates counts. "
-                       "Newly seen unimplemented commands are always posted as 'unimpl' events "
-                       "(with the caller's backtrace), tracing or not.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"enable", {{"type", "boolean"}}},
-                           {"service_prefix", {{"type", "string"}}},
-                           {"errors_only", {{"type", "boolean"},
-                                            {"description", "Only calls whose result is non-zero."}}},
-                           {"events", {{"type", "boolean"},
-                                       {"description", "false = count only (ipc_summary), no events."}}}}},
-                         {"required", {"enable"}},
-                         {"additionalProperties", false}},
-        .handler = IpcTrace,
-    });
-    registry.Add(Tool{
-        .name = "ipc_summary",
-        .title = "IPC call summary",
-        .description = "IPC calls counted since ipc_trace was enabled, grouped by service, "
-                       "command and result, most frequent first (finds a game polling something "
-                       "that never becomes ready, or a command failing repeatedly).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"top", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}},
-                           {"reset", {{"type", "boolean"},
-                                      {"description", "Clear the counters after reading them."}}}}},
-                         {"additionalProperties", false}},
+    registry.Add(MakeTool(
+        "ipc_trace", "Trace IPC calls",
+        "Turn IPC (service command) tracing on or off at runtime. Each call becomes "
+        "an 'ipc' timeline event with service, command id, handler name, result "
+        "word, calling thread and request words; ipc_summary aggregates counts. "
+        "Newly seen unimplemented commands are always posted as 'unimpl' events "
+        "(with the caller's backtrace), tracing or not.",
+        ObjSchema({{"enable", BoolProp()},
+                   {"service_prefix", StrProp()},
+                   {"errors_only", BoolProp("Only calls whose result is non-zero.")},
+                   {"events", BoolProp("false = count only (ipc_summary), no events.")}},
+                  {"enable"}),
+        Flags::kNone, IpcTrace));
+    registry.Add(MakeTool(
+        "ipc_summary", "IPC call summary",
+        "IPC calls counted since ipc_trace was enabled, grouped by service, "
+        "command and result, most frequent first (finds a game polling something "
+        "that never becomes ready, or a command failing repeatedly).",
+        ObjSchema({{"top", IntProp({}, 1, 1000)},
+                   {"reset", BoolProp("Clear the counters after reading them.")}}),
         // reset clears the MCP's own counters (no emulator state), so no Allow Writes needed.
-        .annotations = {},
-        .handler = IpcSummary,
-    });
-    registry.Add(Tool{
-        .name = "svc_trace",
-        .title = "Trace SVCs",
-        .description = "Turn supervisor-call tracing on or off at runtime: each SVC (optionally only "
-                       "the ids in svcs) becomes an 'svc' timeline event with thread, inputs and "
-                       "outputs. Returns per-SVC counts since it was enabled.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"enable", {{"type", "boolean"}}},
-                           {"svcs", {{"type", "array"},
-                                     {"items", {{"type", "integer"}, {"minimum", 0}, {"maximum", 255}}},
-                                     {"maxItems", 64}}}}},
-                         {"required", {"enable"}},
-                         {"additionalProperties", false}},
-        .handler = SvcTrace,
-    });
-    registry.Add(Tool{
-        .name = "list_services",
-        .title = "List HLE services",
-        .description = "Names of the services the emulator registered (what a game can connect "
-                       "to), optionally filtered by prefix. Switch 2 services the emulator lacks "
-                       "get stub sessions on demand and are not listed; ipc_summary shows those "
-                       "in use.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"prefix", {{"type", "string"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = ListServices,
-    });
+        Flags::kNone, IpcSummary));
+    registry.Add(MakeTool(
+        "svc_trace", "Trace SVCs",
+        "Turn supervisor-call tracing on or off at runtime: each SVC (optionally only "
+        "the ids in svcs) becomes an 'svc' timeline event with thread, inputs and "
+        "outputs. Returns per-SVC counts since it was enabled.",
+        ObjSchema({{"enable", BoolProp()},
+                   {"svcs", ArrProp(IntProp({}, 0, 255), {}, std::nullopt, 64)}},
+                  {"enable"}),
+        Flags::kNone, SvcTrace));
+    registry.Add(MakeTool(
+        "list_services", "List HLE services",
+        "Names of the services the emulator registered (what a game can connect "
+        "to), optionally filtered by prefix. Switch 2 services the emulator lacks "
+        "get stub sessions on demand and are not listed; ipc_summary shows those "
+        "in use.",
+        ObjSchema({{"prefix", StrProp()}}), Flags::kReadOnlyGame, ListServices));
 }
 
 } // namespace Mcp

@@ -7,6 +7,7 @@
 #include <numbers>
 
 #include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/renderer/command/effect/effect_command_helpers.h"
 #include "audio_core/renderer/command/effect/i3dl2_reverb.h"
 #include <ranges>
 
@@ -399,37 +400,28 @@ static void ApplyI3dl2ReverbEffect(const I3dl2ReverbInfo::ParameterVersion1& par
 
 void I3dl2ReverbCommand::Dump([[maybe_unused]] const AudioRenderer::CommandListProcessor& processor,
                               std::string& string) {
-    string += fmt::format("I3dl2ReverbCommand\n\tenabled {} \n\tinputs: ", effect_enabled);
-    for (u32 i = 0; i < parameter.channel_count; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (u32 i = 0; i < parameter.channel_count; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+    DumpChannelEffect(fmt::format("I3dl2ReverbCommand\n\tenabled {} \n\tinputs: ", effect_enabled),
+                      inputs, outputs, parameter.channel_count, string);
 }
 
 void I3dl2ReverbCommand::Process(const AudioRenderer::CommandListProcessor& processor) {
     std::array<std::span<const s32>, MaxChannels> input_buffers{};
     std::array<std::span<s32>, MaxChannels> output_buffers{};
 
-    for (u32 i = 0; i < parameter.channel_count; i++) {
-        input_buffers[i] = processor.mix_buffers.subspan(inputs[i] * processor.sample_count,
-                                                         processor.sample_count);
-        output_buffers[i] = processor.mix_buffers.subspan(outputs[i] * processor.sample_count,
-                                                          processor.sample_count);
+    if (!ExtractChannelMixBuffers(processor, parameter.channel_count, inputs, outputs,
+                                  input_buffers, output_buffers)) {
+        return;
     }
 
     auto state_{reinterpret_cast<I3dl2ReverbInfo::State*>(state)};
-
-    if (effect_enabled) {
-        if (parameter.state == I3dl2ReverbInfo::ParameterState::Updating) {
-            UpdateI3dl2ReverbEffectParameter(parameter, *state_, false);
-        } else if (parameter.state == I3dl2ReverbInfo::ParameterState::Initialized) {
-            InitializeI3dl2ReverbEffect(parameter, *state_, workbuffer);
-        }
+    if (state_ == nullptr) {
+        return;
     }
+
+    DispatchEffectState(
+        effect_enabled, parameter.state,
+        [&]() { UpdateI3dl2ReverbEffectParameter(parameter, *state_, false); },
+        [&]() { InitializeI3dl2ReverbEffect(parameter, *state_, workbuffer); });
     ApplyI3dl2ReverbEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,
                            processor.sample_count);
 }

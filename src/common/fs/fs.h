@@ -34,11 +34,7 @@ class IOFile;
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool NewFile(const Path& path, u64 size = 0) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return NewFile(ToU8String(path), size);
-    } else {
-        return NewFile(std::filesystem::path{path}, size);
-    }
+    return NewFile(ToNativePath(path), size);
 }
 #endif
 
@@ -59,11 +55,7 @@ bool RemoveFile(const std::filesystem::path& path);
 #ifdef _WIN32
 template <typename Path>
 bool RemoveFile(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return RemoveFile(ToU8String(path));
-    } else {
-        return RemoveFile(std::filesystem::path{path});
-    }
+    return RemoveFile(ToNativePath(path));
 }
 #endif
 
@@ -88,17 +80,7 @@ bool RemoveFile(const Path& path) {
 #ifdef _WIN32
 template <typename Path1, typename Path2>
 [[nodiscard]] bool RenameFile(const Path1& old_path, const Path2& new_path) {
-    using ValueType1 = typename Path1::value_type;
-    using ValueType2 = typename Path2::value_type;
-    if constexpr (IsChar<ValueType1> && IsChar<ValueType2>) {
-        return RenameFile(ToU8String(old_path), ToU8String(new_path));
-    } else if constexpr (IsChar<ValueType1> && !IsChar<ValueType2>) {
-        return RenameFile(ToU8String(old_path), new_path);
-    } else if constexpr (!IsChar<ValueType1> && IsChar<ValueType2>) {
-        return RenameFile(old_path, ToU8String(new_path));
-    } else {
-        return RenameFile(std::filesystem::path{old_path}, std::filesystem::path{new_path});
-    }
+    return RenameFile(ToNativePath(old_path), ToNativePath(new_path));
 }
 #endif
 
@@ -129,11 +111,7 @@ template <typename Path>
 [[nodiscard]] std::shared_ptr<IOFile> FileOpen(const Path& path, FileAccessMode mode,
                                                FileType type = FileType::BinaryFile,
                                                FileShareFlag flag = FileShareFlag::ShareReadOnly) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return FileOpen(ToU8String(path), mode, type, flag);
-    } else {
-        return FileOpen(std::filesystem::path{path}, mode, type, flag);
-    }
+    return FileOpen(ToNativePath(path), mode, type, flag);
 }
 #endif
 
@@ -159,11 +137,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool CreateDir(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return CreateDir(ToU8String(path));
-    } else {
-        return CreateDir(std::filesystem::path{path});
-    }
+    return CreateDir(ToNativePath(path));
 }
 #endif
 
@@ -187,11 +161,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool CreateDirs(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return CreateDirs(ToU8String(path));
-    } else {
-        return CreateDirs(std::filesystem::path{path});
-    }
+    return CreateDirs(ToNativePath(path));
 }
 #endif
 
@@ -208,11 +178,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool CreateParentDir(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return CreateParentDir(ToU8String(path));
-    } else {
-        return CreateParentDir(std::filesystem::path{path});
-    }
+    return CreateParentDir(ToNativePath(path));
 }
 #endif
 
@@ -229,11 +195,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool CreateParentDirs(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return CreateParentDirs(ToU8String(path));
-    } else {
-        return CreateParentDirs(std::filesystem::path{path});
-    }
+    return CreateParentDirs(ToNativePath(path));
 }
 #endif
 
@@ -255,11 +217,7 @@ bool RemoveDir(const std::filesystem::path& path);
 #ifdef _WIN32
 template <typename Path>
 bool RemoveDir(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return RemoveDir(ToU8String(path));
-    } else {
-        return RemoveDir(std::filesystem::path{path});
-    }
+    return RemoveDir(ToNativePath(path));
 }
 #endif
 
@@ -280,11 +238,7 @@ bool RemoveDirRecursively(const std::filesystem::path& path);
 #ifdef _WIN32
 template <typename Path>
 bool RemoveDirRecursively(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return RemoveDirRecursively(ToU8String(path));
-    } else {
-        return RemoveDirRecursively(std::filesystem::path{path});
-    }
+    return RemoveDirRecursively(ToNativePath(path));
 }
 #endif
 
@@ -305,11 +259,7 @@ bool RemoveDirContentsRecursively(const std::filesystem::path& path);
 #ifdef _WIN32
 template <typename Path>
 bool RemoveDirContentsRecursively(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return RemoveDirContentsRecursively(ToU8String(path));
-    } else {
-        return RemoveDirContentsRecursively(std::filesystem::path{path});
-    }
+    return RemoveDirContentsRecursively(ToNativePath(path));
 }
 #endif
 
@@ -334,17 +284,7 @@ bool RemoveDirContentsRecursively(const Path& path) {
 #ifdef _WIN32
 template <typename Path1, typename Path2>
 [[nodiscard]] bool RenameDir(const Path1& old_path, const Path2& new_path) {
-    using ValueType1 = typename Path1::value_type;
-    using ValueType2 = typename Path2::value_type;
-    if constexpr (IsChar<ValueType1> && IsChar<ValueType2>) {
-        return RenameDir(ToU8String(old_path), ToU8String(new_path));
-    } else if constexpr (IsChar<ValueType1> && !IsChar<ValueType2>) {
-        return RenameDir(ToU8String(old_path), new_path);
-    } else if constexpr (!IsChar<ValueType1> && IsChar<ValueType2>) {
-        return RenameDir(old_path, ToU8String(new_path));
-    } else {
-        return RenameDir(std::filesystem::path{old_path}, std::filesystem::path{new_path});
-    }
+    return RenameDir(ToNativePath(old_path), ToNativePath(new_path));
 }
 #endif
 
@@ -371,11 +311,7 @@ void IterateDirEntries(const std::filesystem::path& path, const DirEntryCallable
 template <typename Path>
 void IterateDirEntries(const Path& path, const DirEntryCallable& callback,
                        DirEntryFilter filter = DirEntryFilter::All) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        IterateDirEntries(ToU8String(path), callback, filter);
-    } else {
-        IterateDirEntries(std::filesystem::path{path}, callback, filter);
-    }
+    IterateDirEntries(ToNativePath(path), callback, filter);
 }
 #endif
 
@@ -403,11 +339,7 @@ void IterateDirEntriesRecursively(const std::filesystem::path& path,
 template <typename Path>
 void IterateDirEntriesRecursively(const Path& path, const DirEntryCallable& callback,
                                   DirEntryFilter filter = DirEntryFilter::All) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        IterateDirEntriesRecursively(ToU8String(path), callback, filter);
-    } else {
-        IterateDirEntriesRecursively(std::filesystem::path{path}, callback, filter);
-    }
+    IterateDirEntriesRecursively(ToNativePath(path), callback, filter);
 }
 #endif
 
@@ -425,11 +357,7 @@ void IterateDirEntriesRecursively(const Path& path, const DirEntryCallable& call
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool Exists(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return Exists(ToU8String(path));
-    } else {
-        return Exists(std::filesystem::path{path});
-    }
+    return Exists(ToNativePath(path));
 }
 #endif
 
@@ -447,11 +375,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool IsFile(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return IsFile(ToU8String(path));
-    } else {
-        return IsFile(std::filesystem::path{path});
-    }
+    return IsFile(ToNativePath(path));
 }
 #endif
 
@@ -467,11 +391,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool IsDir(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return IsDir(ToU8String(path));
-    } else {
-        return IsDir(std::filesystem::path{path});
-    }
+    return IsDir(ToNativePath(path));
 }
 #endif
 
@@ -492,11 +412,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] bool SetCurrentDir(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return SetCurrentDir(ToU8String(path));
-    } else {
-        return SetCurrentDir(std::filesystem::path{path});
-    }
+    return SetCurrentDir(ToNativePath(path));
 }
 #endif
 
@@ -512,11 +428,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] std::filesystem::file_type GetEntryType(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return GetEntryType(ToU8String(path));
-    } else {
-        return GetEntryType(std::filesystem::path{path});
-    }
+    return GetEntryType(ToNativePath(path));
 }
 #endif
 
@@ -532,11 +444,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] u64 GetSize(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return GetSize(ToU8String(path));
-    } else {
-        return GetSize(std::filesystem::path{path});
-    }
+    return GetSize(ToNativePath(path));
 }
 #endif
 
@@ -552,11 +460,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] u64 GetFreeSpaceSize(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return GetFreeSpaceSize(ToU8String(path));
-    } else {
-        return GetFreeSpaceSize(std::filesystem::path{path});
-    }
+    return GetFreeSpaceSize(ToNativePath(path));
 }
 #endif
 
@@ -572,11 +476,7 @@ template <typename Path>
 #ifdef _WIN32
 template <typename Path>
 [[nodiscard]] u64 GetTotalSpaceSize(const Path& path) {
-    if constexpr (IsChar<typename Path::value_type>) {
-        return GetTotalSpaceSize(ToU8String(path));
-    } else {
-        return GetTotalSpaceSize(std::filesystem::path{path});
-    }
+    return GetTotalSpaceSize(ToNativePath(path));
 }
 #endif
 

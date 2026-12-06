@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/renderer/command/effect/effect_command_helpers.h"
 #include "audio_core/renderer/command/effect/light_limiter.h"
 
 namespace AudioCore::Renderer {
@@ -165,15 +166,8 @@ static void ApplyLightLimiterEffect(const LightLimiterInfo::ParameterVersion2& p
 
 void LightLimiterVersion1Command::Dump(
     [[maybe_unused]] const AudioRenderer::CommandListProcessor& processor, std::string& string) {
-    string += fmt::format("LightLimiterVersion1Command\n\tinputs: ");
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+    DumpChannelEffect("LightLimiterVersion1Command\n\tinputs: ", inputs, outputs, MaxChannels,
+                      string);
 }
 
 static void ProcessLightLimiterCommand(const AudioRenderer::CommandListProcessor& processor,
@@ -195,27 +189,15 @@ static void ProcessLightLimiterCommand(const AudioRenderer::CommandListProcessor
     std::array<std::span<const s32>, MaxChannels> input_buffers{};
     std::array<std::span<s32>, MaxChannels> output_buffers{};
 
-    for (u32 i = 0; i < parameter.channel_count; i++) {
-        if (inputs[i] < 0 || outputs[i] < 0 ||
-            static_cast<size_t>(inputs[i] + 1) * processor.sample_count >
-                processor.mix_buffers.size() ||
-            static_cast<size_t>(outputs[i] + 1) * processor.sample_count >
-                processor.mix_buffers.size()) {
-            return;
-        }
-        input_buffers[i] = processor.mix_buffers.subspan(inputs[i] * processor.sample_count,
-                                                         processor.sample_count);
-        output_buffers[i] = processor.mix_buffers.subspan(outputs[i] * processor.sample_count,
-                                                          processor.sample_count);
+    if (!ExtractChannelMixBuffers(processor, parameter.channel_count, inputs, outputs,
+                                  input_buffers, output_buffers)) {
+        return;
     }
 
-    if (effect_enabled) {
-        if (parameter.state == LightLimiterInfo::ParameterState::Updating) {
-            UpdateLightLimiterEffectParameter(parameter, *state_);
-        } else if (parameter.state == LightLimiterInfo::ParameterState::Initialized) {
-            InitializeLightLimiterEffect(parameter, *state_, workbuffer);
-        }
-    }
+    DispatchEffectState(
+        effect_enabled, parameter.state,
+        [&]() { UpdateLightLimiterEffectParameter(parameter, *state_); },
+        [&]() { InitializeLightLimiterEffect(parameter, *state_, workbuffer); });
 
     ApplyLightLimiterEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,
                             processor.sample_count, statistics);
@@ -232,15 +214,8 @@ bool LightLimiterVersion1Command::Verify(const AudioRenderer::CommandListProcess
 
 void LightLimiterVersion2Command::Dump(
     [[maybe_unused]] const AudioRenderer::CommandListProcessor& processor, std::string& string) {
-    string += fmt::format("LightLimiterVersion2Command\n\tinputs: \n");
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", inputs[i]);
-    }
-    string += "\n\toutputs: ";
-    for (u32 i = 0; i < MaxChannels; i++) {
-        string += fmt::format("{:02X}, ", outputs[i]);
-    }
-    string += "\n";
+    DumpChannelEffect("LightLimiterVersion2Command\n\tinputs: \n", inputs, outputs, MaxChannels,
+                      string);
 }
 
 void LightLimiterVersion2Command::Process(const AudioRenderer::CommandListProcessor& processor) {

@@ -49,224 +49,101 @@ impl CoreBackend {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Ord, PartialEq, PartialOrd, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EmulatorSetting {
-    // Emulation ([Core] + [GPUI])
-    CoreBackend,
-    UseMultiCore,
-    MemoryLayout,
-    UseSpeedLimit,
-    SpeedLimit,
-    SlowSpeedLimit,
-    TurboSpeedLimit,
-    SyncCoreSpeed,
-    UserProfile,
-
-    // System ([System], [Services], [Data%20Storage])
-    ConsoleMode,
-    Language,
-    Region,
-    TimeZone,
-    CpuClock,
-    GpuClock,
-    CustomRtcEnabled,
-    RngSeedEnabled,
-    AirplaneMode,
-    UseVirtualSd,
-    ExtContentFromGameDirs,
-
-    // CPU ([Cpu])
-    CpuBackend,
-    CpuAccuracy,
-    UseCustomCpuTicks,
-    CpuTicks,
-    Prefer3dVcache,
-    CpuoptFastmem,
-    CpuoptFastmemExclusives,
-    CpuoptUnsafeHostMmu,
-    CpuoptUnsafeUnfuseFma,
-    CpuoptUnsafeReduceFpError,
-    CpuoptUnsafeIgnoreStandardFpcr,
-    CpuoptUnsafeInaccurateNan,
-    CpuoptUnsafeFastmemCheck,
-    CpuoptUnsafeIgnoreGlobalMonitor,
-    CpuoptPageTables,
-    CpuoptBlockLinking,
-    CpuoptReturnStackBuffer,
-    CpuoptFastDispatcher,
-    CpuoptContextElimination,
-    CpuoptConstProp,
-    CpuoptMiscIr,
-    CpuoptReduceMisalignChecks,
-    CpuoptRecompileExclusives,
-    CpuoptIgnoreMemoryAborts,
-
-    // Graphics ([Renderer] + [GPUI])
-    Renderer,
-    VulkanDevice,
-    Resolution,
-    Vsync,
-    ScalingFilter,
-    FsrSharpening,
-    AntiAliasing,
-    AspectRatio,
-    FullscreenMode,
-    GameDisplay,
-    AsyncGpuEmulation,
-    NvidiaDlss,
-    NvidiaDlssQuality,
-    PostShaderEnabled,
-    FrameGen,
-    FrameGenType,
-    FrameGenMultiplier,
-    FrameGenTargetRate,
-    FrameGenFlowScaleAuto,
-    FrameGenFlowScale,
-    FrameGenQueueTarget,
-
-    // Graphics (Advanced) ([Renderer])
-    GpuAccuracy,
-    DmaAccuracy,
-    GpuFenceBehavior,
-    VramUsageMode,
-    NvdecEmulation,
-    MaxAnisotropy,
-    AccelerateAstc,
-    AstcRecompression,
-    FramePacingMode,
-    UseDiskShaderCache,
-    UseVulkanDriverPipelineCache,
-    UseMeshShaders,
-    PrivateDriverShaderCache,
-    DriverShaderCacheSize,
-    ColdHintMode,
-    UseReactiveFlushing,
-    BarrierFeedbackLoops,
-    SyncMemoryOperations,
-    ForceMaxClock,
-    EnableComputePipelines,
-    UseVideoFramerate,
-    EnableBufferHistory,
-    UseAsyncShaders,
-    AsyncPresentation,
-    SkipCpuInnerInvalidation,
-    FixBloomEffects,
-    EmulateBgr565,
-    GpuUnswizzleEnabled,
-    GpuUnswizzleTextureSize,
-    GpuUnswizzleStreamSize,
-    GpuUnswizzleChunkSize,
-    DynaState,
-    SampleShading,
-    VertexInputDynamicState,
-    Mkw30fps,
-    MkwDynamicFps,
-    Hyrule30fps,
-    HyruleDynamicFps,
-
-    // Audio ([Audio] + [System])
-    AudioEngine,
-    SoundMode,
-    Volume,
-    AudioMuted,
-
-    // Applets ([LibraryApplet])
-    CabinetAppletMode,
-    ControllerAppletMode,
-    DataEraseAppletMode,
-    ErrorAppletMode,
-    NetConnectAppletMode,
-    PlayerSelectAppletMode,
-    SwkbdAppletMode,
-    MiiEditAppletMode,
-    WebAppletMode,
-    ShopAppletMode,
-    PhotoViewerAppletMode,
-    OfflineWebAppletMode,
-    LoginShareAppletMode,
-    WifiWebAuthAppletMode,
-    MyPageAppletMode,
-    EnableOverlay,
-
-    // Controllers ([GPUI] + [Controls])
-    HomeKey,
-    HomeButton,
-    VibrationEnabled,
-    AccurateVibrations,
-    MotionEnabled,
-    ControllerNavigation,
-    EnableJoyconDriver,
-    EnableProconDriver,
-    EnableSwitch2Driver,
-    Switch2AutoPair,
-    Switch2CombineJoycons,
-    Switch2OpticalMouse,
-    Switch2GyroMouseMode,
-    Switch2GyroActivationMode,
-    Switch2GyroSensitivity,
-    Switch2MouseSensitivity,
-    DisableWgiXinput,
-    EnableRawInput,
-    EnableUdpController,
-    MouseEnabled,
-    KeyboardEnabled,
-    EmulateAnalogKeyboard,
-    EnableRingController,
-    EnableIrSensor,
-    RandomAmiiboId,
-    TasEnable,
-    TasLoop,
-    PauseTasOnLoad,
-    TouchscreenEnabled,
-
-    // Debug ([Debugging], [Renderer], [Miscellaneous])
-    LogFlushLine,
-    CensorUsername,
-    UseGdbstub,
-    EnableMcpServer,
-    McpAllowWrites,
-    DumpExefs,
-    DumpNso,
-    EnableFsAccessLog,
-    QuestFlag,
-    UseDevKeys,
-    UseDebugAsserts,
-    UseAutoStub,
-    EnableAllControllers,
-    PerformVulkanCheck,
-    DisableWebApplet,
-    DisableMacroJit,
-    DisableMacroHle,
-    RendererDebug,
-    RendererShaderFeedback,
-    EnableNsightAftermath,
-    DisableShaderLoopSafetyChecks,
-    EnableRenderdocHotkey,
-    DisableBufferReorder,
-    GpuLogLevel,
-    GpuLogVulkanCalls,
-    GpuLogShaderDumps,
-    GpuLogMemoryTracking,
-    GpuLogDriverDebug,
-    RecordFrameTimes,
-}
+const INDEX_STRS: [&str; 48] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+    "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46",
+    "47",
+];
 
 type Choice = (&'static str, &'static str);
+
+#[derive(Clone, Copy)]
+enum Choices {
+    Indexed(&'static [&'static str]),
+    Keyed(&'static [Choice]),
+}
+
+impl Choices {
+    const fn len(self) -> usize {
+        match self {
+            Self::Indexed(labels) => labels.len(),
+            Self::Keyed(pairs) => pairs.len(),
+        }
+    }
+
+    fn code(self, index: usize) -> Option<&'static str> {
+        match self {
+            Self::Indexed(labels) => (index < labels.len())
+                .then(|| INDEX_STRS.get(index).copied())
+                .flatten(),
+            Self::Keyed(pairs) => pairs.get(index).map(|(code, _)| *code),
+        }
+    }
+
+    fn label(self, index: usize) -> Option<&'static str> {
+        match self {
+            Self::Indexed(labels) => labels.get(index).copied(),
+            Self::Keyed(pairs) => pairs.get(index).map(|(_, label)| *label),
+        }
+    }
+
+    fn index_of_code(self, code: &str) -> Option<usize> {
+        match self {
+            Self::Indexed(labels) => INDEX_STRS[..labels.len()].iter().position(|c| *c == code),
+            Self::Keyed(pairs) => pairs.iter().position(|(c, _)| *c == code),
+        }
+    }
+
+    fn contains_code(self, code: &str) -> bool {
+        self.index_of_code(code).is_some()
+    }
+
+    fn labels(self) -> ChoiceLabels {
+        match self {
+            Self::Indexed(labels) => ChoiceLabels::Indexed(labels.iter()),
+            Self::Keyed(pairs) => ChoiceLabels::Keyed(pairs.iter()),
+        }
+    }
+}
+
+enum ChoiceLabels {
+    Indexed(std::slice::Iter<'static, &'static str>),
+    Keyed(std::slice::Iter<'static, Choice>),
+}
+
+impl Iterator for ChoiceLabels {
+    type Item = &'static str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Indexed(iter) => iter.next().copied(),
+            Self::Keyed(iter) => iter.next().map(|(_, label)| *label),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Indexed(iter) => iter.size_hint(),
+            Self::Keyed(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for ChoiceLabels {}
 
 struct SettingInfo {
     section: &'static str,
     key: &'static str,
     label: &'static str,
-    choices: &'static [Choice],
+    choices: Choices,
     default: usize,
 }
 
 impl SettingInfo {
     fn choice_code(&self, index: usize) -> Result<&'static str, String> {
         self.choices
-            .get(index)
-            .map(|(code, _)| *code)
+            .code(index)
             .ok_or_else(|| format!("Invalid choice {index} for {}.", self.label))
     }
 }
@@ -277,15 +154,9 @@ const CORE_BACKEND_CHOICES: &[Choice] = &[
     (CoreBackend::Nx1.as_str(), CoreBackend::Nx1.label()),
     (CoreBackend::Nx2.as_str(), CoreBackend::Nx2.label()),
 ];
-const APPLET_MODES: &[Choice] = &[("0", "HLE"), ("1", "LLE"), ("2", "Disabled")];
-const CLOCK_MODES: &[Choice] = &[("0", "Normal"), ("1", "Boost"), ("2", "Overclock")];
-const UNSWIZZLE_LEVELS: &[Choice] = &[
-    ("0", "Very Low"),
-    ("1", "Low"),
-    ("2", "Normal"),
-    ("3", "Medium"),
-    ("4", "High"),
-];
+const APPLET_MODES: &[&str] = &["HLE", "LLE", "Disabled"];
+const CLOCK_MODES: &[&str] = &["Normal", "Boost", "Overclock"];
+const UNSWIZZLE_LEVELS: &[&str] = &["Very Low", "Low", "Normal", "Medium", "High"];
 
 const fn bool_info(
     section: &'static str,
@@ -297,7 +168,7 @@ const fn bool_info(
         section,
         key,
         label,
-        choices: BOOL_CHOICES,
+        choices: Choices::Keyed(BOOL_CHOICES),
         default: if default_on { 1 } else { 0 },
     }
 }
@@ -307,1063 +178,392 @@ const fn applet_info(key: &'static str, label: &'static str, default_lle: bool) 
         section: "LibraryApplet",
         key,
         label,
-        choices: APPLET_MODES,
+        choices: Choices::Indexed(APPLET_MODES),
         default: if default_lle { 1 } else { 0 },
     }
 }
 
-impl EmulatorSetting {
-    pub const ALL: &'static [Self] = &[
-        Self::CoreBackend,
-        Self::UseMultiCore,
-        Self::MemoryLayout,
-        Self::UseSpeedLimit,
-        Self::SpeedLimit,
-        Self::SlowSpeedLimit,
-        Self::TurboSpeedLimit,
-        Self::SyncCoreSpeed,
-        Self::UserProfile,
-        Self::ConsoleMode,
-        Self::Language,
-        Self::Region,
-        Self::TimeZone,
-        Self::CpuClock,
-        Self::GpuClock,
-        Self::CustomRtcEnabled,
-        Self::RngSeedEnabled,
-        Self::AirplaneMode,
-        Self::UseVirtualSd,
-        Self::ExtContentFromGameDirs,
-        Self::CpuBackend,
-        Self::CpuAccuracy,
-        Self::UseCustomCpuTicks,
-        Self::CpuTicks,
-        Self::Prefer3dVcache,
-        Self::CpuoptFastmem,
-        Self::CpuoptFastmemExclusives,
-        Self::CpuoptUnsafeHostMmu,
-        Self::CpuoptUnsafeUnfuseFma,
-        Self::CpuoptUnsafeReduceFpError,
-        Self::CpuoptUnsafeIgnoreStandardFpcr,
-        Self::CpuoptUnsafeInaccurateNan,
-        Self::CpuoptUnsafeFastmemCheck,
-        Self::CpuoptUnsafeIgnoreGlobalMonitor,
-        Self::CpuoptPageTables,
-        Self::CpuoptBlockLinking,
-        Self::CpuoptReturnStackBuffer,
-        Self::CpuoptFastDispatcher,
-        Self::CpuoptContextElimination,
-        Self::CpuoptConstProp,
-        Self::CpuoptMiscIr,
-        Self::CpuoptReduceMisalignChecks,
-        Self::CpuoptRecompileExclusives,
-        Self::CpuoptIgnoreMemoryAborts,
-        Self::Renderer,
-        Self::VulkanDevice,
-        Self::Resolution,
-        Self::Vsync,
-        Self::ScalingFilter,
-        Self::FsrSharpening,
-        Self::AntiAliasing,
-        Self::AspectRatio,
-        Self::FullscreenMode,
-        Self::GameDisplay,
-        Self::AsyncGpuEmulation,
-        Self::NvidiaDlss,
-        Self::NvidiaDlssQuality,
-        Self::PostShaderEnabled,
-        Self::FrameGen,
-        Self::FrameGenType,
-        Self::FrameGenMultiplier,
-        Self::FrameGenTargetRate,
-        Self::FrameGenFlowScaleAuto,
-        Self::FrameGenFlowScale,
-        Self::FrameGenQueueTarget,
-        Self::GpuAccuracy,
-        Self::DmaAccuracy,
-        Self::GpuFenceBehavior,
-        Self::VramUsageMode,
-        Self::NvdecEmulation,
-        Self::MaxAnisotropy,
-        Self::AccelerateAstc,
-        Self::AstcRecompression,
-        Self::FramePacingMode,
-        Self::UseDiskShaderCache,
-        Self::UseVulkanDriverPipelineCache,
-        Self::UseMeshShaders,
-        Self::PrivateDriverShaderCache,
-        Self::DriverShaderCacheSize,
-        Self::ColdHintMode,
-        Self::UseReactiveFlushing,
-        Self::BarrierFeedbackLoops,
-        Self::SyncMemoryOperations,
-        Self::ForceMaxClock,
-        Self::EnableComputePipelines,
-        Self::UseVideoFramerate,
-        Self::EnableBufferHistory,
-        Self::UseAsyncShaders,
-        Self::AsyncPresentation,
-        Self::SkipCpuInnerInvalidation,
-        Self::FixBloomEffects,
-        Self::EmulateBgr565,
-        Self::GpuUnswizzleEnabled,
-        Self::GpuUnswizzleTextureSize,
-        Self::GpuUnswizzleStreamSize,
-        Self::GpuUnswizzleChunkSize,
-        Self::DynaState,
-        Self::SampleShading,
-        Self::VertexInputDynamicState,
-        Self::Mkw30fps,
-        Self::MkwDynamicFps,
-        Self::Hyrule30fps,
-        Self::HyruleDynamicFps,
-        Self::AudioEngine,
-        Self::SoundMode,
-        Self::Volume,
-        Self::AudioMuted,
-        Self::CabinetAppletMode,
-        Self::ControllerAppletMode,
-        Self::DataEraseAppletMode,
-        Self::ErrorAppletMode,
-        Self::NetConnectAppletMode,
-        Self::PlayerSelectAppletMode,
-        Self::SwkbdAppletMode,
-        Self::MiiEditAppletMode,
-        Self::WebAppletMode,
-        Self::ShopAppletMode,
-        Self::PhotoViewerAppletMode,
-        Self::OfflineWebAppletMode,
-        Self::LoginShareAppletMode,
-        Self::WifiWebAuthAppletMode,
-        Self::MyPageAppletMode,
-        Self::EnableOverlay,
-        Self::HomeKey,
-        Self::HomeButton,
-        Self::VibrationEnabled,
-        Self::AccurateVibrations,
-        Self::MotionEnabled,
-        Self::ControllerNavigation,
-        Self::EnableJoyconDriver,
-        Self::EnableProconDriver,
-        Self::EnableSwitch2Driver,
-        Self::Switch2AutoPair,
-        Self::Switch2CombineJoycons,
-        Self::Switch2OpticalMouse,
-        Self::Switch2GyroMouseMode,
-        Self::Switch2GyroActivationMode,
-        Self::Switch2GyroSensitivity,
-        Self::Switch2MouseSensitivity,
-        Self::DisableWgiXinput,
-        Self::EnableRawInput,
-        Self::EnableUdpController,
-        Self::MouseEnabled,
-        Self::KeyboardEnabled,
-        Self::EmulateAnalogKeyboard,
-        Self::EnableRingController,
-        Self::EnableIrSensor,
-        Self::RandomAmiiboId,
-        Self::TasEnable,
-        Self::TasLoop,
-        Self::PauseTasOnLoad,
-        Self::TouchscreenEnabled,
-        Self::LogFlushLine,
-        Self::CensorUsername,
-        Self::UseGdbstub,
-        Self::EnableMcpServer,
-        Self::McpAllowWrites,
-        Self::DumpExefs,
-        Self::DumpNso,
-        Self::EnableFsAccessLog,
-        Self::QuestFlag,
-        Self::UseDevKeys,
-        Self::UseDebugAsserts,
-        Self::UseAutoStub,
-        Self::EnableAllControllers,
-        Self::PerformVulkanCheck,
-        Self::DisableWebApplet,
-        Self::DisableMacroJit,
-        Self::DisableMacroHle,
-        Self::RendererDebug,
-        Self::RendererShaderFeedback,
-        Self::EnableNsightAftermath,
-        Self::DisableShaderLoopSafetyChecks,
-        Self::EnableRenderdocHotkey,
-        Self::DisableBufferReorder,
-        Self::GpuLogLevel,
-        Self::GpuLogVulkanCalls,
-        Self::GpuLogShaderDumps,
-        Self::GpuLogMemoryTracking,
-        Self::GpuLogDriverDebug,
-        Self::RecordFrameTimes,
-    ];
-
-    pub fn label(self) -> &'static str {
-        self.info().label
-    }
-
-    pub fn choice_labels(self) -> impl ExactSizeIterator<Item = &'static str> {
-        self.info().choices.iter().map(|(_, label)| *label)
-    }
-
-    pub fn is_valid_code(self, code: &str) -> bool {
-        self.info().choices.iter().any(|(c, _)| *c == code)
-    }
-
-    fn info(self) -> SettingInfo {
-        match self {
-            // Emulation
-            Self::CoreBackend => SettingInfo {
-                section: "GPUI",
-                key: "core_backend",
-                label: "Core backend",
-                default: 0,
-                choices: CORE_BACKEND_CHOICES,
-            },
-            Self::UseMultiCore => bool_info("Core", "use_multi_core", "Multicore emulation", true),
-            Self::MemoryLayout => SettingInfo {
-                section: "Core",
-                key: "memory_layout_mode",
-                label: "Memory layout",
-                default: 0,
-                choices: &[
-                    ("0", "4 GB (Default)"),
-                    ("1", "6 GB"),
-                    ("2", "8 GB"),
-                    ("3", "10 GB"),
-                    ("4", "12 GB"),
-                ],
-            },
-            Self::UseSpeedLimit => bool_info("Core", "use_speed_limit", "Limit speed", true),
-            Self::SpeedLimit => SettingInfo {
-                section: "Core",
-                key: "speed_limit",
-                label: "Speed limit",
-                default: 3,
-                choices: &[
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                    ("125", "125%"),
-                    ("150", "150%"),
-                    ("200", "200%"),
-                    ("300", "300%"),
-                    ("400", "400%"),
-                ],
-            },
-            Self::SlowSpeedLimit => SettingInfo {
-                section: "Core",
-                key: "slow_speed_limit",
-                label: "Slow speed limit",
-                default: 2,
-                choices: &[
-                    ("10", "10%"),
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                ],
-            },
-            Self::TurboSpeedLimit => SettingInfo {
-                section: "Core",
-                key: "turbo_speed_limit",
-                label: "Turbo speed limit",
-                default: 2,
-                choices: &[
-                    ("125", "125%"),
-                    ("150", "150%"),
-                    ("200", "200%"),
-                    ("250", "250%"),
-                    ("300", "300%"),
-                    ("400", "400%"),
-                    ("500", "500%"),
-                ],
-            },
-            Self::SyncCoreSpeed => bool_info("Core", "sync_core_speed", "Sync core speed", false),
-            Self::UserProfile => SettingInfo {
-                section: "GPUI",
-                key: "user_profile",
-                label: "User profile",
-                default: 0,
-                choices: &[
-                    ("0", "Profile 1"),
-                    ("1", "Profile 2"),
-                    ("2", "Profile 3"),
-                    ("3", "Profile 4"),
-                    ("4", "Profile 5"),
-                    ("5", "Profile 6"),
-                    ("6", "Profile 7"),
-                    ("7", "Profile 8"),
-                ],
-            },
-
-            // System
-            Self::ConsoleMode => SettingInfo {
-                section: "System",
-                key: "use_docked_mode",
-                label: "Console mode",
-                default: 0,
-                choices: &[("0", "Handheld"), ("1", "Docked")],
-            },
-            Self::Language => SettingInfo {
-                section: "System",
-                key: "language_index",
-                label: "System language",
-                default: 1,
-                choices: &[
-                    ("0", "Japanese"),
-                    ("1", "English (US)"),
-                    ("2", "French"),
-                    ("3", "German"),
-                    ("4", "Italian"),
-                    ("5", "Spanish"),
-                    ("6", "Chinese"),
-                    ("7", "Korean"),
-                    ("8", "Dutch"),
-                    ("9", "Portuguese"),
-                    ("10", "Russian"),
-                    ("11", "Taiwanese"),
-                    ("12", "English (UK)"),
-                    ("13", "French (Canada)"),
-                    ("14", "Spanish (Latin America)"),
-                    ("15", "Chinese (Simplified)"),
-                    ("16", "Chinese (Traditional)"),
-                    ("17", "Portuguese (Brazil)"),
-                    ("18", "Polish"),
-                    ("19", "Thai"),
-                ],
-            },
-            Self::Region => SettingInfo {
-                section: "System",
-                key: "region_index",
-                label: "Region",
-                default: 1,
-                choices: &[
-                    ("0", "Japan"),
-                    ("1", "USA"),
-                    ("2", "Europe"),
-                    ("3", "Australia"),
-                    ("4", "China"),
-                    ("5", "Korea"),
-                    ("6", "Taiwan"),
-                ],
-            },
-            Self::TimeZone => SettingInfo {
-                section: "System",
-                key: "time_zone_index",
-                label: "Time zone",
-                default: 0,
-                choices: &[
-                    ("0", "Auto"),
-                    ("1", "Default (GMT)"),
-                    ("2", "CET"),
-                    ("3", "CST6CDT"),
-                    ("4", "Cuba"),
-                    ("5", "EET"),
-                    ("6", "Egypt"),
-                    ("7", "Eire"),
-                    ("8", "EST"),
-                    ("9", "EST5EDT"),
-                    ("10", "GB"),
-                    ("11", "GB-Eire"),
-                    ("12", "GMT"),
-                    ("13", "GMT+0"),
-                    ("14", "GMT-0"),
-                    ("15", "GMT0"),
-                    ("16", "Greenwich"),
-                    ("17", "Hongkong"),
-                    ("18", "HST"),
-                    ("19", "Iceland"),
-                    ("20", "Iran"),
-                    ("21", "Israel"),
-                    ("22", "Jamaica"),
-                    ("23", "Japan"),
-                    ("24", "Kwajalein"),
-                    ("25", "Libya"),
-                    ("26", "MET"),
-                    ("27", "MST"),
-                    ("28", "MST7MDT"),
-                    ("29", "Navajo"),
-                    ("30", "NZ"),
-                    ("31", "NZ-CHAT"),
-                    ("32", "Poland"),
-                    ("33", "Portugal"),
-                    ("34", "PRC"),
-                    ("35", "PST8PDT"),
-                    ("36", "ROC"),
-                    ("37", "ROK"),
-                    ("38", "Singapore"),
-                    ("39", "Turkey"),
-                    ("40", "UCT"),
-                    ("41", "Universal"),
-                    ("42", "UTC"),
-                    ("43", "W-SU"),
-                    ("44", "WET"),
-                    ("45", "Zulu"),
-                ],
-            },
-            Self::CpuClock => SettingInfo {
-                section: "System",
-                key: "fast_cpu_time",
-                label: "CPU clock",
-                default: 0,
-                choices: CLOCK_MODES,
-            },
-            Self::GpuClock => SettingInfo {
-                section: "System",
-                key: "fast_gpu_time",
-                label: "GPU clock",
-                default: 1,
-                choices: CLOCK_MODES,
-            },
-            Self::CustomRtcEnabled => bool_info("System", "custom_rtc_enabled", "Custom RTC", false),
-            Self::RngSeedEnabled => bool_info("System", "rng_seed_enabled", "Custom RNG seed", false),
-            Self::AirplaneMode => bool_info("Services", "airplane_mode", "Airplane mode", true),
-            Self::UseVirtualSd => bool_info("Data%20Storage", "use_virtual_sd", "Virtual SD card", true),
-            Self::ExtContentFromGameDirs => bool_info(
-                "Data%20Storage",
-                "ext_content_from_game_dirs",
-                "Load updates/DLC from game folders",
-                true,
-            ),
-
-            // CPU
-            Self::CpuBackend => SettingInfo {
-                section: "Cpu",
-                key: "cpu_backend",
-                label: "CPU backend",
-                default: 0,
-                choices: &[("0", "Dynarmic"), ("1", "NCE")],
-            },
-            Self::CpuAccuracy => SettingInfo {
-                section: "Cpu",
-                key: "cpu_accuracy",
-                label: "CPU accuracy",
-                default: 0,
-                choices: &[
-                    ("0", "Auto"),
-                    ("1", "Accurate"),
-                    ("2", "Unsafe"),
-                    ("3", "Paranoid"),
-                    ("4", "Debugging"),
-                ],
-            },
-            Self::UseCustomCpuTicks => bool_info("Cpu", "use_custom_cpu_ticks", "Custom CPU ticks", false),
-            Self::CpuTicks => SettingInfo {
-                section: "Cpu",
-                key: "cpu_ticks",
-                label: "CPU ticks",
-                default: 3,
-                choices: &[
-                    ("77", "77"),
-                    ("5000", "5000"),
-                    ("10000", "10000"),
-                    ("16000", "16000"),
-                    ("24000", "24000"),
-                    ("32000", "32000"),
-                    ("48000", "48000"),
-                    ("65535", "65535"),
-                ],
-            },
-            Self::Prefer3dVcache => bool_info("Cpu", "prefer_3d_vcache", "Prefer 3D V-Cache cores", true),
-            Self::CpuoptFastmem => bool_info("Cpu", "cpuopt_fastmem", "Enable fastmem", true),
-            Self::CpuoptFastmemExclusives => bool_info("Cpu", "cpuopt_fastmem_exclusives", "Fastmem exclusives", true),
-            Self::CpuoptUnsafeHostMmu => bool_info("Cpu", "cpuopt_unsafe_host_mmu", "Unsafe host MMU", true),
-            Self::CpuoptUnsafeUnfuseFma => bool_info("Cpu", "cpuopt_unsafe_unfuse_fma", "Unsafe unfuse FMA", true),
-            Self::CpuoptUnsafeReduceFpError => bool_info("Cpu", "cpuopt_unsafe_reduce_fp_error", "Unsafe reduce FP error", true),
-            Self::CpuoptUnsafeIgnoreStandardFpcr => bool_info("Cpu", "cpuopt_unsafe_ignore_standard_fpcr", "Unsafe ignore FPCR", true),
-            Self::CpuoptUnsafeInaccurateNan => bool_info("Cpu", "cpuopt_unsafe_inaccurate_nan", "Unsafe inaccurate NaN", true),
-            Self::CpuoptUnsafeFastmemCheck => bool_info("Cpu", "cpuopt_unsafe_fastmem_check", "Unsafe skip fastmem check", true),
-            Self::CpuoptUnsafeIgnoreGlobalMonitor => bool_info("Cpu", "cpuopt_unsafe_ignore_global_monitor", "Unsafe ignore global monitor", true),
-            Self::CpuoptPageTables => bool_info("Cpu", "cpuopt_page_tables", "CPU opt: page tables", true),
-            Self::CpuoptBlockLinking => bool_info("Cpu", "cpuopt_block_linking", "CPU opt: block linking", true),
-            Self::CpuoptReturnStackBuffer => bool_info("Cpu", "cpuopt_return_stack_buffer", "CPU opt: return stack buffer", true),
-            Self::CpuoptFastDispatcher => bool_info("Cpu", "cpuopt_fast_dispatcher", "CPU opt: fast dispatcher", true),
-            Self::CpuoptContextElimination => bool_info("Cpu", "cpuopt_context_elimination", "CPU opt: context elimination", true),
-            Self::CpuoptConstProp => bool_info("Cpu", "cpuopt_const_prop", "CPU opt: constant propagation", true),
-            Self::CpuoptMiscIr => bool_info("Cpu", "cpuopt_misc_ir", "CPU opt: misc IR", true),
-            Self::CpuoptReduceMisalignChecks => bool_info("Cpu", "cpuopt_reduce_misalign_checks", "CPU opt: reduce misalign checks", true),
-            Self::CpuoptRecompileExclusives => bool_info("Cpu", "cpuopt_recompile_exclusives", "CPU opt: recompile exclusives", true),
-            Self::CpuoptIgnoreMemoryAborts => bool_info("Cpu", "cpuopt_ignore_memory_aborts", "CPU opt: ignore memory aborts", true),
-
-            // Graphics
-            Self::Renderer => SettingInfo {
-                section: "Renderer",
-                key: "backend",
-                label: "Renderer",
-                default: 0,
-                choices: &[
-                    ("1", "Vulkan"),
-                    ("0", "OpenGL"),
-                    ("3", "OpenGL (GLASM)"),
-                    ("4", "OpenGL (SPIR-V)"),
-                    ("2", "Null"),
-                ],
-            },
-            Self::VulkanDevice => SettingInfo {
-                section: "Renderer",
-                key: "vulkan_device",
-                label: "Vulkan device",
-                default: 0,
-                choices: &[
-                    ("0", "Device 0"),
-                    ("1", "Device 1"),
-                    ("2", "Device 2"),
-                    ("3", "Device 3"),
-                ],
-            },
-            Self::Resolution => SettingInfo {
-                section: "Renderer",
-                key: "resolution_setup",
-                label: "Resolution scale",
-                default: 3,
-                choices: &[
-                    ("0", "0.25×"),
-                    ("1", "0.5×"),
-                    ("2", "0.75×"),
-                    ("3", "1×"),
-                    ("4", "1.25×"),
-                    ("5", "1.5×"),
-                    ("6", "2×"),
-                    ("7", "3×"),
-                    ("8", "4×"),
-                    ("9", "5×"),
-                    ("10", "6×"),
-                    ("11", "7×"),
-                    ("12", "8×"),
-                ],
-            },
-            Self::Vsync => SettingInfo {
-                section: "Renderer",
-                key: "use_vsync",
-                label: "VSync",
-                default: 2,
-                choices: &[
-                    ("0", "Off"),
-                    ("1", "Mailbox"),
-                    ("2", "On"),
-                    ("3", "Adaptive"),
-                ],
-            },
-            Self::ScalingFilter => SettingInfo {
-                section: "Renderer",
-                key: "scaling_filter",
-                label: "Window adapting filter",
-                default: 5,
-                choices: &[
-                    ("0", "Nearest Neighbor"),
-                    ("1", "Bilinear"),
-                    ("2", "Bicubic"),
-                    ("3", "Gaussian"),
-                    ("4", "Lanczos"),
-                    ("5", "ScaleForce"),
-                    ("6", "FSR 1.0"),
-                    ("7", "Area"),
-                    ("8", "Zero-Tangent"),
-                    ("9", "B-Spline"),
-                    ("10", "Mitchell"),
-                    ("11", "Spline-1"),
-                    ("12", "MMPX"),
-                    ("13", "SGSR"),
-                    ("14", "SGSR Edge"),
-                    ("15", "FSR 3"),
-                ],
-            },
-            Self::FsrSharpening => SettingInfo {
-                section: "Renderer",
-                key: "fsr_sharpening_slider",
-                label: "FSR sharpness",
-                default: 2,
-                choices: &[
-                    ("0", "0%"),
-                    ("10", "10%"),
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                    ("125", "125%"),
-                    ("150", "150%"),
-                    ("175", "175%"),
-                    ("200", "200%"),
-                ],
-            },
-            Self::AntiAliasing => SettingInfo {
-                section: "Renderer",
-                key: "anti_aliasing",
-                label: "Anti-aliasing",
-                default: 1,
-                choices: &[("0", "None"), ("1", "FXAA"), ("2", "SMAA")],
-            },
-            Self::AspectRatio => SettingInfo {
-                section: "Renderer",
-                key: "aspect_ratio",
-                label: "Aspect ratio",
-                default: 0,
-                choices: &[
-                    ("0", "16:9"),
-                    ("1", "4:3"),
-                    ("2", "21:9"),
-                    ("3", "16:10"),
-                    ("4", "Stretch"),
-                ],
-            },
-            Self::FullscreenMode => SettingInfo {
-                section: "Renderer",
-                key: "fullscreen_mode",
-                label: "Fullscreen mode",
-                default: if cfg!(windows) { 0 } else { 1 },
-                choices: &[("0", "Borderless"), ("1", "Exclusive")],
-            },
-            Self::GameDisplay => SettingInfo {
-                section: "GPUI",
-                key: "game_fullscreen",
-                label: "Game display",
-                default: 0,
-                choices: &[("false", "Windowed"), ("true", "Fullscreen")],
-            },
-            Self::AsyncGpuEmulation => bool_info("Renderer", "use_asynchronous_gpu_emulation", "Asynchronous GPU", true),
-            Self::NvidiaDlss => bool_info("Renderer", "nvidia_dlss", "NVIDIA DLSS", false),
-            Self::NvidiaDlssQuality => SettingInfo {
-                section: "Renderer",
-                key: "nvidia_dlss_quality",
-                label: "DLSS quality",
-                default: 2,
-                choices: &[
-                    ("0", "Performance"),
-                    ("1", "Balanced"),
-                    ("2", "Quality"),
-                    ("3", "DLAA"),
-                ],
-            },
-            Self::PostShaderEnabled => bool_info("Renderer", "post_shader_enabled", "Post-processing shader", true),
-            Self::FrameGen => bool_info("Renderer", "frame_gen", "Frame generation", false),
-            Self::FrameGenType => SettingInfo {
-                section: "Renderer",
-                key: "frame_gen_type",
-                label: "Frame gen backend",
-                default: 1,
-                choices: &[("0", "LSFG"), ("1", "FSR 3")],
-            },
-            Self::FrameGenMultiplier => SettingInfo {
-                section: "Renderer",
-                key: "frame_gen_multiplier",
-                label: "Frame gen multiplier",
-                default: 0,
-                choices: &[("2", "2×"), ("3", "3×"), ("4", "4×")],
-            },
-            Self::FrameGenTargetRate => SettingInfo {
-                section: "Renderer",
-                key: "frame_gen_target_rate",
-                label: "Frame gen target FPS",
-                default: 0,
-                choices: &[
-                    ("0", "Auto"),
-                    ("60", "60 FPS"),
-                    ("90", "90 FPS"),
-                    ("120", "120 FPS"),
-                    ("144", "144 FPS"),
-                    ("165", "165 FPS"),
-                    ("240", "240 FPS"),
-                ],
-            },
-            Self::FrameGenFlowScaleAuto => bool_info("Renderer", "frame_gen_flow_scale_auto", "Frame gen auto flow scale", true),
-            Self::FrameGenFlowScale => SettingInfo {
-                section: "Renderer",
-                key: "frame_gen_flow_scale",
-                label: "Frame gen flow scale",
-                default: 2,
-                choices: &[
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                ],
-            },
-            Self::FrameGenQueueTarget => SettingInfo {
-                section: "Renderer",
-                key: "frame_gen_queue_target",
-                label: "Frame gen queue target",
-                default: 0,
-                choices: &[("0", "0"), ("1", "1"), ("2", "2")],
-            },
-
-            // Graphics (Advanced)
-            Self::GpuAccuracy => SettingInfo {
-                section: "Renderer",
-                key: "gpu_accuracy",
-                label: "GPU accuracy",
-                default: 0,
-                choices: &[("0", "Low"), ("1", "High")],
-            },
-            Self::DmaAccuracy => SettingInfo {
-                section: "Renderer",
-                key: "dma_accuracy",
-                label: "DMA accuracy",
-                default: 0,
-                choices: &[("0", "Default"), ("1", "Unsafe"), ("2", "Safe")],
-            },
-            Self::GpuFenceBehavior => SettingInfo {
-                section: "Renderer",
-                key: "gpu_fence_behavior",
-                label: "GPU fence behavior",
-                default: 0,
-                choices: &[
-                    ("0", "Default"),
-                    ("1", "Immediate"),
-                    ("2", "Balanced"),
-                    ("3", "Accurate"),
-                ],
-            },
-            Self::VramUsageMode => SettingInfo {
-                section: "Renderer",
-                key: "vram_usage_mode",
-                label: "VRAM usage mode",
-                default: 0,
-                choices: &[("0", "Conservative"), ("1", "Aggressive")],
-            },
-            Self::NvdecEmulation => SettingInfo {
-                section: "Renderer",
-                key: "nvdec_emulation",
-                label: "NVDEC video decoding",
-                default: 1,
-                choices: &[("0", "Off"), ("1", "CPU"), ("2", "GPU")],
-            },
-            Self::MaxAnisotropy => SettingInfo {
-                section: "Renderer",
-                key: "max_anisotropy",
-                label: "Anisotropic filtering",
-                default: 0,
-                choices: &[
-                    ("0", "Automatic"),
-                    ("1", "Default"),
-                    ("2", "2×"),
-                    ("3", "4×"),
-                    ("4", "8×"),
-                    ("5", "16×"),
-                ],
-            },
-            Self::AccelerateAstc => SettingInfo {
-                section: "Renderer",
-                key: "accelerate_astc",
-                label: "ASTC decoding",
-                default: 1,
-                choices: &[("0", "CPU"), ("1", "GPU"), ("2", "CPU Async")],
-            },
-            Self::AstcRecompression => SettingInfo {
-                section: "Renderer",
-                key: "astc_recompression",
-                label: "ASTC recompression",
-                default: 2,
-                choices: &[("0", "Uncompressed"), ("1", "BC1"), ("2", "BC3")],
-            },
-            Self::FramePacingMode => SettingInfo {
-                section: "Renderer",
-                key: "frame_pacing_mode",
-                label: "Frame pacing",
-                default: 0,
-                choices: &[
-                    ("0", "Auto"),
-                    ("1", "30 FPS"),
-                    ("2", "60 FPS"),
-                    ("3", "90 FPS"),
-                    ("4", "120 FPS"),
-                ],
-            },
-            Self::UseDiskShaderCache => bool_info("Renderer", "use_disk_shader_cache", "Disk pipeline cache", true),
-            Self::UseVulkanDriverPipelineCache => bool_info("Renderer", "use_vulkan_driver_pipeline_cache", "Vulkan driver pipeline cache", true),
-            Self::UseMeshShaders => bool_info("Renderer", "use_mesh_shaders", "Mesh shaders (VK_EXT_mesh_shader)", true),
-            Self::PrivateDriverShaderCache => bool_info("Renderer", "private_driver_shader_cache", "Private driver shader cache", true),
-            Self::DriverShaderCacheSize => SettingInfo {
-                section: "Renderer",
-                key: "driver_shader_cache_size",
-                label: "Driver shader cache limit",
-                default: 3,
-                choices: &[
-                    ("1", "1 GiB"),
-                    ("2", "2 GiB"),
-                    ("5", "5 GiB"),
-                    ("10", "10 GiB"),
-                    ("20", "20 GiB"),
-                    ("50", "50 GiB"),
-                    ("100", "100 GiB"),
-                ],
-            },
-            Self::ColdHintMode => SettingInfo {
-                section: "Renderer",
-                key: "cold_hint_mode",
-                label: "Cold memory paging",
-                default: 0,
-                choices: &[("0", "Off"), ("1", "When RAM is low"), ("2", "Always")],
-            },
-            Self::UseReactiveFlushing => bool_info("Renderer", "use_reactive_flushing", "Reactive flushing", true),
-            Self::BarrierFeedbackLoops => bool_info("Renderer", "barrier_feedback_loops", "Barrier feedback loops", true),
-            Self::SyncMemoryOperations => bool_info("Renderer", "sync_memory_operations", "Sync memory operations", false),
-            Self::ForceMaxClock => bool_info("Renderer", "force_max_clock", "Force maximum clocks", false),
-            Self::EnableComputePipelines => bool_info("Renderer", "enable_compute_pipelines", "Asynchronous compute", false),
-            Self::UseVideoFramerate => bool_info("Renderer", "use_video_framerate", "Use video framerate", false),
-            Self::EnableBufferHistory => bool_info("Renderer", "enable_buffer_history", "Enable buffer history", false),
-            Self::UseAsyncShaders => bool_info("Renderer", "use_asynchronous_shaders", "Asynchronous shader building", true),
-            Self::AsyncPresentation => bool_info("Renderer", "async_presentation", "Asynchronous presentation", true),
-            Self::SkipCpuInnerInvalidation => bool_info("Renderer", "skip_cpu_inner_invalidation", "Skip CPU inner invalidation", false),
-            Self::FixBloomEffects => bool_info("Renderer", "fix_bloom_effects", "Fix bloom effects", false),
-            Self::EmulateBgr565 => bool_info("Renderer", "emulate_bgr565", "Emulate BGR565", false),
-            Self::GpuUnswizzleEnabled => bool_info("Renderer", "gpu_unswizzle_enabled", "GPU texture unswizzling", false),
-            Self::GpuUnswizzleTextureSize => SettingInfo {
-                section: "Renderer",
-                key: "gpu_unswizzle_texture_size",
-                label: "Unswizzle texture size",
-                default: 3,
-                choices: &[
-                    ("0", "Very Small"),
-                    ("1", "Small"),
-                    ("2", "Normal"),
-                    ("3", "Large"),
-                    ("4", "Very Large"),
-                ],
-            },
-            Self::GpuUnswizzleStreamSize => SettingInfo {
-                section: "Renderer",
-                key: "gpu_unswizzle_stream_size",
-                label: "Unswizzle stream size",
-                default: 3,
-                choices: UNSWIZZLE_LEVELS,
-            },
-            Self::GpuUnswizzleChunkSize => SettingInfo {
-                section: "Renderer",
-                key: "gpu_unswizzle_chunk_size",
-                label: "Unswizzle chunk size",
-                default: 3,
-                choices: UNSWIZZLE_LEVELS,
-            },
-            Self::DynaState => SettingInfo {
-                section: "Renderer",
-                key: "dyna_state",
-                label: "Extended dynamic state",
-                default: 2,
-                choices: &[
-                    ("0", "Disabled"),
-                    ("1", "EDS1"),
-                    ("2", "EDS2"),
-                    ("3", "EDS3"),
-                ],
-            },
-            Self::SampleShading => SettingInfo {
-                section: "Renderer",
-                key: "sample_shading_fraction",
-                label: "Sample shading",
-                default: 0,
-                choices: &[
-                    ("0", "0%"),
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                ],
-            },
-            Self::VertexInputDynamicState => bool_info("Renderer", "vertex_input_dynamic_state", "Vertex input dynamic state", true),
-            Self::Mkw30fps => bool_info("Renderer", "mkw_30fps", "Mario Kart World 30 FPS", false),
-            Self::MkwDynamicFps => bool_info("Renderer", "mkw_dynamic_fps", "Mario Kart World dynamic FPS", false),
-            Self::Hyrule30fps => bool_info("Renderer", "hyrule_30fps", "Hyrule Warriors 30 FPS", false),
-            Self::HyruleDynamicFps => bool_info("Renderer", "hyrule_dynamic_fps", "Hyrule Warriors dynamic FPS", false),
-
-            // Audio
-            Self::AudioEngine => SettingInfo {
-                section: "Audio",
-                key: "output_engine",
-                label: "Audio output engine",
-                default: 0,
-                choices: &[
-                    ("0", "Auto"),
-                    ("1", "Cubeb"),
-                    ("2", "SDL3"),
-                    ("3", "Null"),
-                ],
-            },
-            Self::SoundMode => SettingInfo {
-                section: "System",
-                key: "sound_index",
-                label: "Sound mode",
-                default: 1,
-                choices: &[("0", "Mono"), ("1", "Stereo"), ("2", "Surround")],
-            },
-            Self::Volume => SettingInfo {
-                section: "Audio",
-                key: "volume",
-                label: "Volume",
-                default: 4,
-                choices: &[
-                    ("0", "0%"),
-                    ("25", "25%"),
-                    ("50", "50%"),
-                    ("75", "75%"),
-                    ("100", "100%"),
-                    ("125", "125%"),
-                    ("150", "150%"),
-                    ("175", "175%"),
-                    ("200", "200%"),
-                ],
-            },
-            Self::AudioMuted => bool_info("Audio", "audio_muted", "Mute audio", false),
-
-            // Applets
-            Self::CabinetAppletMode => applet_info("cabinet_applet_mode", "Amiibo / Cabinet applet", true),
-            Self::ControllerAppletMode => applet_info("controller_applet_mode", "Controller applet", false),
-            Self::DataEraseAppletMode => applet_info("data_erase_applet_mode", "Data erase applet", false),
-            Self::ErrorAppletMode => applet_info("error_applet_mode", "Error applet", true),
-            Self::NetConnectAppletMode => applet_info("net_connect_applet_mode", "Network connect applet", true),
-            Self::PlayerSelectAppletMode => applet_info("player_select_applet_mode", "Player select applet", true),
-            Self::SwkbdAppletMode => applet_info("swkbd_applet_mode", "Software keyboard applet", false),
-            Self::MiiEditAppletMode => applet_info("mii_edit_applet_mode", "Mii editor applet", true),
-            Self::WebAppletMode => applet_info("web_applet_mode", "Web applet", false),
-            Self::ShopAppletMode => applet_info("shop_applet_mode", "Shop applet", false),
-            Self::PhotoViewerAppletMode => applet_info("photo_viewer_applet_mode", "Photo viewer applet", true),
-            Self::OfflineWebAppletMode => applet_info("offline_web_applet_mode", "Offline web applet", true),
-            Self::LoginShareAppletMode => applet_info("login_share_applet_mode", "Login share applet", false),
-            Self::WifiWebAuthAppletMode => applet_info("wifi_web_auth_applet_mode", "Wi-Fi web auth applet", false),
-            Self::MyPageAppletMode => applet_info("my_page_applet_mode", "My Page applet", true),
-            Self::EnableOverlay => bool_info("LibraryApplet", "enable_overlay", "Enable applet overlay", false),
-
-            // Controllers
-            Self::HomeKey => SettingInfo {
-                section: "GPUI",
-                key: "home_key",
-                label: "Home key (keyboard)",
-                default: 0,
-                choices: &[
-                    ("F10", "F10"),
-                    ("F9", "F9"),
-                    ("F8", "F8"),
-                    ("Home", "Home"),
-                    ("Pause", "Pause"),
-                ],
-            },
-            Self::HomeButton => SettingInfo {
-                section: "GPUI",
-                key: "home_button",
-                label: "Home button (controller)",
-                default: 0,
-                choices: &[
-                    ("guide", "Home / Guide"),
-                    ("back", "Back / Select"),
-                    ("start", "Start / Plus"),
-                    ("leftstick", "Left Stick Click"),
-                    ("rightstick", "Right Stick Click"),
-                    ("misc1", "Capture / Misc"),
-                ],
-            },
-            Self::VibrationEnabled => bool_info("Controls", "vibration_enabled", "Vibration", true),
-            Self::AccurateVibrations => bool_info("Controls", "enable_accurate_vibrations", "Accurate HD rumble", false),
-            Self::MotionEnabled => bool_info("Controls", "motion_enabled", "Motion controls", true),
-            Self::ControllerNavigation => bool_info("Controls", "controller_navigation", "Controller UI navigation", true),
-            Self::EnableJoyconDriver => bool_info("Controls", "enable_joycon_driver", "Direct Joy-Con driver", true),
-            Self::EnableProconDriver => bool_info("Controls", "enable_procon_driver", "Direct Pro Controller driver", false),
-            Self::EnableSwitch2Driver => bool_info("Controls", "enable_switch2_driver", "Switch 2 controller driver", true),
-            Self::Switch2AutoPair => bool_info("Controls", "switch2_auto_pair", "Switch 2 auto-pair", true),
-            Self::Switch2CombineJoycons => bool_info("Controls", "switch2_combine_joycons", "Switch 2 combine Joy-Cons", true),
-            Self::Switch2OpticalMouse => bool_info("Controls", "switch2_optical_mouse", "Switch 2 optical mouse", true),
-            Self::Switch2GyroMouseMode => SettingInfo {
-                section: "Controls",
-                key: "switch2_gyro_mouse_mode",
-                label: "Switch 2 gyro mouse",
-                default: 0,
-                choices: &[("0", "Off"), ("1", "Yaw"), ("2", "Roll")],
-            },
-            Self::Switch2GyroActivationMode => SettingInfo {
-                section: "Controls",
-                key: "switch2_gyro_activation_mode",
-                label: "Switch 2 gyro activation",
-                default: 0,
-                choices: &[("0", "Hold"), ("1", "Toggle")],
-            },
-            Self::Switch2GyroSensitivity => SettingInfo {
-                section: "Controls",
-                key: "switch2_gyro_sensitivity",
-                label: "Switch 2 gyro sensitivity",
-                default: 3,
-                choices: &[
-                    ("10", "10"),
-                    ("20", "20"),
-                    ("30", "30"),
-                    ("40", "40"),
-                    ("50", "50"),
-                    ("75", "75"),
-                    ("100", "100"),
-                    ("150", "150"),
-                    ("200", "200"),
-                ],
-            },
-            Self::Switch2MouseSensitivity => SettingInfo {
-                section: "Controls",
-                key: "switch2_mouse_sensitivity",
-                label: "Switch 2 mouse sensitivity",
-                default: 2,
-                choices: &[
-                    ("10", "10"),
-                    ("25", "25"),
-                    ("50", "50"),
-                    ("75", "75"),
-                    ("100", "100"),
-                    ("150", "150"),
-                    ("200", "200"),
-                ],
-            },
-            Self::DisableWgiXinput => bool_info("Controls", "disable_wgi_xinput", "Disable WGI XInput", false),
-            Self::EnableRawInput => bool_info("Controls", "enable_raw_input", "Enable raw input", false),
-            Self::EnableUdpController => bool_info("Controls", "enable_udp_controller", "Enable UDP motion server", false),
-            Self::MouseEnabled => bool_info("Controls", "mouse_enabled", "Emulate mouse", false),
-            Self::KeyboardEnabled => bool_info("Controls", "keyboard_enabled", "Emulate keyboard", false),
-            Self::EmulateAnalogKeyboard => bool_info("Controls", "emulate_analog_keyboard", "Analog keyboard", false),
-            Self::EnableRingController => bool_info("Controls", "enable_ring_controller", "Ring-Con controller", true),
-            Self::EnableIrSensor => bool_info("Controls", "enable_ir_sensor", "Joy-Con IR sensor", false),
-            Self::RandomAmiiboId => bool_info("Controls", "random_amiibo_id", "Randomize Amiibo ID", false),
-            Self::TasEnable => bool_info("Controls", "tas_enable", "Enable TAS", false),
-            Self::TasLoop => bool_info("Controls", "tas_loop", "Loop TAS script", false),
-            Self::PauseTasOnLoad => bool_info("Controls", "pause_tas_on_load", "Pause TAS on load", true),
-            Self::TouchscreenEnabled => bool_info("Controls", "touchscreen_enabled", "Touchscreen input", true),
-
-            // Debug
-            Self::LogFlushLine => bool_info("Miscellaneous", "flush_line", "Flush log on every line", false),
-            Self::CensorUsername => bool_info("Miscellaneous", "censor_username", "Censor username in logs", true),
-            Self::UseGdbstub => bool_info("Debugging", "use_gdbstub", "Enable GDB stub", false),
-            Self::EnableMcpServer => bool_info("Debugging", "enable_mcp_server", "Enable MCP server", false),
-            Self::McpAllowWrites => bool_info("Debugging", "mcp_allow_writes", "MCP allow writes", false),
-            Self::DumpExefs => bool_info("Debugging", "dump_exefs", "Dump ExeFS", false),
-            Self::DumpNso => bool_info("Debugging", "dump_nso", "Dump NSO modules", false),
-            Self::EnableFsAccessLog => bool_info("Debugging", "enable_fs_access_log", "Log filesystem access", false),
-            Self::QuestFlag => bool_info("Debugging", "quest_flag", "Kiosk / Quest flag", false),
-            Self::UseDevKeys => bool_info("Debugging", "use_dev_keys", "Use dev keys", false),
-            Self::UseDebugAsserts => bool_info("Debugging", "use_debug_asserts", "Enable debug assertions", false),
-            Self::UseAutoStub => bool_info("Debugging", "use_auto_stub", "Auto-stub unimplemented services", false),
-            Self::EnableAllControllers => bool_info("Debugging", "enable_all_controllers", "Enable all controller types", false),
-            Self::PerformVulkanCheck => bool_info("Debugging", "perform_vulkan_check", "Vulkan startup check", true),
-            Self::DisableWebApplet => bool_info("Debugging", "disable_web_applet", "Disable web applet", true),
-            Self::DisableMacroJit => bool_info("Debugging", "disable_macro_jit", "Disable GPU macro JIT", false),
-            Self::DisableMacroHle => bool_info("Debugging", "disable_macro_hle", "Disable GPU macro HLE", false),
-            Self::RendererDebug => bool_info("Renderer", "debug", "GPU debug validation", false),
-            Self::RendererShaderFeedback => bool_info("Renderer", "shader_feedback", "Shader feedback", false),
-            Self::EnableNsightAftermath => bool_info("Renderer", "nsight_aftermath", "NVIDIA Nsight Aftermath", false),
-            Self::DisableShaderLoopSafetyChecks => bool_info("Renderer", "disable_shader_loop_safety_checks", "Disable shader loop safety checks", false),
-            Self::EnableRenderdocHotkey => bool_info("Renderer", "renderdoc_hotkey", "RenderDoc capture hotkey", false),
-            Self::DisableBufferReorder => bool_info("Renderer", "disable_buffer_reorder", "Disable buffer reorder", false),
-            Self::GpuLogLevel => SettingInfo {
-                section: "Debugging",
-                key: "gpu_log_level",
-                label: "GPU log level",
-                default: 0,
-                choices: &[
-                    ("0", "Off"),
-                    ("1", "Errors"),
-                    ("2", "Standard"),
-                    ("3", "Verbose"),
-                    ("4", "All"),
-                ],
-            },
-            Self::GpuLogVulkanCalls => bool_info("Debugging", "gpu_log_vulkan_calls", "GPU log: Vulkan calls", true),
-            Self::GpuLogShaderDumps => bool_info("Debugging", "gpu_log_shader_dumps", "GPU log: shader dumps", false),
-            Self::GpuLogMemoryTracking => bool_info("Debugging", "gpu_log_memory_tracking", "GPU log: memory tracking", true),
-            Self::GpuLogDriverDebug => bool_info("Debugging", "gpu_log_driver_debug", "GPU log: driver debug", true),
-            Self::RecordFrameTimes => bool_info("Debugging", "record_frame_times", "Record frame times", false),
+macro_rules! define_settings {
+    (
+        $(
+            group $group:ident {
+                $( $(#[$attr:ident])? $variant:ident => $kind:ident ( $($args:tt)* ) ),* $(,)?
+            }
+        )*
+    ) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Ord, PartialEq, PartialOrd, Eq, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum EmulatorSetting {
+            $( $($variant),* ),*
         }
+
+        impl EmulatorSetting {
+            pub const ALL: &'static [Self] = &[
+                $( $(Self::$variant),* ),*
+            ];
+
+            $(
+                pub const $group: &'static [Self] = define_settings!(@cat_slice [] $( $(#[$attr])? $variant )*);
+            )*
+
+            pub fn label(self) -> &'static str {
+                self.info().label
+            }
+
+            pub fn choice_labels(self) -> impl ExactSizeIterator<Item = &'static str> {
+                self.info().choices.labels()
+            }
+
+            pub fn is_valid_code(self, code: &str) -> bool {
+                self.info().choices.contains_code(code)
+            }
+
+            fn info(self) -> SettingInfo {
+                match self {
+                    $(
+                        $(
+                            Self::$variant => define_settings!(@info $kind ( $($args)* )),
+                        )*
+                    )*
+                }
+            }
+        }
+    };
+    (@cat_slice [$($acc:expr),*]) => {
+        &[ $($acc),* ]
+    };
+    (@cat_slice [$($acc:expr),*] #[no_category] $variant:ident $($rest:tt)*) => {
+        define_settings!(@cat_slice [$($acc),*] $($rest)*)
+    };
+    (@cat_slice [$($acc:expr),*] $variant:ident $($rest:tt)*) => {
+        define_settings!(@cat_slice [$($acc,)* Self::$variant] $($rest)*)
+    };
+    (@info bool ($section:expr, $key:expr, $label:expr, $default_on:expr)) => {
+        bool_info($section, $key, $label, $default_on)
+    };
+    (@info applet ($key:expr, $label:expr, $default_lle:expr)) => {
+        applet_info($key, $label, $default_lle)
+    };
+    (@info indexed ($section:expr, $key:expr, $label:expr, $default:expr, $choices:expr)) => {
+        SettingInfo {
+            section: $section,
+            key: $key,
+            label: $label,
+            choices: Choices::Indexed($choices),
+            default: $default,
+        }
+    };
+    (@info keyed ($section:expr, $key:expr, $label:expr, $default:expr, $choices:expr)) => {
+        SettingInfo {
+            section: $section,
+            key: $key,
+            label: $label,
+            choices: Choices::Keyed($choices),
+            default: $default,
+        }
+    };
+}
+
+define_settings! {
+    group EMULATION_SETTINGS {
+        #[no_category]
+        CoreBackend => keyed("GPUI", "core_backend", "Core backend", 0, CORE_BACKEND_CHOICES),
+        UseMultiCore => bool("Core", "use_multi_core", "Multicore emulation", true),
+        MemoryLayout => indexed("Core", "memory_layout_mode", "Memory layout", 0, &["4 GB (Default)", "6 GB", "8 GB", "10 GB", "12 GB"]),
+        UseSpeedLimit => bool("Core", "use_speed_limit", "Limit speed", true),
+        SpeedLimit => keyed("Core", "speed_limit", "Speed limit", 3, &[
+            ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"),
+            ("125", "125%"), ("150", "150%"), ("200", "200%"), ("300", "300%"), ("400", "400%"),
+        ]),
+        SlowSpeedLimit => keyed("Core", "slow_speed_limit", "Slow speed limit", 2, &[
+            ("10", "10%"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"),
+        ]),
+        TurboSpeedLimit => keyed("Core", "turbo_speed_limit", "Turbo speed limit", 2, &[
+            ("125", "125%"), ("150", "150%"), ("200", "200%"), ("250", "250%"),
+            ("300", "300%"), ("400", "400%"), ("500", "500%"),
+        ]),
+        SyncCoreSpeed => bool("Core", "sync_core_speed", "Sync core speed", false),
+        UserProfile => indexed("GPUI", "user_profile", "User profile", 0, &[
+            "Profile 1", "Profile 2", "Profile 3", "Profile 4",
+            "Profile 5", "Profile 6", "Profile 7", "Profile 8",
+        ]),
+    }
+
+    group SYSTEM_SETTINGS {
+        ConsoleMode => indexed("System", "use_docked_mode", "Console mode", 0, &["Handheld", "Docked"]),
+        Language => indexed("System", "language_index", "System language", 1, &[
+            "Japanese", "English (US)", "French", "German", "Italian", "Spanish", "Chinese",
+            "Korean", "Dutch", "Portuguese", "Russian", "Taiwanese", "English (UK)",
+            "French (Canada)", "Spanish (Latin America)", "Chinese (Simplified)",
+            "Chinese (Traditional)", "Portuguese (Brazil)", "Polish", "Thai",
+        ]),
+        Region => indexed("System", "region_index", "Region", 1, &[
+            "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan",
+        ]),
+        TimeZone => indexed("System", "time_zone_index", "Time zone", 0, &[
+            "Auto", "Default (GMT)", "CET", "CST6CDT", "Cuba", "EET", "Egypt", "Eire", "EST",
+            "EST5EDT", "GB", "GB-Eire", "GMT", "GMT+0", "GMT-0", "GMT0", "Greenwich", "Hongkong",
+            "HST", "Iceland", "Iran", "Israel", "Jamaica", "Japan", "Kwajalein", "Libya", "MET",
+            "MST", "MST7MDT", "Navajo", "NZ", "NZ-CHAT", "Poland", "Portugal", "PRC", "PST8PDT",
+            "ROC", "ROK", "Singapore", "Turkey", "UCT", "Universal", "UTC", "W-SU", "WET", "Zulu",
+        ]),
+        CpuClock => indexed("System", "fast_cpu_time", "CPU clock", 0, CLOCK_MODES),
+        GpuClock => indexed("System", "fast_gpu_time", "GPU clock", 1, CLOCK_MODES),
+        CustomRtcEnabled => bool("System", "custom_rtc_enabled", "Custom RTC", false),
+        RngSeedEnabled => bool("System", "rng_seed_enabled", "Custom RNG seed", false),
+        AirplaneMode => bool("Services", "airplane_mode", "Airplane mode", true),
+        UseVirtualSd => bool("Data%20Storage", "use_virtual_sd", "Virtual SD card", true),
+        ExtContentFromGameDirs => bool("Data%20Storage", "ext_content_from_game_dirs", "Load updates/DLC from game folders", true),
+    }
+
+    group CPU_SETTINGS {
+        CpuBackend => indexed("Cpu", "cpu_backend", "CPU backend", 0, &["Dynarmic", "NCE"]),
+        CpuAccuracy => indexed("Cpu", "cpu_accuracy", "CPU accuracy", 0, &[
+            "Auto", "Accurate", "Unsafe", "Paranoid", "Debugging",
+        ]),
+        UseCustomCpuTicks => bool("Cpu", "use_custom_cpu_ticks", "Custom CPU ticks", false),
+        CpuTicks => keyed("Cpu", "cpu_ticks", "CPU ticks", 3, &[
+            ("77", "77"), ("5000", "5000"), ("10000", "10000"), ("16000", "16000"),
+            ("24000", "24000"), ("32000", "32000"), ("48000", "48000"), ("65535", "65535"),
+        ]),
+        Prefer3dVcache => bool("Cpu", "prefer_3d_vcache", "Prefer 3D V-Cache cores", true),
+        CpuoptFastmem => bool("Cpu", "cpuopt_fastmem", "Enable fastmem", true),
+        CpuoptFastmemExclusives => bool("Cpu", "cpuopt_fastmem_exclusives", "Fastmem exclusives", true),
+        CpuoptUnsafeHostMmu => bool("Cpu", "cpuopt_unsafe_host_mmu", "Unsafe host MMU", true),
+        CpuoptUnsafeUnfuseFma => bool("Cpu", "cpuopt_unsafe_unfuse_fma", "Unsafe unfuse FMA", true),
+        CpuoptUnsafeReduceFpError => bool("Cpu", "cpuopt_unsafe_reduce_fp_error", "Unsafe reduce FP error", true),
+        CpuoptUnsafeIgnoreStandardFpcr => bool("Cpu", "cpuopt_unsafe_ignore_standard_fpcr", "Unsafe ignore FPCR", true),
+        CpuoptUnsafeInaccurateNan => bool("Cpu", "cpuopt_unsafe_inaccurate_nan", "Unsafe inaccurate NaN", true),
+        CpuoptUnsafeFastmemCheck => bool("Cpu", "cpuopt_unsafe_fastmem_check", "Unsafe skip fastmem check", true),
+        CpuoptUnsafeIgnoreGlobalMonitor => bool("Cpu", "cpuopt_unsafe_ignore_global_monitor", "Unsafe ignore global monitor", true),
+        CpuoptPageTables => bool("Cpu", "cpuopt_page_tables", "CPU opt: page tables", true),
+        CpuoptBlockLinking => bool("Cpu", "cpuopt_block_linking", "CPU opt: block linking", true),
+        CpuoptReturnStackBuffer => bool("Cpu", "cpuopt_return_stack_buffer", "CPU opt: return stack buffer", true),
+        CpuoptFastDispatcher => bool("Cpu", "cpuopt_fast_dispatcher", "CPU opt: fast dispatcher", true),
+        CpuoptContextElimination => bool("Cpu", "cpuopt_context_elimination", "CPU opt: context elimination", true),
+        CpuoptConstProp => bool("Cpu", "cpuopt_const_prop", "CPU opt: constant propagation", true),
+        CpuoptMiscIr => bool("Cpu", "cpuopt_misc_ir", "CPU opt: misc IR", true),
+        CpuoptReduceMisalignChecks => bool("Cpu", "cpuopt_reduce_misalign_checks", "CPU opt: reduce misalign checks", true),
+        CpuoptRecompileExclusives => bool("Cpu", "cpuopt_recompile_exclusives", "CPU opt: recompile exclusives", true),
+        CpuoptIgnoreMemoryAborts => bool("Cpu", "cpuopt_ignore_memory_aborts", "CPU opt: ignore memory aborts", true),
+    }
+
+    group GRAPHICS_SETTINGS {
+        Renderer => keyed("Renderer", "backend", "Renderer", 0, &[
+            ("1", "Vulkan"), ("0", "OpenGL"), ("3", "OpenGL (GLASM)"),
+            ("4", "OpenGL (SPIR-V)"), ("2", "Null"),
+        ]),
+        VulkanDevice => indexed("Renderer", "vulkan_device", "Vulkan device", 0, &[
+            "Device 0", "Device 1", "Device 2", "Device 3",
+        ]),
+        Resolution => indexed("Renderer", "resolution_setup", "Resolution scale", 3, &[
+            "0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "3×", "4×", "5×", "6×", "7×", "8×",
+        ]),
+        Vsync => indexed("Renderer", "use_vsync", "VSync", 2, &["Off", "Mailbox", "On", "Adaptive"]),
+        ScalingFilter => indexed("Renderer", "scaling_filter", "Window adapting filter", 5, &[
+            "Nearest Neighbor", "Bilinear", "Bicubic", "Gaussian", "Lanczos", "ScaleForce",
+            "FSR 1.0", "Area", "Zero-Tangent", "B-Spline", "Mitchell", "Spline-1", "MMPX",
+            "SGSR", "SGSR Edge", "FSR 3",
+        ]),
+        FsrSharpening => keyed("Renderer", "fsr_sharpening_slider", "FSR sharpness", 2, &[
+            ("0", "0%"), ("10", "10%"), ("25", "25%"), ("50", "50%"), ("75", "75%"),
+            ("100", "100%"), ("125", "125%"), ("150", "150%"), ("175", "175%"), ("200", "200%"),
+        ]),
+        AntiAliasing => indexed("Renderer", "anti_aliasing", "Anti-aliasing", 1, &["None", "FXAA", "SMAA"]),
+        AspectRatio => indexed("Renderer", "aspect_ratio", "Aspect ratio", 0, &[
+            "16:9", "4:3", "21:9", "16:10", "Stretch",
+        ]),
+        FullscreenMode => indexed("Renderer", "fullscreen_mode", "Fullscreen mode", if cfg!(windows) { 0 } else { 1 }, &[
+            "Borderless", "Exclusive",
+        ]),
+        GameDisplay => keyed("GPUI", "game_fullscreen", "Game display", 0, &[
+            ("false", "Windowed"), ("true", "Fullscreen"),
+        ]),
+        AsyncGpuEmulation => bool("Renderer", "use_asynchronous_gpu_emulation", "Asynchronous GPU", true),
+        NvidiaDlss => bool("Renderer", "nvidia_dlss", "NVIDIA DLSS", false),
+        NvidiaDlssQuality => indexed("Renderer", "nvidia_dlss_quality", "DLSS quality", 2, &[
+            "Performance", "Balanced", "Quality", "DLAA",
+        ]),
+        PostShaderEnabled => bool("Renderer", "post_shader_enabled", "Post-processing shader", true),
+        FrameGen => bool("Renderer", "frame_gen", "Frame generation", false),
+        FrameGenType => indexed("Renderer", "frame_gen_type", "Frame gen backend", 1, &["LSFG", "FSR 3"]),
+        FrameGenMultiplier => keyed("Renderer", "frame_gen_multiplier", "Frame gen multiplier", 0, &[
+            ("2", "2×"), ("3", "3×"), ("4", "4×"),
+        ]),
+        FrameGenTargetRate => keyed("Renderer", "frame_gen_target_rate", "Frame gen target FPS", 0, &[
+            ("0", "Auto"), ("60", "60 FPS"), ("90", "90 FPS"), ("120", "120 FPS"),
+            ("144", "144 FPS"), ("165", "165 FPS"), ("240", "240 FPS"),
+        ]),
+        FrameGenFlowScaleAuto => bool("Renderer", "frame_gen_flow_scale_auto", "Frame gen auto flow scale", true),
+        FrameGenFlowScale => keyed("Renderer", "frame_gen_flow_scale", "Frame gen flow scale", 2, &[
+            ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"),
+        ]),
+        FrameGenQueueTarget => indexed("Renderer", "frame_gen_queue_target", "Frame gen queue target", 0, &["0", "1", "2"]),
+    }
+
+    group GRAPHICS_ADVANCED_SETTINGS {
+        GpuAccuracy => indexed("Renderer", "gpu_accuracy", "GPU accuracy", 0, &["Low", "High"]),
+        DmaAccuracy => indexed("Renderer", "dma_accuracy", "DMA accuracy", 0, &["Default", "Unsafe", "Safe"]),
+        GpuFenceBehavior => indexed("Renderer", "gpu_fence_behavior", "GPU fence behavior", 0, &[
+            "Default", "Immediate", "Balanced", "Accurate",
+        ]),
+        VramUsageMode => indexed("Renderer", "vram_usage_mode", "VRAM usage mode", 0, &["Conservative", "Aggressive"]),
+        NvdecEmulation => indexed("Renderer", "nvdec_emulation", "NVDEC video decoding", 1, &["Off", "CPU", "GPU"]),
+        MaxAnisotropy => indexed("Renderer", "max_anisotropy", "Anisotropic filtering", 0, &[
+            "Automatic", "Default", "2×", "4×", "8×", "16×",
+        ]),
+        AccelerateAstc => indexed("Renderer", "accelerate_astc", "ASTC decoding", 1, &["CPU", "GPU", "CPU Async"]),
+        AstcRecompression => indexed("Renderer", "astc_recompression", "ASTC recompression", 2, &[
+            "Uncompressed", "BC1", "BC3",
+        ]),
+        FramePacingMode => indexed("Renderer", "frame_pacing_mode", "Frame pacing", 0, &[
+            "Auto", "30 FPS", "60 FPS", "90 FPS", "120 FPS",
+        ]),
+        UseDiskShaderCache => bool("Renderer", "use_disk_shader_cache", "Disk pipeline cache", true),
+        UseVulkanDriverPipelineCache => bool("Renderer", "use_vulkan_driver_pipeline_cache", "Vulkan driver pipeline cache", true),
+        UseMeshShaders => bool("Renderer", "use_mesh_shaders", "Mesh shaders (VK_EXT_mesh_shader)", true),
+        PrivateDriverShaderCache => bool("Renderer", "private_driver_shader_cache", "Private driver shader cache", true),
+        DriverShaderCacheSize => keyed("Renderer", "driver_shader_cache_size", "Driver shader cache limit", 3, &[
+            ("1", "1 GiB"), ("2", "2 GiB"), ("5", "5 GiB"), ("10", "10 GiB"),
+            ("20", "20 GiB"), ("50", "50 GiB"), ("100", "100 GiB"),
+        ]),
+        ColdHintMode => indexed("Renderer", "cold_hint_mode", "Cold memory paging", 0, &[
+            "Off", "When RAM is low", "Always",
+        ]),
+        UseReactiveFlushing => bool("Renderer", "use_reactive_flushing", "Reactive flushing", true),
+        BarrierFeedbackLoops => bool("Renderer", "barrier_feedback_loops", "Barrier feedback loops", true),
+        SyncMemoryOperations => bool("Renderer", "sync_memory_operations", "Sync memory operations", false),
+        ForceMaxClock => bool("Renderer", "force_max_clock", "Force maximum clocks", false),
+        EnableComputePipelines => bool("Renderer", "enable_compute_pipelines", "Asynchronous compute", false),
+        UseVideoFramerate => bool("Renderer", "use_video_framerate", "Use video framerate", false),
+        EnableBufferHistory => bool("Renderer", "enable_buffer_history", "Enable buffer history", false),
+        UseAsyncShaders => bool("Renderer", "use_asynchronous_shaders", "Asynchronous shader building", true),
+        AsyncPresentation => bool("Renderer", "async_presentation", "Asynchronous presentation", true),
+        SkipCpuInnerInvalidation => bool("Renderer", "skip_cpu_inner_invalidation", "Skip CPU inner invalidation", false),
+        FixBloomEffects => bool("Renderer", "fix_bloom_effects", "Fix bloom effects", false),
+        EmulateBgr565 => bool("Renderer", "emulate_bgr565", "Emulate BGR565", false),
+        GpuUnswizzleEnabled => bool("Renderer", "gpu_unswizzle_enabled", "GPU texture unswizzling", false),
+        GpuUnswizzleTextureSize => indexed("Renderer", "gpu_unswizzle_texture_size", "Unswizzle texture size", 3, &[
+            "Very Small", "Small", "Normal", "Large", "Very Large",
+        ]),
+        GpuUnswizzleStreamSize => indexed("Renderer", "gpu_unswizzle_stream_size", "Unswizzle stream size", 3, UNSWIZZLE_LEVELS),
+        GpuUnswizzleChunkSize => indexed("Renderer", "gpu_unswizzle_chunk_size", "Unswizzle chunk size", 3, UNSWIZZLE_LEVELS),
+        DynaState => indexed("Renderer", "dyna_state", "Extended dynamic state", 2, &[
+            "Disabled", "EDS1", "EDS2", "EDS3",
+        ]),
+        SampleShading => keyed("Renderer", "sample_shading_fraction", "Sample shading", 0, &[
+            ("0", "0%"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"),
+        ]),
+        VertexInputDynamicState => bool("Renderer", "vertex_input_dynamic_state", "Vertex input dynamic state", true),
+        Mkw30fps => bool("Renderer", "mkw_30fps", "Mario Kart World 30 FPS", false),
+        MkwDynamicFps => bool("Renderer", "mkw_dynamic_fps", "Mario Kart World dynamic FPS", false),
+        Hyrule30fps => bool("Renderer", "hyrule_30fps", "Hyrule Warriors 30 FPS", false),
+        HyruleDynamicFps => bool("Renderer", "hyrule_dynamic_fps", "Hyrule Warriors dynamic FPS", false),
+    }
+
+    group AUDIO_SETTINGS {
+        AudioEngine => indexed("Audio", "output_engine", "Audio output engine", 0, &["Auto", "Cubeb", "SDL3", "Null"]),
+        SoundMode => indexed("System", "sound_index", "Sound mode", 1, &["Mono", "Stereo", "Surround"]),
+        Volume => keyed("Audio", "volume", "Volume", 4, &[
+            ("0", "0%"), ("25", "25%"), ("50", "50%"), ("75", "75%"),
+            ("100", "100%"), ("125", "125%"), ("150", "150%"), ("175", "175%"), ("200", "200%"),
+        ]),
+        AudioMuted => bool("Audio", "audio_muted", "Mute audio", false),
+    }
+
+    group APPLETS_SETTINGS {
+        CabinetAppletMode => applet("cabinet_applet_mode", "Amiibo / Cabinet applet", true),
+        ControllerAppletMode => applet("controller_applet_mode", "Controller applet", false),
+        DataEraseAppletMode => applet("data_erase_applet_mode", "Data erase applet", false),
+        ErrorAppletMode => applet("error_applet_mode", "Error applet", true),
+        NetConnectAppletMode => applet("net_connect_applet_mode", "Network connect applet", true),
+        PlayerSelectAppletMode => applet("player_select_applet_mode", "Player select applet", true),
+        SwkbdAppletMode => applet("swkbd_applet_mode", "Software keyboard applet", false),
+        MiiEditAppletMode => applet("mii_edit_applet_mode", "Mii editor applet", true),
+        WebAppletMode => applet("web_applet_mode", "Web applet", false),
+        ShopAppletMode => applet("shop_applet_mode", "Shop applet", false),
+        PhotoViewerAppletMode => applet("photo_viewer_applet_mode", "Photo viewer applet", true),
+        OfflineWebAppletMode => applet("offline_web_applet_mode", "Offline web applet", true),
+        LoginShareAppletMode => applet("login_share_applet_mode", "Login share applet", false),
+        WifiWebAuthAppletMode => applet("wifi_web_auth_applet_mode", "Wi-Fi web auth applet", false),
+        MyPageAppletMode => applet("my_page_applet_mode", "My Page applet", true),
+        EnableOverlay => bool("LibraryApplet", "enable_overlay", "Enable applet overlay", false),
+    }
+
+    group CONTROLLERS_SETTINGS {
+        HomeKey => keyed("GPUI", "home_key", "Home key (keyboard)", 0, &[
+            ("F10", "F10"), ("F9", "F9"), ("F8", "F8"), ("Home", "Home"), ("Pause", "Pause"),
+        ]),
+        HomeButton => keyed("GPUI", "home_button", "Home button (controller)", 0, &[
+            ("guide", "Home / Guide"), ("back", "Back / Select"), ("start", "Start / Plus"),
+            ("leftstick", "Left Stick Click"), ("rightstick", "Right Stick Click"), ("misc1", "Capture / Misc"),
+        ]),
+        VibrationEnabled => bool("Controls", "vibration_enabled", "Vibration", true),
+        AccurateVibrations => bool("Controls", "enable_accurate_vibrations", "Accurate HD rumble", false),
+        MotionEnabled => bool("Controls", "motion_enabled", "Motion controls", true),
+        ControllerNavigation => bool("Controls", "controller_navigation", "Controller UI navigation", true),
+        EnableJoyconDriver => bool("Controls", "enable_joycon_driver", "Direct Joy-Con driver", true),
+        EnableProconDriver => bool("Controls", "enable_procon_driver", "Direct Pro Controller driver", false),
+        EnableSwitch2Driver => bool("Controls", "enable_switch2_driver", "Switch 2 controller driver", true),
+        Switch2AutoPair => bool("Controls", "switch2_auto_pair", "Switch 2 auto-pair", true),
+        Switch2CombineJoycons => bool("Controls", "switch2_combine_joycons", "Switch 2 combine Joy-Cons", true),
+        Switch2OpticalMouse => bool("Controls", "switch2_optical_mouse", "Switch 2 optical mouse", true),
+        Switch2GyroMouseMode => indexed("Controls", "switch2_gyro_mouse_mode", "Switch 2 gyro mouse", 0, &["Off", "Yaw", "Roll"]),
+        Switch2GyroActivationMode => indexed("Controls", "switch2_gyro_activation_mode", "Switch 2 gyro activation", 0, &["Hold", "Toggle"]),
+        Switch2GyroSensitivity => keyed("Controls", "switch2_gyro_sensitivity", "Switch 2 gyro sensitivity", 3, &[
+            ("10", "10"), ("20", "20"), ("30", "30"), ("40", "40"), ("50", "50"),
+            ("75", "75"), ("100", "100"), ("150", "150"), ("200", "200"),
+        ]),
+        Switch2MouseSensitivity => keyed("Controls", "switch2_mouse_sensitivity", "Switch 2 mouse sensitivity", 2, &[
+            ("10", "10"), ("25", "25"), ("50", "50"), ("75", "75"), ("100", "100"), ("150", "150"), ("200", "200"),
+        ]),
+        DisableWgiXinput => bool("Controls", "disable_wgi_xinput", "Disable WGI XInput", false),
+        EnableRawInput => bool("Controls", "enable_raw_input", "Enable raw input", false),
+        EnableUdpController => bool("Controls", "enable_udp_controller", "Enable UDP motion server", false),
+        MouseEnabled => bool("Controls", "mouse_enabled", "Emulate mouse", false),
+        KeyboardEnabled => bool("Controls", "keyboard_enabled", "Emulate keyboard", false),
+        EmulateAnalogKeyboard => bool("Controls", "emulate_analog_keyboard", "Analog keyboard", false),
+        EnableRingController => bool("Controls", "enable_ring_controller", "Ring-Con controller", true),
+        EnableIrSensor => bool("Controls", "enable_ir_sensor", "Joy-Con IR sensor", false),
+        RandomAmiiboId => bool("Controls", "random_amiibo_id", "Randomize Amiibo ID", false),
+        TasEnable => bool("Controls", "tas_enable", "Enable TAS", false),
+        TasLoop => bool("Controls", "tas_loop", "Loop TAS script", false),
+        PauseTasOnLoad => bool("Controls", "pause_tas_on_load", "Pause TAS on load", true),
+        TouchscreenEnabled => bool("Controls", "touchscreen_enabled", "Touchscreen input", true),
+    }
+
+    group DEBUG_SETTINGS {
+        LogFlushLine => bool("Miscellaneous", "flush_line", "Flush log on every line", false),
+        CensorUsername => bool("Miscellaneous", "censor_username", "Censor username in logs", true),
+        UseGdbstub => bool("Debugging", "use_gdbstub", "Enable GDB stub", false),
+        EnableMcpServer => bool("Debugging", "enable_mcp_server", "Enable MCP server", false),
+        McpAllowWrites => bool("Debugging", "mcp_allow_writes", "MCP allow writes", false),
+        DumpExefs => bool("Debugging", "dump_exefs", "Dump ExeFS", false),
+        DumpNso => bool("Debugging", "dump_nso", "Dump NSO modules", false),
+        EnableFsAccessLog => bool("Debugging", "enable_fs_access_log", "Log filesystem access", false),
+        QuestFlag => bool("Debugging", "quest_flag", "Kiosk / Quest flag", false),
+        UseDevKeys => bool("Debugging", "use_dev_keys", "Use dev keys", false),
+        UseDebugAsserts => bool("Debugging", "use_debug_asserts", "Enable debug assertions", false),
+        UseAutoStub => bool("Debugging", "use_auto_stub", "Auto-stub unimplemented services", false),
+        EnableAllControllers => bool("Debugging", "enable_all_controllers", "Enable all controller types", false),
+        PerformVulkanCheck => bool("Debugging", "perform_vulkan_check", "Vulkan startup check", true),
+        DisableWebApplet => bool("Debugging", "disable_web_applet", "Disable web applet", true),
+        DisableMacroJit => bool("Debugging", "disable_macro_jit", "Disable GPU macro JIT", false),
+        DisableMacroHle => bool("Debugging", "disable_macro_hle", "Disable GPU macro HLE", false),
+        RendererDebug => bool("Renderer", "debug", "GPU debug validation", false),
+        RendererShaderFeedback => bool("Renderer", "shader_feedback", "Shader feedback", false),
+        EnableNsightAftermath => bool("Renderer", "nsight_aftermath", "NVIDIA Nsight Aftermath", false),
+        DisableShaderLoopSafetyChecks => bool("Renderer", "disable_shader_loop_safety_checks", "Disable shader loop safety checks", false),
+        EnableRenderdocHotkey => bool("Renderer", "renderdoc_hotkey", "RenderDoc capture hotkey", false),
+        DisableBufferReorder => bool("Renderer", "disable_buffer_reorder", "Disable buffer reorder", false),
+        GpuLogLevel => indexed("Debugging", "gpu_log_level", "GPU log level", 0, &[
+            "Off", "Errors", "Standard", "Verbose", "All",
+        ]),
+        GpuLogVulkanCalls => bool("Debugging", "gpu_log_vulkan_calls", "GPU log: Vulkan calls", true),
+        GpuLogShaderDumps => bool("Debugging", "gpu_log_shader_dumps", "GPU log: shader dumps", false),
+        GpuLogMemoryTracking => bool("Debugging", "gpu_log_memory_tracking", "GPU log: memory tracking", true),
+        GpuLogDriverDebug => bool("Debugging", "gpu_log_driver_debug", "GPU log: driver debug", true),
+        RecordFrameTimes => bool("Debugging", "record_frame_times", "Record frame times", false),
     }
 }
 
@@ -1389,7 +589,7 @@ impl EmulatorConfig {
                         }
                         if let Some(value) = qt
                             .setting(&info)
-                            .filter(|value| info.choices.iter().any(|(code, _)| code == value))
+                            .filter(|value| info.choices.contains_code(value))
                         {
                             imported.set_setting(&info, value);
                         }
@@ -1404,7 +604,8 @@ impl EmulatorConfig {
 
     pub fn value(&self, setting: EmulatorSetting) -> &'static str {
         self.value_index(setting)
-            .map_or("Custom", |index| setting.info().choices[index].1)
+            .and_then(|index| setting.info().choices.label(index))
+            .unwrap_or("Custom")
     }
 
     pub fn cycle(&mut self, setting: EmulatorSetting, direction: i32) -> Result<(), String> {
@@ -1416,7 +617,8 @@ impl EmulatorConfig {
         let info = setting.info();
         let index = value_index(&ini, &info).unwrap_or(info.default) as i32;
         let next = (index + direction.signum()).rem_euclid(info.choices.len() as i32) as usize;
-        self.write_setting(ini, &info, info.choices[next].0)
+        let code = info.choice_code(next)?;
+        self.write_setting(ini, &info, code)
     }
 
     pub fn set_choice(&mut self, setting: EmulatorSetting, index: usize) -> Result<(), String> {
@@ -1486,8 +688,9 @@ impl EmulatorConfig {
     fn code_value(&self, setting: EmulatorSetting) -> &'static str {
         let info = setting.info();
         self.value_index(setting)
-            .and_then(|index| info.choices.get(index))
-            .map_or(info.choices[info.default].0, |(code, _)| *code)
+            .and_then(|index| info.choices.code(index))
+            .or_else(|| info.choices.code(info.default))
+            .unwrap_or_default()
     }
 
     pub fn game_value(
@@ -1500,12 +703,11 @@ impl EmulatorConfig {
             .get(game)
             .and_then(|settings| settings.get(&setting))
             .map(|value| {
-                setting
-                    .info()
-                    .choices
-                    .iter()
-                    .find(|(code, _)| code == value)
-                    .map_or("Custom", |(_, label)| *label)
+                let choices = setting.info().choices;
+                choices
+                    .index_of_code(value)
+                    .and_then(|index| choices.label(index))
+                    .unwrap_or("Custom")
             }))
     }
 
@@ -1523,12 +725,13 @@ impl EmulatorConfig {
         let current = overrides
             .get(game)
             .and_then(|settings| settings.get(&setting))
-            .and_then(|value| info.choices.iter().position(|(code, _)| code == value))
+            .and_then(|value| info.choices.index_of_code(value))
             .or_else(|| self.value_index(setting))
             .unwrap_or(info.default);
         let selected =
             (current as i32 + direction.signum()).rem_euclid(info.choices.len() as i32) as usize;
-        self.write_override(overrides, game, setting, info.choices[selected].0)
+        let code = info.choice_code(selected)?;
+        self.write_override(overrides, game, setting, code)
     }
 
     pub fn set_game_choice(
@@ -1611,7 +814,7 @@ impl EmulatorConfig {
         };
         for settings in overrides.values() {
             for (setting, value) in settings {
-                if !setting.info().choices.iter().any(|(code, _)| code == value) {
+                if !setting.info().choices.contains_code(value) {
                     return Err(format!("Invalid per-game setting value for {setting:?}"));
                 }
             }
@@ -1631,7 +834,7 @@ impl EmulatorConfig {
 
     fn effective_code(&self, setting: EmulatorSetting) -> Option<&'static str> {
         self.value_index(setting)
-            .map(|index| setting.info().choices[index].0)
+            .and_then(|index| setting.info().choices.code(index))
     }
 
     pub fn active_preset(&self) -> Option<SettingsPreset> {
@@ -1735,7 +938,7 @@ fn validate_preset(preset: SettingsPreset) -> Result<(), String> {
 
 fn value_index(ini: &Ini, info: &SettingInfo) -> Option<usize> {
     match ini.setting(info) {
-        Some(value) => info.choices.iter().position(|(code, _)| *code == value),
+        Some(value) => info.choices.index_of_code(value),
         None => Some(info.default),
     }
 }

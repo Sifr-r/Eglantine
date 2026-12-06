@@ -357,17 +357,21 @@ pub(super) enum SelectionResult<'a> {
     Failed(Option<&'a str>),
 }
 
-pub(super) fn status_with_detail(prefix: &str, detail: &str) -> CString {
-    let mut message = String::from(prefix);
-    let mut chars = detail.chars();
-    message.extend(chars.by_ref().take(MAX_STATUS_DETAIL).map(|c| match c {
+pub(super) fn sanitize_ascii_truncated(out: &mut String, text: &str, max_chars: usize) {
+    let mut chars = text.chars();
+    out.extend(chars.by_ref().take(max_chars).map(|c| match c {
         ' '..='~' => c,
         _ if c.is_whitespace() => ' ',
         _ => '?',
     }));
     if chars.next().is_some() {
-        message.push_str("...");
+        out.push_str("...");
     }
+}
+
+pub(super) fn status_with_detail(prefix: &str, detail: &str) -> CString {
+    let mut message = String::from(prefix);
+    sanitize_ascii_truncated(&mut message, detail, MAX_STATUS_DETAIL);
     CString::new(message).expect("display text contains only printable ASCII")
 }
 

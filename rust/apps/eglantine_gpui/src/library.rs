@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,18 +24,19 @@ pub struct LibraryEntry {
 }
 
 pub fn browse_indices(
-    entries: &[LibraryEntry], query: &str, alphabetical: bool,
-    mut includes: impl FnMut(&LibraryEntry) -> bool,
+    entries: &[LibraryEntry],
+    query: &str,
+    alphabetical: bool,
+    includes: impl FnMut(&LibraryEntry) -> bool,
 ) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    let mut indices: Vec<_> = entries.iter().enumerate().filter_map(|(index, entry)| {
-        (includes(entry) && (query.is_empty() || entry.title.to_lowercase().contains(&query)))
-            .then_some(index)
-    }).collect();
-    if alphabetical {
-        indices.sort_by_cached_key(|&index| (entries[index].title.to_lowercase(), &entries[index].path));
-    }
-    indices
+    eglantine_library::browse_indices(
+        entries,
+        query,
+        alphabetical,
+        includes,
+        |entry| entry.title.as_str(),
+        |entry| entry.path.as_path(),
+    )
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -406,20 +406,7 @@ impl LibraryScan {
 }
 
 pub fn parse_system_console(system: Option<&str>) -> Option<ConsoleId> {
-    let system = system?.trim();
-    if let Some(console) = ConsoleId::parse(system) {
-        return Some(console);
-    }
-    if system.eq_ignore_ascii_case("Switch 2")
-        || system.eq_ignore_ascii_case("Nintendo Switch 2")
-        || system.eq_ignore_ascii_case("switch2")
-    {
-        return Some(ConsoleId::Switch2);
-    }
-    if system.eq_ignore_ascii_case("Switch") || system.eq_ignore_ascii_case("Nintendo Switch") {
-        return Some(ConsoleId::Switch);
-    }
-    None
+    system.and_then(ConsoleId::parse_loose)
 }
 
 fn find_cover(
@@ -440,30 +427,22 @@ fn cache_cover(cache: &Path, game: &Path, hex: &str) -> Result<PathBuf, String> 
     if hex.len() > 512 * 1024 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
         return Err(invalid());
     }
-    let bytes = (0..hex.len()).step_by(2).map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
-        .collect::<Result<Vec<_>, _>>().map_err(|_| invalid())?;
-    let ext = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Jpeg) => "jpg",
-        Ok(image::ImageFormat::Png) => "png",
-        Ok(image::ImageFormat::WebP) => "webp",
-        _ => return Err(invalid()),
-    };
-    let mut reader = image::ImageReader::new(io::Cursor::new(&bytes));
-    reader.set_format(image::ImageFormat::from_extension(ext).ok_or_else(invalid)?);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1024);
-    limits.max_image_height = Some(1024);
-    limits.max_alloc = Some(8 * 1024 * 1024);
-    reader.limits(limits);
-    reader.decode().map_err(|_| invalid())?;
-    let mut hash = DefaultHasher::new();
-    game.hash(&mut hash);
-    bytes.hash(&mut hash);
-    let path = cache.join(format!("{:016x}.{ext}", hash.finish()));
-    if !path.is_file() {
-        replace(&path, &bytes)?;
-    }
-    Ok(path)
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    let err = invalid();
+    crate::cover_art::cache_validated_image(
+        cache,
+        game,
+        &bytes,
+        "",
+        1024,
+        8 * 1024 * 1024,
+        &err,
+        |_| invalid(),
+    )
 }
 
 fn qt_folders(ini: &str) -> BTreeMap<PathBuf, bool> {
@@ -719,6 +698,13 @@ mod tests {
         assert_eq!(parse_system_console(Some("switch")), Some(ConsoleId::Switch));
         assert_eq!(parse_system_console(Some("Switch")), Some(ConsoleId::Switch));
         assert_eq!(parse_system_console(Some("game-boy-advance")), Some(ConsoleId::GameBoyAdvance));
+        assert_eq!(parse_system_console(Some("ds")), Some(ConsoleId::Ds));
+        assert_eq!(parse_system_console(Some("nds")), Some(ConsoleId::Ds));
+        assert_eq!(parse_system_console(Some("Nintendo DS")), Some(ConsoleId::Ds));
+        assert_eq!(parse_system_console(Some("nintendo-3ds")), Some(ConsoleId::Nintendo3Ds));
+        assert_eq!(parse_system_console(Some("3ds")), Some(ConsoleId::Nintendo3Ds));
+        assert_eq!(parse_system_console(Some("Nintendo 3DS")), Some(ConsoleId::Nintendo3Ds));
+        assert_eq!(parse_system_console(Some("ctr")), Some(ConsoleId::Nintendo3Ds));
         assert_eq!(parse_system_console(Some("unknown")), None);
         assert_eq!(parse_system_console(None), None);
     }

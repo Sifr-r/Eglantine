@@ -49,7 +49,7 @@ pub struct OverlayEvent {
 }
 
 impl OverlayEvent {
-    const fn passthrough() -> Self {
+    pub(super) const fn passthrough() -> Self {
         Self {
             kind: OVERLAY_EVENT_NONE,
             consumed: false,
@@ -70,18 +70,43 @@ impl OverlayEvent {
             y: 0.0,
         }
     }
+
+    const fn pause() -> Self {
+        Self {
+            kind: OVERLAY_EVENT_PAUSE_MENU,
+            consumed: true,
+            id: 0,
+            pressed: true,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    const fn button(id: i32, pressed: bool) -> Self {
+        Self {
+            kind: OVERLAY_EVENT_BUTTON,
+            consumed: true,
+            id,
+            pressed,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    const fn stick(id: i32, pressed: bool, x: f32, y: f32) -> Self {
+        Self {
+            kind: OVERLAY_EVENT_STICK,
+            consumed: true,
+            id,
+            pressed,
+            x,
+            y,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-struct ButtonControl {
-    id: i32,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-}
-
-#[derive(Clone, Copy)]
-struct StickControl {
+struct CircleControl {
     id: i32,
     cx: f32,
     cy: f32,
@@ -107,8 +132,8 @@ pub(super) struct OverlayState {
     controller_active: bool,
     opacity: f32,
     scale: f32,
-    buttons: Vec<ButtonControl>,
-    sticks: [StickControl; 2],
+    buttons: Vec<CircleControl>,
+    sticks: [CircleControl; 2],
     active_touches: Vec<ActiveTouch>,
 }
 
@@ -159,27 +184,13 @@ impl OverlayState {
                         finger_id,
                         binding: TouchBinding::Pause,
                     });
-                    return OverlayEvent {
-                        kind: OVERLAY_EVENT_PAUSE_MENU,
-                        consumed: true,
-                        id: 0,
-                        pressed: true,
-                        x: 0.0,
-                        y: 0.0,
-                    };
+                    return OverlayEvent::pause();
                 }
                 self.active_touches.push(ActiveTouch {
                     finger_id,
                     binding: TouchBinding::Button(control.id),
                 });
-                return OverlayEvent {
-                    kind: OVERLAY_EVENT_BUTTON,
-                    consumed: true,
-                    id: control.id,
-                    pressed: true,
-                    x: 0.0,
-                    y: 0.0,
-                };
+                return OverlayEvent::button(control.id, true);
             }
         }
 
@@ -191,14 +202,7 @@ impl OverlayState {
                     binding: TouchBinding::Stick(slot),
                 });
                 let (sx, sy) = stick_axes(stick, radius, nx, ny);
-                return OverlayEvent {
-                    kind: OVERLAY_EVENT_STICK,
-                    consumed: true,
-                    id: stick.id,
-                    pressed: true,
-                    x: sx,
-                    y: sy,
-                };
+                return OverlayEvent::stick(stick.id, true, sx, sy);
             }
         }
 
@@ -219,14 +223,7 @@ impl OverlayState {
                 let stick = self.sticks[slot];
                 let radius = stick.radius * self.scale;
                 let (sx, sy) = stick_axes(&stick, radius, nx, ny);
-                OverlayEvent {
-                    kind: OVERLAY_EVENT_STICK,
-                    consumed: true,
-                    id: stick.id,
-                    pressed: true,
-                    x: sx,
-                    y: sy,
-                }
+                OverlayEvent::stick(stick.id, true, sx, sy)
             }
         }
     }
@@ -242,22 +239,8 @@ impl OverlayState {
         let active = self.active_touches.swap_remove(pos);
         match active.binding {
             TouchBinding::Pause => OverlayEvent::consumed_none(),
-            TouchBinding::Button(id) => OverlayEvent {
-                kind: OVERLAY_EVENT_BUTTON,
-                consumed: true,
-                id,
-                pressed: false,
-                x: 0.0,
-                y: 0.0,
-            },
-            TouchBinding::Stick(slot) => OverlayEvent {
-                kind: OVERLAY_EVENT_STICK,
-                consumed: true,
-                id: self.sticks[slot].id,
-                pressed: false,
-                x: 0.0,
-                y: 0.0,
-            },
+            TouchBinding::Button(id) => OverlayEvent::button(id, false),
+            TouchBinding::Stick(slot) => OverlayEvent::stick(self.sticks[slot].id, false, 0.0, 0.0),
         }
     }
 
@@ -322,7 +305,7 @@ fn within_circle(px: f32, py: f32, cx: f32, cy: f32, radius: f32) -> bool {
     dx * dx + dy * dy <= radius * radius
 }
 
-fn stick_axes(stick: &StickControl, radius: f32, nx: f32, ny: f32) -> (f32, f32) {
+fn stick_axes(stick: &CircleControl, radius: f32, nx: f32, ny: f32) -> (f32, f32) {
     if radius <= f32::EPSILON {
         return (0.0, 0.0);
     }
@@ -336,30 +319,30 @@ fn stick_axes(stick: &StickControl, radius: f32, nx: f32, ny: f32) -> (f32, f32)
     }
 }
 
-fn default_buttons() -> Vec<ButtonControl> {
+fn default_buttons() -> Vec<CircleControl> {
     vec![
-        ButtonControl { id: PAUSE_CONTROL_ID, cx: 0.50, cy: 0.06, radius: 0.045 },
-        ButtonControl { id: TRIGGER_ZL, cx: 0.08, cy: 0.14, radius: 0.05 },
-        ButtonControl { id: TRIGGER_L, cx: 0.08, cy: 0.28, radius: 0.05 },
-        ButtonControl { id: TRIGGER_ZR, cx: 0.92, cy: 0.14, radius: 0.05 },
-        ButtonControl { id: TRIGGER_R, cx: 0.92, cy: 0.28, radius: 0.05 },
-        ButtonControl { id: BUTTON_MINUS, cx: 0.36, cy: 0.88, radius: 0.04 },
-        ButtonControl { id: BUTTON_PLUS, cx: 0.64, cy: 0.88, radius: 0.04 },
-        ButtonControl { id: BUTTON_UP, cx: 0.14, cy: 0.44, radius: 0.04 },
-        ButtonControl { id: BUTTON_DOWN, cx: 0.14, cy: 0.62, radius: 0.04 },
-        ButtonControl { id: BUTTON_LEFT, cx: 0.08, cy: 0.53, radius: 0.04 },
-        ButtonControl { id: BUTTON_RIGHT, cx: 0.20, cy: 0.53, radius: 0.04 },
-        ButtonControl { id: BUTTON_X, cx: 0.86, cy: 0.44, radius: 0.04 },
-        ButtonControl { id: BUTTON_B, cx: 0.86, cy: 0.62, radius: 0.04 },
-        ButtonControl { id: BUTTON_Y, cx: 0.80, cy: 0.53, radius: 0.04 },
-        ButtonControl { id: BUTTON_A, cx: 0.92, cy: 0.53, radius: 0.04 },
+        CircleControl { id: PAUSE_CONTROL_ID, cx: 0.50, cy: 0.06, radius: 0.045 },
+        CircleControl { id: TRIGGER_ZL, cx: 0.08, cy: 0.14, radius: 0.05 },
+        CircleControl { id: TRIGGER_L, cx: 0.08, cy: 0.28, radius: 0.05 },
+        CircleControl { id: TRIGGER_ZR, cx: 0.92, cy: 0.14, radius: 0.05 },
+        CircleControl { id: TRIGGER_R, cx: 0.92, cy: 0.28, radius: 0.05 },
+        CircleControl { id: BUTTON_MINUS, cx: 0.36, cy: 0.88, radius: 0.04 },
+        CircleControl { id: BUTTON_PLUS, cx: 0.64, cy: 0.88, radius: 0.04 },
+        CircleControl { id: BUTTON_UP, cx: 0.14, cy: 0.44, radius: 0.04 },
+        CircleControl { id: BUTTON_DOWN, cx: 0.14, cy: 0.62, radius: 0.04 },
+        CircleControl { id: BUTTON_LEFT, cx: 0.08, cy: 0.53, radius: 0.04 },
+        CircleControl { id: BUTTON_RIGHT, cx: 0.20, cy: 0.53, radius: 0.04 },
+        CircleControl { id: BUTTON_X, cx: 0.86, cy: 0.44, radius: 0.04 },
+        CircleControl { id: BUTTON_B, cx: 0.86, cy: 0.62, radius: 0.04 },
+        CircleControl { id: BUTTON_Y, cx: 0.80, cy: 0.53, radius: 0.04 },
+        CircleControl { id: BUTTON_A, cx: 0.92, cy: 0.53, radius: 0.04 },
     ]
 }
 
-const fn default_sticks() -> [StickControl; 2] {
+const fn default_sticks() -> [CircleControl; 2] {
     [
-        StickControl { id: STICK_LEFT, cx: 0.16, cy: 0.78, radius: 0.10 },
-        StickControl { id: STICK_RIGHT, cx: 0.82, cy: 0.78, radius: 0.10 },
+        CircleControl { id: STICK_LEFT, cx: 0.16, cy: 0.78, radius: 0.10 },
+        CircleControl { id: STICK_RIGHT, cx: 0.82, cy: 0.78, radius: 0.10 },
     ]
 }
 

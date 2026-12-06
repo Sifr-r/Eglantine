@@ -19,8 +19,6 @@ Retire a duplicate only after identical outputs, failure behavior, and acceptabl
 | Crate | Path | Interface & Responsibility |
 |---|---|---|
 | `eglantine_ampere_spirv` | `rust/crates/ampere_spirv` | `rust/include/eglantine_ampere_spirv.h` — SM86->SSA IR->SPIR-V 1.6 emitter (`OpTypeCooperativeMatrixKHR`, `std::thread::scope`) |
-| `eglantine_ds` | `rust/crates/ds_core` | Safe Rust API for NDS payload loading and ARM9/ARM7 execution |
-| `eglantine_ctr` | `rust/crates/ctr_core` | Safe Rust API for restricted 3DSX loading and ARM11 execution |
 | `eglantine-library` | `rust/crates/eglantine_library` | Shared console identifiers, families, and library layouts for GPUI and Android |
 | `eglantine_ffi` | `rust/crates/eglantine_ffi` | `staticlib` (`eglantine_rs`) exporting the direct SM86 `extern "C"` symbols via `#[used]` anchors |
 
@@ -29,15 +27,13 @@ Retire a duplicate only after identical outputs, failure behavior, and acceptabl
 
 ## Nintendo DS and Nintendo 3DS
 
-Both dependency-free crates expose `Machine::load`, `step`, `run_until`, and read-only access to guest registers and memory. The headless entry points validate synthetic guest programs. Frontend launch and playable title support require later milestones.
+First-party native C++20 cores live in `src/emulation/ds/` (`ds_core`, namespace `Emulation::Ds`) and `src/emulation/ctr/` (`ctr_core`, namespace `Emulation::Ctr`), both modeled on Citra's core architecture and powered by Eglantine's in-tree `dynarmic::dynarmic` A32 JIT:
 
-- DS validates the ARM9 and ARM7 payload records and their referenced ranges in an NDS image. It models shared main RAM and private ARM7 RAM. A step runs ARM9 before ARM7. A guest fault stops both processors and preserves the effects of any instruction already retired.
-- 3DS loads a restricted 3DSX image with zero relocation entries. It sets code, read-only data, and writable data permissions and zero-fills BSS. A step runs one ARM11 instruction. A fault leaves the failed instruction's state unchanged.
-- Both instruction subsets cover unconditional ARM MOV immediate, LDR literal, STR immediate without writeback, and B.
+- **`ds_core` (`src/emulation/ds/`):** Dual `Dynarmic::A32::Jit` CPUs (`ARM946E-S` v5TE with CP15 TCM/cache control and `ARM7TDMI` v4T), unified ARM7-tick `Timing` scheduler, NDS cartridge header/CRC16/direct-boot & Gamecard `ROMCTRL` model, dual-bus `MemoryBus` (4 MiB Main RAM, `WRAMCNT` Shared WRAM, ARM7 WRAM, ITCM/DTCM, HLE BIOS SWIs), hardware `IPCSYNC`/`IPCFIFO`, 4-channel timers/DMA per CPU, ARM9 `DIV`/`SQRT` accelerators, and dual-engine 2D `Ppu` (VRAM Banks A–I, Mode 0/1/2, Text/Affine/Extended BGs, OAM sprites, `POWCNT1` screen swap).
+- **`ctr_core` (`src/emulation/ctr/`):** Citra-guided `CoreTiming` event scheduler, 4 KiB page-table `MemorySystem` (VRAM, ConfigMem, SharedPage, TLS, physical-to-virtual translation), `Dynarmic::A32::Jit` ARM11 MPCore (`ArchVersion::v6K`) with `ARM11_CP15` (`TPIDRURO` TLS, `CPUID`/`MPIDR`, barriers), 3DSX loader with full absolute & relative relocation tables plus unencrypted NCSD/NCCH ExHeader & BLZ `.code` decompression, Horizon HLE `KernelSystem` (HandleTable, `ControlMemory`, `QueryMemory`, sync objects, `ConnectToPort`, `SendSyncRequest`, `GetSystemTick`, `OutputDebugString`, `ExitProcess`), HLE `ServiceManager` (`srv:`, `gsp::Gpu`, `hid:USER`, `apt:U`, `cfg:u`, `dsp::DSP`, `fs:USER`), and `VideoCore` (PICA200 command lists, GSP `MemoryFill`/`DisplayTransfer`/`TextureCopy`, 90°-rotated top/bottom RGBA8888 presentation).
+- Verify C++ cores with `./build/bin/tests "[ds-core],[ctr-core]"`.
 
-Within each crate, `Cargo.toml` defines the package, `src/lib.rs` exports the public API, `src/loader.rs` validates images, `src/memory.rs` checks guest accesses, `src/cpu.rs` executes instructions, `src/machine.rs` owns session state and execution limits, `src/error.rs` defines typed faults, and `tests/boot.rs` verifies the public API with independently authored fixtures.
-
-Run `cargo test --manifest-path rust/Cargo.toml --locked --offline -p eglantine_ds -p eglantine_ctr` for both cores, or drop the package selectors for the workspace.
+DS and 3DS cores live in native C++20 (`src/emulation/ds` and `src/emulation/ctr`); frontend worker integration and playable title milestones build on top of them.
 
 ## ISPC Kernels & Runtime Switches
 

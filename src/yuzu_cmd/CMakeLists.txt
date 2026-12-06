@@ -46,8 +46,12 @@ set(YUZU_CMD_HOST_SOURCES
     gpui_library.h
     gpui_session.cpp
     gpui_session.h
+    hosted_sdl_session.cpp
+    hosted_sdl_session.h
     sdl_config.cpp
     sdl_config.h
+    sdl_host_window.cpp
+    sdl_host_window.h
     software_keyboard_applet.cpp
     software_keyboard_applet.h
     tas_controller.cpp
@@ -63,6 +67,7 @@ function(configure_sdl_host_target target_name output_name core_target video_cor
     target_link_libraries(${target_name} PRIVATE
         classic_cartridge
         common
+        gpui_ipc
         ${core_target}
         ${hid_core_target}
         ${input_common_target}
@@ -151,6 +156,12 @@ if(TARGET classic_runtime)
         VERBATIM
     )
     install(DIRECTORY "${PROJECT_BINARY_DIR}/classic-notices/" DESTINATION "share/licenses/eglantine/classic")
+endif()
+
+if(TARGET ds_core AND TARGET ctr_core)
+    target_sources(eglantine-core-nx1 PRIVATE handheld_session.cpp handheld_session.h)
+    target_link_libraries(eglantine-core-nx1 PRIVATE ds_core ctr_core)
+    target_compile_definitions(eglantine-core-nx1 PRIVATE EGLANTINE_HANDHELD_RUNTIME)
 endif()
 
 if(TARGET nx2_core)

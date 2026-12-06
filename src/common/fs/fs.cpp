@@ -19,6 +19,153 @@ namespace Common::FS {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+enum class EntryKind {
+    File,
+    Directory,
+};
+
+bool RemoveEntry(const fs::path& path, EntryKind kind, bool recursive) {
+    if (!ValidatePath(path)) {
+        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
+        return false;
+    }
+
+    if (!Exists(path)) {
+        LOG_DEBUG(Common_Filesystem, "Filesystem object at path={} does not exist",
+                  PathToUTF8String(path));
+        return true;
+    }
+
+    const bool matches_kind = kind == EntryKind::File ? IsFile(path) : IsDir(path);
+    if (!matches_kind) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a {}",
+                  PathToUTF8String(path), kind == EntryKind::File ? "file" : "directory");
+        return false;
+    }
+
+    std::error_code ec;
+    if (recursive) {
+        fs::remove_all(path, ec);
+    } else {
+        fs::remove(path, ec);
+    }
+
+    if (ec) {
+        LOG_ERROR(Common_Filesystem, "Failed to remove the {} at path={}, ec_message={}",
+                  kind == EntryKind::File ? "file"
+                  : recursive             ? "directory and its contents"
+                                          : "directory",
+                  PathToUTF8String(path), ec.message());
+        return false;
+    }
+
+    LOG_DEBUG(Common_Filesystem, "Successfully removed the {} at path={}",
+              kind == EntryKind::File ? "file"
+              : recursive             ? "directory and its contents"
+                                      : "directory",
+              PathToUTF8String(path));
+
+    return true;
+}
+
+bool RenameEntry(const fs::path& old_path, const fs::path& new_path, EntryKind kind) {
+    if (!ValidatePath(old_path) || !ValidatePath(new_path)) {
+        LOG_ERROR(Common_Filesystem,
+                  "One or both input path(s) is not valid, old_path={}, new_path={}",
+                  PathToUTF8String(old_path), PathToUTF8String(new_path));
+        return false;
+    }
+
+    if (!Exists(old_path)) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} does not exist",
+                  PathToUTF8String(old_path));
+        return false;
+    }
+
+    const bool matches_kind = kind == EntryKind::File ? IsFile(old_path) : IsDir(old_path);
+    if (!matches_kind) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} is not a {}",
+                  PathToUTF8String(old_path), kind == EntryKind::File ? "file" : "directory");
+        return false;
+    }
+
+    if (Exists(new_path)) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at new_path={} exists",
+                  PathToUTF8String(new_path));
+        return false;
+    }
+
+    std::error_code ec;
+    fs::rename(old_path, new_path, ec);
+
+    if (ec) {
+        LOG_ERROR(Common_Filesystem,
+                  "Failed to rename the {} from old_path={} to new_path={}, ec_message={}",
+                  kind == EntryKind::File ? "file" : "directory", PathToUTF8String(old_path),
+                  PathToUTF8String(new_path), ec.message());
+        return false;
+    }
+
+    LOG_DEBUG(Common_Filesystem, "Successfully renamed the {} from old_path={} to new_path={}",
+              kind == EntryKind::File ? "file" : "directory", PathToUTF8String(old_path),
+              PathToUTF8String(new_path));
+
+    return true;
+}
+
+template <typename DirIter>
+void IterateDirEntriesImpl(const fs::path& path, const DirEntryCallable& callback,
+                           DirEntryFilter filter) {
+    if (!ValidatePath(path)) {
+        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
+        return;
+    }
+    if (!Exists(path)) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} does not exist",
+                  PathToUTF8String(path));
+        return;
+    }
+    if (!IsDir(path)) {
+        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a directory",
+                  PathToUTF8String(path));
+        return;
+    }
+
+    std::error_code ec;
+    bool callback_error = false;
+    // Range-for and status() use the throwing overloads, and nothing above the callers catches a
+    // filesystem_error (the game list worker runs on a thread pool thread), so step with ec.
+    // Skip directories we may not open (C:\System Volume Information and the like) instead of
+    // throwing from the range-for increment when the iterator descends into one.
+    for (DirIter it(path, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code status_ec;
+        const auto type = it->status(status_ec).type();
+        if ((True(filter & DirEntryFilter::File) && type == fs::file_type::regular) ||
+            (True(filter & DirEntryFilter::Directory) && type == fs::file_type::directory)) {
+            if (!callback(*it)) {
+                // The callback asks to stop (e.g. the game list worker is being stopped).
+                callback_error = true;
+                break;
+            }
+        }
+    }
+
+    if (callback_error || ec) {
+        LOG_ERROR(Common_Filesystem,
+                  "Failed to visit all the directory entries of path={}, ec_message={}, "
+                  "callback_error={}",
+                  PathToUTF8String(path), ec.message(), callback_error);
+    } else {
+        LOG_DEBUG(Common_Filesystem, "Visited all the directory entries of path={}",
+                  PathToUTF8String(path));
+    }
+}
+
+} // Anonymous namespace
+
 // File Operations
 
 bool NewFile(const fs::path& path, u64 size) {
@@ -60,80 +207,11 @@ bool NewFile(const fs::path& path, u64 size) {
 }
 
 bool RemoveFile(const fs::path& path) {
-    if (!ValidatePath(path)) {
-        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
-        return false;
-    }
-
-    if (!Exists(path)) {
-        LOG_DEBUG(Common_Filesystem, "Filesystem object at path={} does not exist",
-                  PathToUTF8String(path));
-        return true;
-    }
-
-    if (!IsFile(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a file",
-                  PathToUTF8String(path));
-        return false;
-    }
-
-    std::error_code ec;
-
-    fs::remove(path, ec);
-
-    if (ec) {
-        LOG_ERROR(Common_Filesystem, "Failed to remove the file at path={}, ec_message={}",
-                  PathToUTF8String(path), ec.message());
-        return false;
-    }
-
-    LOG_DEBUG(Common_Filesystem, "Successfully removed the file at path={}",
-              PathToUTF8String(path));
-
-    return true;
+    return RemoveEntry(path, EntryKind::File, false);
 }
 
 bool RenameFile(const fs::path& old_path, const fs::path& new_path) {
-    if (!ValidatePath(old_path) || !ValidatePath(new_path)) {
-        LOG_ERROR(Common_Filesystem,
-                  "One or both input path(s) is not valid, old_path={}, new_path={}",
-                  PathToUTF8String(old_path), PathToUTF8String(new_path));
-        return false;
-    }
-
-    if (!Exists(old_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} does not exist",
-                  PathToUTF8String(old_path));
-        return false;
-    }
-
-    if (!IsFile(old_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} is not a file",
-                  PathToUTF8String(old_path));
-        return false;
-    }
-
-    if (Exists(new_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at new_path={} exists",
-                  PathToUTF8String(new_path));
-        return false;
-    }
-
-    std::error_code ec;
-
-    fs::rename(old_path, new_path, ec);
-
-    if (ec) {
-        LOG_ERROR(Common_Filesystem,
-                  "Failed to rename the file from old_path={} to new_path={}, ec_message={}",
-                  PathToUTF8String(old_path), PathToUTF8String(new_path), ec.message());
-        return false;
-    }
-
-    LOG_DEBUG(Common_Filesystem, "Successfully renamed the file from old_path={} to new_path={}",
-              PathToUTF8String(old_path), PathToUTF8String(new_path));
-
-    return true;
+    return RenameEntry(old_path, new_path, EntryKind::File);
 }
 
 std::shared_ptr<IOFile> FileOpen(const fs::path& path, FileAccessMode mode, FileType type,
@@ -242,72 +320,11 @@ bool CreateParentDirs(const fs::path& path) {
 }
 
 bool RemoveDir(const fs::path& path) {
-    if (!ValidatePath(path)) {
-        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
-        return false;
-    }
-
-    if (!Exists(path)) {
-        LOG_DEBUG(Common_Filesystem, "Filesystem object at path={} does not exist",
-                  PathToUTF8String(path));
-        return true;
-    }
-
-    if (!IsDir(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a directory",
-                  PathToUTF8String(path));
-        return false;
-    }
-
-    std::error_code ec;
-
-    fs::remove(path, ec);
-
-    if (ec) {
-        LOG_ERROR(Common_Filesystem, "Failed to remove the directory at path={}, ec_message={}",
-                  PathToUTF8String(path), ec.message());
-        return false;
-    }
-
-    LOG_DEBUG(Common_Filesystem, "Successfully removed the directory at path={}",
-              PathToUTF8String(path));
-
-    return true;
+    return RemoveEntry(path, EntryKind::Directory, false);
 }
 
 bool RemoveDirRecursively(const fs::path& path) {
-    if (!ValidatePath(path)) {
-        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
-        return false;
-    }
-
-    if (!Exists(path)) {
-        LOG_DEBUG(Common_Filesystem, "Filesystem object at path={} does not exist",
-                  PathToUTF8String(path));
-        return true;
-    }
-
-    if (!IsDir(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a directory",
-                  PathToUTF8String(path));
-        return false;
-    }
-
-    std::error_code ec;
-
-    fs::remove_all(path, ec);
-
-    if (ec) {
-        LOG_ERROR(Common_Filesystem,
-                  "Failed to remove the directory and its contents at path={}, ec_message={}",
-                  PathToUTF8String(path), ec.message());
-        return false;
-    }
-
-    LOG_DEBUG(Common_Filesystem, "Successfully removed the directory and its contents at path={}",
-              PathToUTF8String(path));
-
-    return true;
+    return RemoveEntry(path, EntryKind::Directory, true);
 }
 
 bool RemoveDirContentsRecursively(const fs::path& path) {
@@ -375,122 +392,17 @@ bool RemoveDirContentsRecursively(const fs::path& path) {
 }
 
 bool RenameDir(const fs::path& old_path, const fs::path& new_path) {
-    if (!ValidatePath(old_path) || !ValidatePath(new_path)) {
-        LOG_ERROR(Common_Filesystem,
-                  "One or both input path(s) is not valid, old_path={}, new_path={}",
-                  PathToUTF8String(old_path), PathToUTF8String(new_path));
-        return false;
-    }
-
-    if (!Exists(old_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} does not exist",
-                  PathToUTF8String(old_path));
-        return false;
-    }
-
-    if (!IsDir(old_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at old_path={} is not a directory",
-                  PathToUTF8String(old_path));
-        return false;
-    }
-
-    if (Exists(new_path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at new_path={} exists",
-                  PathToUTF8String(new_path));
-        return false;
-    }
-
-    std::error_code ec;
-
-    fs::rename(old_path, new_path, ec);
-
-    if (ec) {
-        LOG_ERROR(Common_Filesystem,
-                  "Failed to rename the file from old_path={} to new_path={}, ec_message={}",
-                  PathToUTF8String(old_path), PathToUTF8String(new_path), ec.message());
-        return false;
-    }
-
-    LOG_DEBUG(Common_Filesystem, "Successfully renamed the file from old_path={} to new_path={}",
-              PathToUTF8String(old_path), PathToUTF8String(new_path));
-
-    return true;
+    return RenameEntry(old_path, new_path, EntryKind::Directory);
 }
 
-void IterateDirEntries(const std::filesystem::path& path, const DirEntryCallable& callback, DirEntryFilter filter) {
-    if (!ValidatePath(path)) {
-        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
-        return;
-    }
-    if (!Exists(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} does not exist", PathToUTF8String(path));
-        return;
-    }
-    if (!IsDir(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a directory", PathToUTF8String(path));
-        return;
-    }
-
-    std::error_code ec;
-    bool callback_error = false;
-    // Range-for and status() use the throwing overloads, and nothing above the callers catches a
-    // filesystem_error (the game list worker runs on a thread pool thread), so step with ec.
-    for (fs::directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code status_ec;
-        const auto type = it->status(status_ec).type();
-        if ((True(filter & DirEntryFilter::File) && type == fs::file_type::regular)
-        || (True(filter & DirEntryFilter::Directory) && type == fs::file_type::directory)) {
-            if (!callback(*it)) {
-                // The callback asks to stop (e.g. the game list worker is being stopped).
-                callback_error = true;
-                break;
-            }
-        }
-    }
-
-    if (callback_error || ec) {
-        LOG_ERROR(Common_Filesystem, "Failed to visit all the directory entries of path={}, ec_message={}, callback_error={}", PathToUTF8String(path), ec.message(), callback_error);
-    } else {
-        LOG_DEBUG(Common_Filesystem, "Visited all the directory entries of path={}", PathToUTF8String(path));
-    }
+void IterateDirEntries(const std::filesystem::path& path, const DirEntryCallable& callback,
+                       DirEntryFilter filter) {
+    IterateDirEntriesImpl<fs::directory_iterator>(path, callback, filter);
 }
 
-void IterateDirEntriesRecursively(const std::filesystem::path& path, const DirEntryCallable& callback, DirEntryFilter filter) {
-    if (!ValidatePath(path)) {
-        LOG_ERROR(Common_Filesystem, "Input path is not valid, path={}", PathToUTF8String(path));
-        return;
-    }
-    if (!Exists(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} does not exist", PathToUTF8String(path));
-        return;
-    }
-    if (!IsDir(path)) {
-        LOG_ERROR(Common_Filesystem, "Filesystem object at path={} is not a directory", PathToUTF8String(path));
-        return;
-    }
-
-    std::error_code ec;
-    bool callback_error = false;
-    // MSVC should now be fixed... right... right?!?!?!
-    // Skip directories we may not open (C:\System Volume Information and the like) instead of
-    // throwing from the range-for increment when the iterator descends into one.
-    for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code status_ec;
-        const auto type = it->status(status_ec).type();
-        if ((True(filter & DirEntryFilter::File) && type == fs::file_type::regular)
-        || (True(filter & DirEntryFilter::Directory) && type == fs::file_type::directory)) {
-            if (!callback(*it)) {
-                // The callback asks to stop (e.g. the game list worker is being stopped).
-                callback_error = true;
-                break;
-            }
-        }
-    }
-    if (callback_error || ec) {
-        LOG_ERROR(Common_Filesystem, "Failed to visit all the directory entries of path={}, ec_message={}, callback_error={}", PathToUTF8String(path), ec.message(), callback_error);
-    } else {
-        LOG_DEBUG(Common_Filesystem, "Visited all the directory entries of path={}", PathToUTF8String(path));
-    }
+void IterateDirEntriesRecursively(const std::filesystem::path& path,
+                                  const DirEntryCallable& callback, DirEntryFilter filter) {
+    IterateDirEntriesImpl<fs::recursive_directory_iterator>(path, callback, filter);
 }
 
 // Generic Filesystem Operations

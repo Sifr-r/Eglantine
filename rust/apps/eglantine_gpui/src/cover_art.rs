@@ -15,6 +15,43 @@ const MIN_CANDIDATE_SCORE: i32 = 300;
 const MAX_ICON_DOWNLOADS: usize = 3;
 const LIBRETRO_FORBIDDEN: [char; 11] = ['&', '*', '/', ':', '`', '<', '>', '?', '\\', '|', '"'];
 
+pub(crate) fn cache_validated_image(
+    cache_dir: &Path,
+    game_path: &Path,
+    bytes: &[u8],
+    prefix: &str,
+    max_dim: u32,
+    max_alloc: u64,
+    format_err: &str,
+    decode_err: impl FnOnce(&image::ImageError) -> String,
+) -> Result<PathBuf, String> {
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => return Err(format_err.to_owned()),
+    };
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes));
+    let format = image::ImageFormat::from_extension(ext)
+        .ok_or_else(|| format_err.to_owned())?;
+    reader.set_format(format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_dim);
+    limits.max_image_height = Some(max_dim);
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    reader.decode().map_err(|error| decode_err(&error))?;
+
+    let mut hash = DefaultHasher::new();
+    game_path.hash(&mut hash);
+    bytes.hash(&mut hash);
+    let path = cache_dir.join(format!("{prefix}{:016x}.{ext}", hash.finish()));
+    if !path.is_file() {
+        replace(&path, bytes)?;
+    }
+    Ok(path)
+}
+
 pub fn validate_and_cache_cover(
     cache_dir: &Path,
     game_path: &Path,
@@ -26,33 +63,16 @@ pub fn validate_and_cache_cover(
     if bytes.len() > MAX_COVER_BYTES {
         return Err("Cover image exceeds the 16 MiB size limit.".into());
     }
-    let ext = match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => "png",
-        Ok(image::ImageFormat::Jpeg) => "jpg",
-        Ok(image::ImageFormat::WebP) => "webp",
-        _ => return Err("Unsupported cover image format (expected PNG, JPG, or WebP).".into()),
-    };
-    let mut reader = image::ImageReader::new(io::Cursor::new(bytes));
-    let format = image::ImageFormat::from_extension(ext)
-        .ok_or_else(|| "Unsupported cover image format.".to_owned())?;
-    reader.set_format(format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(96 * 1024 * 1024);
-    reader.limits(limits);
-    reader
-        .decode()
-        .map_err(|error| format!("Could not decode cover image: {error}"))?;
-
-    let mut hash = DefaultHasher::new();
-    game_path.hash(&mut hash);
-    bytes.hash(&mut hash);
-    let path = cache_dir.join(format!("custom-{:016x}.{ext}", hash.finish()));
-    if !path.is_file() {
-        replace(&path, bytes)?;
-    }
-    Ok(path)
+    cache_validated_image(
+        cache_dir,
+        game_path,
+        bytes,
+        "custom-",
+        4096,
+        96 * 1024 * 1024,
+        "Unsupported cover image format (expected PNG, JPG, or WebP).",
+        |error| format!("Could not decode cover image: {error}"),
+    )
 }
 
 pub fn sanitize_libretro_name(title: &str) -> String {
@@ -251,12 +271,13 @@ pub fn score_candidate_title(candidate: &str, query: &str) -> i32 {
     score
 }
 
-pub fn url_encode_segment(segment: &str) -> String {
-    let mut encoded = String::with_capacity(segment.len());
-    for byte in segment.as_bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
+fn percent_encode(input: &str, space_as_plus: bool) -> String {
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             encoded.push(char::from(*byte));
+        } else if space_as_plus && *byte == b' ' {
+            encoded.push('+');
         } else {
             encoded.push('%');
             encoded.push(hex_digit(byte >> 4));
@@ -266,20 +287,12 @@ pub fn url_encode_segment(segment: &str) -> String {
     encoded
 }
 
+pub fn url_encode_segment(segment: &str) -> String {
+    percent_encode(segment, false)
+}
+
 fn form_url_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(*byte));
-        } else if *byte == b' ' {
-            encoded.push('+');
-        } else {
-            encoded.push('%');
-            encoded.push(hex_digit(byte >> 4));
-            encoded.push(hex_digit(byte & 0x0f));
-        }
-    }
-    encoded
+    percent_encode(value, true)
 }
 
 fn hex_digit(nibble: u8) -> char {
@@ -401,6 +414,13 @@ fn eden_boxart_urls(titles: &[String]) -> Vec<String> {
     urls
 }
 
+fn switch_program_id_urls(id: &str) -> [String; 2] {
+    [
+        format!("https://raw.githubusercontent.com/mushymeow/eglantine-covers/main/{id}.png"),
+        format!("https://tinfoil.media/ti/{id}/512/512/"),
+    ]
+}
+
 pub fn candidate_urls(
     query: &str,
     console: Option<ConsoleId>,
@@ -420,10 +440,9 @@ pub fn candidate_urls(
 
     if matches!(console, None | Some(ConsoleId::Switch | ConsoleId::Switch2)) {
         if let Some(id) = valid_program_id(program_id) {
-            push_unique(format!(
-                "https://raw.githubusercontent.com/mushymeow/eglantine-covers/main/{id}.png"
-            ));
-            push_unique(format!("https://tinfoil.media/ti/{id}/512/512/"));
+            for url in switch_program_id_urls(&id) {
+                push_unique(url);
+            }
         }
         let resolved = resolve_game_name_alias(trimmed, program_id);
         if !resolved.is_empty() {
@@ -612,16 +631,10 @@ pub fn pull_online_cover(
         }
 
         if let Some(id) = &valid_id {
-            let cover_url = format!(
-                "https://raw.githubusercontent.com/mushymeow/eglantine-covers/main/{id}.png"
-            );
-            if let Some(path) = try_fetch_cover(cache_dir, game_path, &cover_url, &mut last_error)? {
-                return Ok(path);
-            }
-
-            let tinfoil_url = format!("https://tinfoil.media/ti/{id}/512/512/");
-            if let Some(path) = try_fetch_cover(cache_dir, game_path, &tinfoil_url, &mut last_error)? {
-                return Ok(path);
+            for url in switch_program_id_urls(id) {
+                if let Some(path) = try_fetch_cover(cache_dir, game_path, &url, &mut last_error)? {
+                    return Ok(path);
+                }
             }
 
             let txt_url = format!(

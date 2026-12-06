@@ -11,14 +11,6 @@ name = "eglantine_ampere_spirv"
 version = "0.1.0"
 
 [[package]]
-name = "eglantine_ctr"
-version = "0.1.0"
-
-[[package]]
-name = "eglantine_ds"
-version = "0.1.0"
-
-[[package]]
 name = "eglantine_ffi"
 version = "0.1.0"
 dependencies = [

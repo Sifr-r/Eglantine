@@ -23,6 +23,7 @@
 #include "mcp/context.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -328,60 +329,40 @@ json LevelSchema() {
 
 /// Registers summarize_since, timeline_export, compare_runs and firmware_status.
 void RegisterTimelineTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "summarize_since",
-        .title = "Summarize the timeline",
-        .description = "Digest of what happened since since_seq: event counts per kind, the most "
-                       "frequent clusters of similar events (numbers collapsed, so thousands of "
-                       "repeats are one row with a count and frame range), every crash and newly "
-                       "seen unimplemented command, and current perf. Logs at warning+ by default.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"since_seq", {{"type", "integer"}, {"minimum", 0}}},
-                           {"min_level", LevelSchema()},
-                           {"top", {{"type", "integer"}, {"minimum", 1}, {"maximum", 200}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .handler = SummarizeSince,
-    });
-    registry.Add(Tool{
-        .name = "timeline_export",
-        .title = "Export the timeline",
-        .description = "Write the timeline since since_seq as JSONL to <log dir>/mcp/<name>.jsonl, "
-                       "for bug reports and for compare_runs (e.g. export 'before', change code or "
-                       "a knob, replay the same route/TAS, export 'after').",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}},
-                           {"since_seq", {{"type", "integer"}, {"minimum", 0}}},
-                           {"min_level", LevelSchema()}}},
-                         {"required", {"name"}},
-                         {"additionalProperties", false}},
-        .handler = TimelineExport,
-    });
-    registry.Add(Tool{
-        .name = "compare_runs",
-        .title = "Compare two runs",
-        .description = "Diff two exported timelines by event cluster: what appears only in a, only "
-                       "in b, and what changed more than 2x in frequency. The way to show what a "
-                       "code change or setting did to the emulator's behaviour.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"a", {{"type", "string"}}},
-                           {"b", {{"type", "string"}}},
-                           {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 500}}}}},
-                         {"required", {"a", "b"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = CompareRuns,
-    });
-    registry.Add(Tool{
-        .name = "firmware_status",
-        .title = "Firmware status",
-        .description = "Whether system firmware is installed and its version.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .handler = FirmwareStatus,
-    });
+    registry.Add(MakeTool(
+        "summarize_since", "Summarize the timeline",
+        "Digest of what happened since since_seq: event counts per kind, the most "
+        "frequent clusters of similar events (numbers collapsed, so thousands of "
+        "repeats are one row with a count and frame range), every crash and newly "
+        "seen unimplemented command, and current perf. Logs at warning+ by default.",
+        ObjSchema({{"since_seq", IntProp({}, 0)},
+                   {"min_level", LevelSchema()},
+                   {"top", IntProp({}, 1, 200)}}),
+        Flags::kReadOnlyOnce, SummarizeSince));
+    registry.Add(MakeTool(
+        "timeline_export", "Export the timeline",
+        "Write the timeline since since_seq as JSONL to <log dir>/mcp/<name>.jsonl, "
+        "for bug reports and for compare_runs (e.g. export 'before', change code or "
+        "a knob, replay the same route/TAS, export 'after').",
+        ObjSchema({{"name", NameProp({}, 64)},
+                   {"since_seq", IntProp({}, 0)},
+                   {"min_level", LevelSchema()}},
+                  {"name"}),
+        Flags::kNone, TimelineExport));
+    registry.Add(MakeTool(
+        "compare_runs", "Compare two runs",
+        "Diff two exported timelines by event cluster: what appears only in a, only "
+        "in b, and what changed more than 2x in frequency. The way to show what a "
+        "code change or setting did to the emulator's behaviour.",
+        ObjSchema({{"a", StrProp()},
+                   {"b", StrProp()},
+                   {"limit", LimitProp(1, 500)}},
+                  {"a", "b"}),
+        Flags::kReadOnly, CompareRuns));
+    registry.Add(MakeTool(
+        "firmware_status", "Firmware status",
+        "Whether system firmware is installed and its version.",
+        Flags::kReadOnly, FirmwareStatus));
 }
 
 } // namespace Mcp

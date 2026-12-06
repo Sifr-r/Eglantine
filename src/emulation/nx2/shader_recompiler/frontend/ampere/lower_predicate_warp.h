@@ -13,8 +13,7 @@ inline StepOutcome LowerVote(LoweringState& s) {
     if (s.insn.words[1] || s.insn.Bits(72, 2) > 2 || (s.insn.words[2] & ~0x078e0300U)) {
         return s.Fail("native vote mode");
     }
-    s.Emit(s.Base(0x50d8000000000000ULL) | (u64{s.insn.Bits(87, 4)} << 39) |
-           (u64{s.insn.Bits(81, 3)} << 45) | (u64{s.insn.Bits(72, 2)} << 48));
+    s.EmitVote(s.DestReg(), s.insn.Bits(87, 4), s.insn.Bits(81, 3), s.insn.Bits(72, 2));
     return StepOutcome::Continue;
 }
 
@@ -26,14 +25,10 @@ inline StepOutcome LowerVoteU(LoweringState& s) {
         return s.Fail("native uniform vote mode");
     }
     const u32 temporary = output == 7 ? 7U : 6U - output;
-    const u32 mask = 1U << temporary;
-    if (output != 7) s.SavePredicate(mask);
-    s.Emit(0x50d8000000070000ULL | s.UniformRegister(target) | (u64{s.insn.Bits(87, 4)} << 39) |
-           (u64{temporary} << 45) | (u64{s.insn.Bits(72, 2)} << 48));
-    if (output != 7) {
-        s.MergePredicateToUniform(mask);
-        s.RestorePredicate(mask);
-    }
+    const u32 mask = output != 7 ? (1U << temporary) : 0U;
+    s.WithUniformPred(mask, [&] {
+        s.EmitVote(s.UniformRegister(target), s.insn.Bits(87, 4), temporary, s.insn.Bits(72, 2));
+    });
     return StepOutcome::Continue;
 }
 
@@ -168,17 +163,15 @@ inline StepOutcome LowerRedux(LoweringState& s) {
     s.Emit(0x50d8000000070000ULL | 250 | (u64{7} << 39) | (u64{7} << 45) | (u64{1} << 48));
     s.MovImm(target, minimum ? ~0U : 0U);
     for (u32 lane = 0; lane < 32; ++lane) {
-        s.Emit(0xef10000000070000ULL | 251 | (u64{source} << 8) | (u64{lane} << 20) |
-               (u64{1} << 28) | (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
+        s.EmitShfl(251, source, lane, 31, (u64{1} << 28) | (u64{1} << 29));
         if (signed_order) {
-            s.Emit(0x0400000000070000ULL | 251 | (u64{251} << 8) | (u64{0x80000000U} << 20) |
-                   (u64{2} << 53));
+            s.EmitLop32I(251, 251, 0x80000000U, 2);
         }
-        s.Emit(0x3828000000070000ULL | 252 | (u64{250} << 8) | (u64{lane} << 20));
-        s.Emit(0x0400000000070000ULL | 252 | (u64{252} << 8) | (u64{1} << 20));
-        s.Emit(0x5c10000000070000ULL | 252 | (u64{255} << 8) | (u64{252} << 20) | (u64{1} << 48));
-        s.Emit(0x5c40000000070000ULL | 251 | (u64{251} << 8) | (u64{252} << 20) | (u64{7} << 48) |
-               (u64{minimum} << 40) | (u64{minimum} << 41));
+        s.EmitShrImm(252, 250, lane);
+        s.EmitLop32I(252, 252, 1);
+        s.EmitIAdd(252, 255, 252, u64{1} << 48);
+        s.EmitLop(251, 251, 252,
+                  (u64{7} << 48) | (u64{minimum} << 40) | (u64{minimum} << 41));
         if (minimum) {
             s.Emit(0x5c20000000070000ULL | target | (u64{target} << 8) | (u64{251} << 20) |
                    (u64{7} << 39));
@@ -186,15 +179,13 @@ inline StepOutcome LowerRedux(LoweringState& s) {
             s.Emit(0x5c20000000070000ULL | target | (u64{target} << 8) | (u64{251} << 20) |
                    (u64{15} << 39));
         } else if (logical) {
-            s.Emit(0x5c40000000070000ULL | target | (u64{target} << 8) | (u64{251} << 20) |
-                   (u64{logical} << 41) | (u64{7} << 48));
+            s.EmitLop(target, target, 251, (u64{logical} << 41) | (u64{7} << 48));
         } else {
-            s.Emit(0x5c10000000070000ULL | target | (u64{target} << 8) | (u64{251} << 20));
+            s.EmitIAdd(target, target, 251);
         }
     }
     if (signed_order) {
-        s.Emit(0x0400000000070000ULL | target | (u64{target} << 8) | (u64{0x80000000U} << 20) |
-               (u64{2} << 53));
+        s.EmitLop32I(target, target, 0x80000000U, 2);
     }
     return StepOutcome::Continue;
 }
@@ -345,50 +336,54 @@ inline StepOutcome LowerSetp(LoweringState& s) {
 }
 
 inline StepOutcome LowerShfl(LoweringState& s) {
+    bool lane_imm = false;
+    bool clamp_imm = false;
+    u32 mode = 0;
+    u32 lane = 0;
+    u32 clamp_field = 0;
+    u32 pred_out = 7;
     if (s.opcode == 0x389) {
-        const bool lane_imm = s.insn.Bits(80, 1) != 0;
-        const bool clamp_imm = s.insn.Bits(79, 1) != 0;
-        const u32 mode = s.insn.Bits(76, 2);
-        const u32 lane = lane_imm ? s.insn.Bits(32, 5) : s.insn.Bits(32, 8);
-        const u32 clamp_field = clamp_imm ? s.insn.Bits(40, 13) : s.insn.Bits(64, 8);
+        lane_imm = s.insn.Bits(80, 1) != 0;
+        clamp_imm = s.insn.Bits(79, 1) != 0;
+        mode = s.insn.Bits(76, 2);
+        lane = lane_imm ? s.insn.Bits(32, 5) : s.insn.Bits(32, 8);
+        clamp_field = clamp_imm ? s.insn.Bits(40, 13) : s.insn.Bits(64, 8);
+        pred_out = s.insn.Bits(81, 3);
         if (s.insn.Bits(78, 1) ||
             (s.insn.words[2] & ~(0x000fb000U | (clamp_imm ? 0U : 0xffU))) != 0) {
             return s.Fail("native shuffle mode");
         }
-        s.Emit(0xef10000000000000ULL | s.predicate | s.dest | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{lane} << 20) | (u64{lane_imm} << 28) | (u64{clamp_imm} << 29) |
-               (u64{mode} << 30) | (u64{clamp_field} << (clamp_imm ? 34 : 39)) |
-               (u64{s.insn.Bits(81, 3)} << 48));
-        return StepOutcome::Continue;
-    }
-    if (s.opcode == 0xf89) {
-        const u32 lane = s.insn.Bits(53, 5);
-        const u32 mask = s.insn.Bits(40, 13);
-        const u32 mode = s.insn.Bits(58, 2);
+    } else if (s.opcode == 0xf89) {
+        lane_imm = true;
+        clamp_imm = true;
+        lane = s.insn.Bits(53, 5);
+        clamp_field = s.insn.Bits(40, 13);
+        mode = s.insn.Bits(58, 2);
         if (s.insn.words[2] != 0x000e0000 || s.insn.Bits(32, 8) || s.insn.Bits(60, 4)) {
             return s.Fail("native immediate shuffle mode");
         }
-        s.Emit(s.Base(0xef10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) | (u64{lane} << 20) |
-               (u64{1} << 28) | (u64{1} << 29) | (u64{mode} << 30) | (u64{mask} << 34) |
-               (u64{7} << 48));
-        return StepOutcome::Continue;
-    }
-    if (s.opcode == 0x989) {
+    } else if (s.opcode == 0x989) {
+        lane_imm = true;
+        lane = s.insn.Bits(53, 5);
+        mode = s.insn.Bits(58, 2);
+        clamp_field = s.insn.Bits(64, 8);
+        pred_out = s.insn.Bits(81, 3);
         if ((s.insn.words[1] & 0xf01fffffU) || (s.insn.words[2] & ~0x000e00ffU)) {
             return s.Fail("native register-mask shuffle mode");
         }
-        s.Emit(s.Base(0xef10000000000000ULL) | (u64{s.insn.Bits(24, 8)} << 8) |
-               (u64{s.insn.Bits(53, 5)} << 20) | (u64{1} << 28) |
-               (u64{s.insn.Bits(58, 2)} << 30) | (u64{s.insn.Bits(64, 8)} << 39) |
-               (u64{s.insn.Bits(81, 3)} << 48));
-        return StepOutcome::Continue;
-    }
-    if ((s.insn.words[2] & ~0x000e0000U) || s.insn.Bits(53, 5) || s.insn.Bits(60, 4)) {
-        return s.Fail("native shuffle mode");
+    } else {
+        clamp_imm = true;
+        lane = s.insn.Bits(32, 8);
+        mode = s.insn.Bits(58, 2);
+        clamp_field = s.insn.Bits(40, 13);
+        pred_out = s.insn.Bits(81, 3);
+        if ((s.insn.words[2] & ~0x000e0000U) || s.insn.Bits(53, 5) || s.insn.Bits(60, 4)) {
+            return s.Fail("native shuffle mode");
+        }
     }
     s.Emit(0xef10000000000000ULL | s.predicate | s.dest | (u64{s.insn.Bits(24, 8)} << 8) |
-           (u64{s.insn.Bits(32, 8)} << 20) | (u64{1} << 29) | (u64{s.insn.Bits(58, 2)} << 30) |
-           (u64{s.insn.Bits(40, 13)} << 34) | (u64{s.insn.Bits(81, 3)} << 48));
+           (u64{lane} << 20) | (u64{lane_imm} << 28) | (u64{clamp_imm} << 29) | (u64{mode} << 30) |
+           (u64{clamp_field} << (clamp_imm ? 34 : 39)) | (u64{pred_out} << 48));
     return StepOutcome::Continue;
 }
 

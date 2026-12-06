@@ -11,7 +11,7 @@ use eglantine_gpui::{
     content::{self, ContentOperation},
     cover_art,
     emulator_config::EmulatorSetting,
-    session::{EmbedTarget, SessionEvent, TasStatus},
+    session::{EmbedTarget, LaunchOptions, SessionEvent, TasStatus},
     software_keyboard::SoftwareKeyboardState,
 };
 use gpui::{Context, PathPromptOptions, Window};
@@ -172,6 +172,13 @@ impl Shell {
         window.focus(&self.focus);
     }
 
+    fn resume_ble_handoff(&mut self, handoff: Option<&str>) {
+        self.active_ble_handoff = None;
+        self.ble_handoff_deadline = None;
+        self.controller.set_native_muted(false);
+        self.controller.resume_native_with_handoff(handoff);
+    }
+
     fn on_session_stopped(&mut self, window: &mut Window) {
         self.close_settings_menu();
         self.session = Session::Idle;
@@ -185,9 +192,7 @@ impl Shell {
         self.target = self.return_target;
         self.session_path = None;
         let handoff = self.active_ble_handoff.take();
-        self.ble_handoff_deadline = None;
-        self.controller.set_native_muted(false);
-        self.controller.resume_native_with_handoff(handoff.as_deref());
+        self.resume_ble_handoff(handoff.as_deref());
         self.scroll_to_game(self.selected);
         window.activate_window();
         window.focus(&self.focus);
@@ -205,9 +210,7 @@ impl Shell {
         if self.session == Session::Starting {
             self.session = Session::Idle;
             let handoff = self.active_ble_handoff.take();
-            self.ble_handoff_deadline = None;
-            self.controller.set_native_muted(false);
-            self.controller.resume_native_with_handoff(handoff.as_deref());
+            self.resume_ble_handoff(handoff.as_deref());
         } else if self.session == Session::Pausing {
             self.session = Session::Running;
         } else if matches!(self.session, Session::Closing | Session::Resuming) {
@@ -291,6 +294,42 @@ impl Shell {
         }).detach();
     }
 
+    fn spawn_single_cover_update(
+        &mut self,
+        game_path: PathBuf,
+        busy_message: &'static str,
+        success_message: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+    ) {
+        self.cover_art_busy = true;
+        self.message = Some(busy_message.into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { work() });
+        cx.spawn_in(window, async move |entity, cx| {
+            let result = task.await;
+            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
+                shell.cover_art_busy = false;
+                match result {
+                    Ok(cover_path) => {
+                        if let Some(library) = &mut shell.library {
+                            match library.set_custom_cover(&game_path, cover_path) {
+                                Ok(()) => {
+                                    shell.finish_cover_art_update();
+                                    shell.message = Some(success_message.into());
+                                }
+                                Err(error) => shell.message = Some(error),
+                            }
+                        }
+                    }
+                    Err(error) => shell.message = Some(error),
+                }
+                cx.notify();
+            }));
+        }).detach();
+    }
+
     fn apply_local_cover_file(
         &mut self,
         game_path: PathBuf,
@@ -303,36 +342,19 @@ impl Shell {
         }
         let Some(library) = &self.library else { return };
         let cache_dir = library.cache_dir();
-        self.cover_art_busy = true;
-        self.message = Some("Updating cover art…".into());
-        cx.notify();
         let game_for_task = game_path.clone();
-        let task = cx.background_executor().spawn(async move {
-            let bytes = fs::read(&image_path)
-                .map_err(|error| format!("Could not read {}: {error}", image_path.display()))?;
-            cover_art::validate_and_cache_cover(&cache_dir, &game_for_task, &bytes)
-        });
-        cx.spawn_in(window, async move |entity, cx| {
-            let result = task.await;
-            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
-                shell.cover_art_busy = false;
-                match result {
-                    Ok(cover_path) => {
-                        if let Some(library) = &mut shell.library {
-                            match library.set_custom_cover(&game_path, cover_path) {
-                                Ok(()) => {
-                                    shell.finish_cover_art_update();
-                                    shell.message = Some("Cover art updated.".into());
-                                }
-                                Err(error) => shell.message = Some(error),
-                            }
-                        }
-                    }
-                    Err(error) => shell.message = Some(error),
-                }
-                cx.notify();
-            }));
-        }).detach();
+        self.spawn_single_cover_update(
+            game_path,
+            "Updating cover art…",
+            "Cover art updated.",
+            window,
+            cx,
+            move || {
+                let bytes = fs::read(&image_path)
+                    .map_err(|error| format!("Could not read {}: {error}", image_path.display()))?;
+                cover_art::validate_and_cache_cover(&cache_dir, &game_for_task, &bytes)
+            },
+        );
     }
 
     pub(super) fn pull_selected_cover(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -354,40 +376,23 @@ impl Shell {
         } else {
             self.cover_art_query.trim().to_owned()
         };
-        self.cover_art_busy = true;
-        self.message = Some("Pulling cover art…".into());
-        cx.notify();
         let game_for_task = game_path.clone();
-        let task = cx.background_executor().spawn(async move {
-            cover_art::pull_online_cover(
-                &cache_dir,
-                &game_for_task,
-                &query,
-                console,
-                program_id.as_deref(),
-            )
-        });
-        cx.spawn_in(window, async move |entity, cx| {
-            let result = task.await;
-            let _ = cx.update(|_, cx| entity.update(cx, |shell, cx| {
-                shell.cover_art_busy = false;
-                match result {
-                    Ok(cover_path) => {
-                        if let Some(library) = &mut shell.library {
-                            match library.set_custom_cover(&game_path, cover_path) {
-                                Ok(()) => {
-                                    shell.finish_cover_art_update();
-                                    shell.message = Some("Cover art pulled.".into());
-                                }
-                                Err(error) => shell.message = Some(error),
-                            }
-                        }
-                    }
-                    Err(error) => shell.message = Some(error),
-                }
-                cx.notify();
-            }));
-        }).detach();
+        self.spawn_single_cover_update(
+            game_path,
+            "Pulling cover art…",
+            "Cover art pulled.",
+            window,
+            cx,
+            move || {
+                cover_art::pull_online_cover(
+                    &cache_dir,
+                    &game_for_task,
+                    &query,
+                    console,
+                    program_id.as_deref(),
+                )
+            },
+        );
     }
 
     pub(super) fn pull_all_missing_covers(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -598,24 +603,17 @@ impl Shell {
             self.controller.suspend_native();
             self.client.set_next_ble_handoff(None);
         }
-        let result = match &self.settings {
-            Some(config) => self.client.launch_game_for_console(
-                &launch_path,
-                config,
+        let result = self.client.launch(
+            &launch_path,
+            LaunchOptions {
                 console,
-                self.user_profile_override,
+                settings: self.settings.as_ref(),
+                user_profile_override: self.user_profile_override,
                 gba,
                 embed,
-            ),
-            None => self.client.launch_with_embed_for_console(
-                &launch_path,
-                console,
-                false,
-                None,
-                gba,
-                embed,
-            ),
-        };
+                ..Default::default()
+            },
+        );
         match result {
             Ok(()) => {
                 self.return_target = self.target;
@@ -626,10 +624,7 @@ impl Shell {
                 self.ble_handoff_deadline = None;
             }
             Err(error) => {
-                self.active_ble_handoff = None;
-                self.ble_handoff_deadline = None;
-                self.controller.set_native_muted(false);
-                self.controller.resume_native_with_handoff(ble_handoff.as_deref());
+                self.resume_ble_handoff(ble_handoff.as_deref());
                 self.message = Some(error);
             }
         }

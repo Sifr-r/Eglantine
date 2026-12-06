@@ -381,20 +381,20 @@ Result System::Initialize(const AudioRendererParameterInternal& params,
 
     if (behavior.IsCommandProcessingTimeEstimatorVersion5Supported()) {
         command_processing_time_estimator =
-            std::make_unique<CommandProcessingTimeEstimatorVersion5>(sample_count,
-                                                                     mix_buffer_count);
+            std::make_unique<TableCommandProcessingTimeEstimator>(sample_count, mix_buffer_count,
+                                                                   kVersion5Table);
     } else if (behavior.IsCommandProcessingTimeEstimatorVersion4Supported()) {
         command_processing_time_estimator =
-            std::make_unique<CommandProcessingTimeEstimatorVersion4>(sample_count,
-                                                                     mix_buffer_count);
+            std::make_unique<TableCommandProcessingTimeEstimator>(sample_count, mix_buffer_count,
+                                                                   kVersion4Table);
     } else if (behavior.IsCommandProcessingTimeEstimatorVersion3Supported()) {
         command_processing_time_estimator =
-            std::make_unique<CommandProcessingTimeEstimatorVersion3>(sample_count,
-                                                                     mix_buffer_count);
+            std::make_unique<TableCommandProcessingTimeEstimator>(sample_count, mix_buffer_count,
+                                                                   kVersion3Table);
     } else if (behavior.IsCommandProcessingTimeEstimatorVersion2Supported()) {
         command_processing_time_estimator =
-            std::make_unique<CommandProcessingTimeEstimatorVersion2>(sample_count,
-                                                                     mix_buffer_count);
+            std::make_unique<TableCommandProcessingTimeEstimator>(sample_count, mix_buffer_count,
+                                                                   kVersion2Table);
     } else {
         command_processing_time_estimator =
             std::make_unique<CommandProcessingTimeEstimatorVersion1>(sample_count,

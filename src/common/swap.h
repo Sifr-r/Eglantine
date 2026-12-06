@@ -10,10 +10,12 @@
 
 #pragma once
 
+#include <bit>
+#include <compare>
+#include <concepts>
 #include <cstdlib>
 #include <cstring>
 #include <type_traits>
-#include <bit>
 #include "common/common_types.h"
 
 namespace Common {
@@ -67,22 +69,27 @@ namespace Common {
 }
 #endif
 
+template <typename T>
+    requires (std::is_trivially_copyable_v<T> &&
+              (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8))
+[[nodiscard]] inline T ByteSwap(T value) noexcept {
+    if constexpr (sizeof(T) == 1) {
+        return value;
+    } else if constexpr (sizeof(T) == 2) {
+        return std::bit_cast<T>(swap16(std::bit_cast<u16>(value)));
+    } else if constexpr (sizeof(T) == 4) {
+        return std::bit_cast<T>(swap32(std::bit_cast<u32>(value)));
+    } else if constexpr (sizeof(T) == 8) {
+        return std::bit_cast<T>(swap64(std::bit_cast<u64>(value)));
+    }
+}
+
 [[nodiscard]] inline float swapf(float f) noexcept {
-    static_assert(sizeof(u32) == sizeof(float), "float must be the same size as uint32_t.");
-    u32 value;
-    std::memcpy(&value, &f, sizeof(u32));
-    value = swap32(value);
-    std::memcpy(&f, &value, sizeof(u32));
-    return f;
+    return ByteSwap(f);
 }
 
 [[nodiscard]] inline double swapd(double f) noexcept {
-    static_assert(sizeof(u64) == sizeof(double), "double must be the same size as uint64_t.");
-    u64 value;
-    std::memcpy(&value, &f, sizeof(u64));
-    value = swap64(value);
-    std::memcpy(&f, &value, sizeof(u64));
-    return f;
+    return ByteSwap(f);
 }
 
 } // Namespace Common
@@ -107,217 +114,102 @@ public:
 
     template <typename S>
     SwappedT& operator=(const S& source) {
-        value = swap(T(source));
+        value = swap(static_cast<T>(source));
         return *this;
     }
 
     operator s8() const {
-        return s8(swap());
+        return static_cast<s8>(swap());
     }
     operator u8() const {
-        return u8(swap());
+        return static_cast<u8>(swap());
     }
     operator s16() const {
-        return s16(swap());
+        return static_cast<s16>(swap());
     }
     operator u16() const {
-        return u16(swap());
+        return static_cast<u16>(swap());
     }
     operator s32() const {
-        return s32(swap());
+        return static_cast<s32>(swap());
     }
     operator u32() const {
-        return u32(swap());
+        return static_cast<u32>(swap());
     }
     operator s64() const {
-        return s64(swap());
+        return static_cast<s64>(swap());
     }
     operator u64() const {
-        return u64(swap());
+        return static_cast<u64>(swap());
     }
     operator float() const {
-        return float(swap());
+        return static_cast<float>(swap());
     }
     operator double() const {
-        return double(swap());
+        return static_cast<double>(swap());
     }
 
-    // +v
+    // Unary
     SwappedT operator+() const {
         return +swap();
     }
-    // -v
     SwappedT operator-() const {
         return -swap();
     }
-
-    // v / 5
-    SwappedT operator/(const SwappedT& i) const {
-        return swap() / i.swap();
+    SwappedT operator!() const {
+        return !swap();
     }
-    template <typename S>
-    SwappedT operator/(const S& i) const {
-        return swap() / i;
+    SwappedT operator~() const {
+        return ~swap();
     }
 
-    // v * 5
-    SwappedT operator*(const SwappedT& i) const {
-        return swap() * i.swap();
+    // Increment / decrement
+    SwappedT& operator++() {
+        value = swap(swap() + 1);
+        return *this;
     }
-    template <typename S>
-    SwappedT operator*(const S& i) const {
-        return swap() * i;
+    SwappedT& operator--() {
+        value = swap(swap() - 1);
+        return *this;
     }
-
-    // v + 5
-    SwappedT operator+(const SwappedT& i) const {
-        return swap() + i.swap();
+    SwappedT operator++(int) {
+        SwappedT old = *this;
+        value = swap(swap() + 1);
+        return old;
     }
-    template <typename S>
-    SwappedT operator+(const S& i) const {
-        return swap() + T(i);
-    }
-    // v - 5
-    SwappedT operator-(const SwappedT& i) const {
-        return swap() - i.swap();
-    }
-    template <typename S>
-    SwappedT operator-(const S& i) const {
-        return swap() - T(i);
+    SwappedT operator--(int) {
+        SwappedT old = *this;
+        value = swap(swap() - 1);
+        return old;
     }
 
-    // v += 5
+    // Compound assignment
     SwappedT& operator+=(const SwappedT& i) {
         value = swap(swap() + i.swap());
         return *this;
     }
     template <typename S>
     SwappedT& operator+=(const S& i) {
-        value = swap(swap() + T(i));
+        value = swap(swap() + static_cast<T>(i));
         return *this;
     }
-    // v -= 5
     SwappedT& operator-=(const SwappedT& i) {
         value = swap(swap() - i.swap());
         return *this;
     }
     template <typename S>
     SwappedT& operator-=(const S& i) {
-        value = swap(swap() - T(i));
+        value = swap(swap() - static_cast<T>(i));
         return *this;
-    }
-
-    // ++v
-    SwappedT& operator++() {
-        value = swap(swap() + 1);
-        return *this;
-    }
-    // --v
-    SwappedT& operator--() {
-        value = swap(swap() - 1);
-        return *this;
-    }
-
-    // v++
-    SwappedT operator++(int) {
-        SwappedT old = *this;
-        value = swap(swap() + 1);
-        return old;
-    }
-    // v--
-    SwappedT operator--(int) {
-        SwappedT old = *this;
-        value = swap(swap() - 1);
-        return old;
-    }
-    // Comparison
-    // v == i
-    bool operator==(const SwappedT& i) const {
-        return swap() == i.swap();
-    }
-    template <typename S>
-    bool operator==(const S& i) const {
-        return swap() == i;
-    }
-
-    // v != i
-    bool operator!=(const SwappedT& i) const {
-        return swap() != i.swap();
-    }
-    template <typename S>
-    bool operator!=(const S& i) const {
-        return swap() != i;
-    }
-
-    // v > i
-    bool operator>(const SwappedT& i) const {
-        return swap() > i.swap();
-    }
-    template <typename S>
-    bool operator>(const S& i) const {
-        return swap() > i;
-    }
-
-    // v < i
-    bool operator<(const SwappedT& i) const {
-        return swap() < i.swap();
-    }
-    template <typename S>
-    bool operator<(const S& i) const {
-        return swap() < i;
-    }
-
-    // v >= i
-    bool operator>=(const SwappedT& i) const {
-        return swap() >= i.swap();
-    }
-    template <typename S>
-    bool operator>=(const S& i) const {
-        return swap() >= i;
-    }
-
-    // v <= i
-    bool operator<=(const SwappedT& i) const {
-        return swap() <= i.swap();
-    }
-    template <typename S>
-    bool operator<=(const S& i) const {
-        return swap() <= i;
-    }
-
-    // logical
-    SwappedT operator!() const {
-        return !swap();
-    }
-
-    // bitmath
-    SwappedT operator~() const {
-        return ~swap();
-    }
-
-    SwappedT operator&(const SwappedT& b) const {
-        return swap() & b.swap();
-    }
-    template <typename S>
-    SwappedT operator&(const S& b) const {
-        return swap() & b;
     }
     SwappedT& operator&=(const SwappedT& b) {
         value = swap(swap() & b.swap());
         return *this;
     }
     template <typename S>
-    SwappedT& operator&=(const S b) {
+    SwappedT& operator&=(const S& b) {
         value = swap(swap() & b);
         return *this;
-    }
-
-    SwappedT operator|(const SwappedT& b) const {
-        return swap() | b.swap();
-    }
-    template <typename S>
-    SwappedT operator|(const S& b) const {
-        return swap() | b;
     }
     SwappedT& operator|=(const SwappedT& b) {
         value = swap(swap() | b.swap());
@@ -328,14 +220,6 @@ public:
         value = swap(swap() | b);
         return *this;
     }
-
-    SwappedT operator^(const SwappedT& b) const {
-        return swap() ^ b.swap();
-    }
-    template <typename S>
-    SwappedT operator^(const S& b) const {
-        return swap() ^ b;
-    }
     SwappedT& operator^=(const SwappedT& b) {
         value = swap(swap() ^ b.swap());
         return *this;
@@ -345,180 +229,187 @@ public:
         value = swap(swap() ^ b);
         return *this;
     }
+    template <typename S>
+    SwappedT& operator<<=(const S& b) {
+        value = swap(swap() << b);
+        return *this;
+    }
+    template <typename S>
+    SwappedT& operator>>=(const S& b) {
+        value = swap(swap() >> b);
+        return *this;
+    }
+
+    // Binary arithmetic (hidden friends)
+    friend SwappedT operator+(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() + rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator+(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() + static_cast<T>(rhs);
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator+(const S& lhs, const SwappedT& rhs) {
+        return lhs + rhs.swap();
+    }
+
+    friend SwappedT operator-(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() - rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator-(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() - static_cast<T>(rhs);
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator-(const S& lhs, const SwappedT& rhs) {
+        return lhs - rhs.swap();
+    }
+
+    friend SwappedT operator*(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() * rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator*(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() * rhs;
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator*(const S& lhs, const SwappedT& rhs) {
+        return lhs * rhs.swap();
+    }
+
+    friend SwappedT operator/(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() / rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator/(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() / rhs;
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator/(const S& lhs, const SwappedT& rhs) {
+        return lhs / rhs.swap();
+    }
+
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator%(const S& lhs, const SwappedT& rhs) {
+        return lhs % rhs.swap();
+    }
+
+    // External compound assignment (hidden friends)
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S& operator+=(S& lhs, const SwappedT& rhs) {
+        lhs += rhs.swap();
+        return lhs;
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S& operator-=(S& lhs, const SwappedT& rhs) {
+        lhs -= rhs.swap();
+        return lhs;
+    }
+
+    // Bitwise (hidden friends)
+    friend SwappedT operator&(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() & rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator&(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() & rhs;
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend S operator&(const S& lhs, const SwappedT& rhs) {
+        return lhs & rhs.swap();
+    }
+
+    friend SwappedT operator|(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() | rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator|(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() | rhs;
+    }
+
+    friend SwappedT operator^(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() ^ rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend SwappedT operator^(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() ^ rhs;
+    }
 
     template <typename S>
     SwappedT operator<<(const S& b) const {
         return swap() << b;
     }
     template <typename S>
-    SwappedT& operator<<=(const S& b) const {
-        value = swap(swap() << b);
-        return *this;
-    }
-
-    template <typename S>
     SwappedT operator>>(const S& b) const {
         return swap() >> b;
     }
-    template <typename S>
-    SwappedT& operator>>=(const S& b) const {
-        value = swap(swap() >> b);
-        return *this;
+
+    // Comparison (C++20 hidden friends)
+    friend bool operator==(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() == rhs.swap();
     }
-
-    // Member
-    /** todo **/
-
-    // Arithmetic
-    template <typename S, typename T2, typename F2>
-    friend S operator+(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend S operator-(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend S operator/(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend S operator*(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend S operator%(const S& p, const SwappedT v);
-
-    // Arithmetic + assignments
-    template <typename S, typename T2, typename F2>
-    friend S operator+=(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend S operator-=(const S& p, const SwappedT v);
-
-    // Bitmath
-    template <typename S, typename T2, typename F2>
-    friend S operator&(const S& p, const SwappedT v);
-
-    // Comparison
-    template <typename S, typename T2, typename F2>
-    friend bool operator<(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend bool operator>(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend bool operator<=(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend bool operator>=(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend bool operator!=(const S& p, const SwappedT v);
-
-    template <typename S, typename T2, typename F2>
-    friend bool operator==(const S& p, const SwappedT v);
+    friend auto operator<=>(const SwappedT& lhs, const SwappedT& rhs) {
+        return lhs.swap() <=> rhs.swap();
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend bool operator==(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() == rhs;
+    }
+    template <typename S>
+        requires (!std::same_as<std::remove_cvref_t<S>, SwappedT>)
+    friend auto operator<=>(const SwappedT& lhs, const S& rhs) {
+        return lhs.swap() <=> rhs;
+    }
 };
-
-// Arithmetic
-template <typename S, typename T, typename F>
-S operator+(const S& i, const SwapStructT<T, F> v) {
-    return i + v.swap();
-}
-
-template <typename S, typename T, typename F>
-S operator-(const S& i, const SwapStructT<T, F> v) {
-    return i - v.swap();
-}
-
-template <typename S, typename T, typename F>
-S operator/(const S& i, const SwapStructT<T, F> v) {
-    return i / v.swap();
-}
-
-template <typename S, typename T, typename F>
-S operator*(const S& i, const SwapStructT<T, F> v) {
-    return i * v.swap();
-}
-
-template <typename S, typename T, typename F>
-S operator%(const S& i, const SwapStructT<T, F> v) {
-    return i % v.swap();
-}
-
-// Arithmetic + assignments
-template <typename S, typename T, typename F>
-S& operator+=(S& i, const SwapStructT<T, F> v) {
-    i += v.swap();
-    return i;
-}
-
-template <typename S, typename T, typename F>
-S& operator-=(S& i, const SwapStructT<T, F> v) {
-    i -= v.swap();
-    return i;
-}
-
-// Logical
-template <typename S, typename T, typename F>
-S operator&(const S& i, const SwapStructT<T, F> v) {
-    return i & v.swap();
-}
-
-// Comparison
-template <typename S, typename T, typename F>
-bool operator<(const S& p, const SwapStructT<T, F> v) {
-    return p < v.swap();
-}
-template <typename S, typename T, typename F>
-bool operator>(const S& p, const SwapStructT<T, F> v) {
-    return p > v.swap();
-}
-template <typename S, typename T, typename F>
-bool operator<=(const S& p, const SwapStructT<T, F> v) {
-    return p <= v.swap();
-}
-template <typename S, typename T, typename F>
-bool operator>=(const S& p, const SwapStructT<T, F> v) {
-    return p >= v.swap();
-}
-template <typename S, typename T, typename F>
-bool operator!=(const S& p, const SwapStructT<T, F> v) {
-    return p != v.swap();
-}
-template <typename S, typename T, typename F>
-bool operator==(const S& p, const SwapStructT<T, F> v) {
-    return p == v.swap();
-}
 
 template <typename T>
 struct Swap64T {
     static T swap(T x) {
-        return T(Common::swap64(x));
+        return Common::ByteSwap(x);
     }
 };
 
 template <typename T>
 struct Swap32T {
     static T swap(T x) {
-        return T(Common::swap32(x));
+        return Common::ByteSwap(x);
     }
 };
 
 template <typename T>
 struct Swap16T {
     static T swap(T x) {
-        return T(Common::swap16(x));
+        return Common::ByteSwap(x);
     }
 };
 
 template <typename T>
 struct SwapFloatT {
     static T swap(T x) {
-        return T(Common::swapf(x));
+        return Common::ByteSwap(x);
     }
 };
 
 template <typename T>
 struct SwapDoubleT {
     static T swap(T x) {
-        return T(Common::swapd(x));
+        return Common::ByteSwap(x);
     }
 };
 
@@ -546,15 +437,8 @@ public:
 
 protected:
     T value{};
-    using swap_t = std::conditional_t<
-        std::is_same_v<base, u16>, Swap16T<u16>, std::conditional_t<
-        std::is_same_v<base, s16>, Swap16T<s16>, std::conditional_t<
-        std::is_same_v<base, u32>, Swap32T<u32>, std::conditional_t<
-        std::is_same_v<base, s32>, Swap32T<s32>, std::conditional_t<
-        std::is_same_v<base, u64>, Swap64T<u64>, std::conditional_t<
-        std::is_same_v<base, s64>, Swap64T<s64>, void>>>>>>;
     static T swap(T x) {
-        return T(swap_t::swap(base(x)));
+        return static_cast<T>(Common::ByteSwap(static_cast<base>(x)));
     }
 };
 

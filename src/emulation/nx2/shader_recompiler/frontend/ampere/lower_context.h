@@ -127,6 +127,94 @@ inline u32 WidthToRegCount(u32 width) {
     return width == 6 ? 4U : width == 5 ? 2U : 1U;
 }
 
+inline s64 DecodeBranchRelative(const Instruction& insn, bool mask_low_two_bits = false) {
+    const u32 low = mask_low_two_bits ? (insn.words[1] & ~3U) : insn.words[1];
+    const u64 raw = low | (u64{insn.words[2] & 0x3ffff} << 32);
+    return static_cast<s64>(raw << 14) >> 14;
+}
+
+struct TexLayout {
+    u32 coordinates;
+    u32 count;
+    u32 in_a;
+    bool has_lod;
+    bool offsets;
+    bool depth_compare;
+    u32 handle_slot;
+};
+
+inline TexLayout DecodeTexLayout(const Instruction& insn, u32 opcode) {
+    constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
+    const u32 dimension = insn.Bits(61, 3);
+    const u32 coordinates = coordinate_count[dimension];
+    const u32 lod = insn.Bits(87, 3);
+    const bool has_lod = lod == 2 || lod == 3 || lod == 6 || lod == 7;
+    const bool offsets = insn.Bits(76, 1) != 0;
+    const bool depth_compare = insn.Bits(78, 1) != 0;
+    const u32 handle_slot = opcode == 0x361 ? 1U : 0U;
+    const u32 count =
+        coordinates + handle_slot + (has_lod ? 1U : 0U) + (offsets ? 1U : 0U) +
+        (depth_compare ? 1U : 0U);
+    const u32 in_a = opcode == 0x361 && !insn.Bits(60, 1) ? coordinates
+                   : count <= 4                             ? (count + 1) / 2
+                   : opcode == 0x361                        ? coordinates
+                                                            : 4U;
+    return {coordinates, count, in_a, has_lod, offsets, depth_compare, handle_slot};
+}
+
+struct Tld4Layout {
+    u32 dimension;
+    u32 offset_mode;
+    bool array;
+    bool depth;
+    u32 coordinates;
+    u32 meta;
+    u32 in_a;
+    u32 in_b;
+};
+
+inline Tld4Layout DecodeTld4Layout(const Instruction& insn) {
+    const u32 dimension = insn.Bits(61, 3);
+    const u32 offset_mode = insn.Bits(76, 2);
+    const bool array = dimension == 5;
+    const bool depth = insn.Bits(78, 1) != 0;
+    const u32 coordinates = array ? 3U : 2U;
+    const u32 meta = (offset_mode == 1 ? 1U : offset_mode == 2 ? 2U : 0U) + (depth ? 1U : 0U);
+    const u32 in_a = meta ? coordinates : (coordinates + 1) / 2;
+    const u32 in_b = meta ? meta : coordinates - in_a;
+    return {dimension, offset_mode, array, depth, coordinates, meta, in_a, in_b};
+}
+
+struct AluSourceDescriptor {
+    u32 kind{};
+    u32 reg{};
+    u32 abs{};
+    u32 neg{};
+    bool valid{true};
+};
+
+inline AluSourceDescriptor DecodeAluSourceDescriptor(const Instruction& insn, u32 which) {
+    if (which == 0) {
+        return {0U, insn.Bits(24, 8), insn.Bits(73, 1), insn.Bits(72, 1), true};
+    }
+    const u32 form = insn.Bits(9, 3);
+    if (form < 1 || form > 7) {
+        return {.valid = false};
+    }
+    const bool wide = which == 1 ? (form == 4 || form == 5 || form == 6)
+                                 : (form == 2 || form == 3 || form == 7);
+    if (wide) {
+        const u32 kind = (form == 6 || form == 7) ? 3U : (form == 4 || form == 2) ? 1U : 2U;
+        const u32 reg = kind == 3 ? insn.Bits(32, 8) : 0U;
+        const u32 abs = (kind == 2 || kind == 3) ? insn.Bits(62, 1) : 0U;
+        const u32 neg = (kind == 2 || kind == 3) ? insn.Bits(63, 1) : 0U;
+        return {kind, reg, abs, neg, true};
+    }
+    const bool upper = which == 1 ? (form == 2 || form == 3 || form == 7) : true;
+    return {0U, insn.Bits(upper ? 64 : 32, 8), insn.Bits(upper ? 74 : 62, 1),
+            insn.Bits(upper ? 75 : 63, 1), true};
+}
+
 struct LoweringState {
     std::span<const Instruction> code;
     u32 high_uniforms{};
@@ -251,6 +339,81 @@ struct LoweringState {
         Emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
     }
 
+    void EmitMovC(u32 dst, u64 cbuf, bool unpred = false) {
+        Emit(0x4c98000000000000ULL | (unpred ? u64{7} << 16 : predicate) | dst | (u64{15} << 39) |
+             cbuf);
+    }
+
+    void EmitIAdd(u32 dst, u32 a, u32 b, u64 extra = 0) {
+        Emit(0x5c10000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{b} << 20) | extra);
+    }
+
+    void EmitIAdd32I(u32 dst, u32 a, u32 imm, u64 extra = 0) {
+        Emit(0x1c00000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{imm} << 20) | extra);
+    }
+
+    void EmitLop32I(u32 dst, u32 a, u32 imm, u32 op = 0) {
+        Emit(0x0400000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{imm} << 20) |
+             (u64{op} << 53));
+    }
+
+    void EmitShrImm(u32 dst, u32 a, u32 shift, u64 extra = 0) {
+        Emit(0x3828000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{shift} << 20) | extra);
+    }
+
+    void EmitShlImm(u32 dst, u32 a, u32 shift, u64 extra = 0) {
+        Emit(0x3848000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{shift} << 20) | extra);
+    }
+
+    void EmitLop(u32 dst, u32 a, u32 b, u64 extra = 0) {
+        Emit(0x5c40000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{b} << 20) | extra);
+    }
+
+    void EmitIscadd(u32 dst, u32 a, u32 b, u32 scale, u64 extra = 0) {
+        Emit(0x5c18000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{b} << 20) |
+             (u64{scale} << 39) | extra);
+    }
+
+    void EmitIsetp(u32 pt, u32 a, u32 b, u32 cmp, u32 acc = 7, u64 extra = 0) {
+        Emit(0x5b60000000000000ULL | predicate | 7 | (u64{pt} << 3) | (u64{a} << 8) |
+             (u64{b} << 20) | (u64{acc} << 39) | (u64{cmp} << 49) | extra);
+    }
+
+    void EmitShfl(u32 dst, u32 src, u32 lane, u32 clamp, u64 extra = 0) {
+        Emit(0xef10000000000000ULL | predicate | dst | (u64{src} << 8) | (u64{lane} << 20) |
+             (u64{clamp} << 34) | (u64{7} << 48) | extra);
+    }
+
+    void EmitF2F(u32 dst, u32 src, u32 dst_fmt, u32 src_fmt, u64 extra = 0) {
+        Emit(0x5ca8000000000000ULL | predicate | dst | (u64{dst_fmt} << 8) | (u64{src_fmt} << 10) |
+             (u64{src} << 20) | extra);
+    }
+
+    void EmitSel(u32 dst, u32 a, u32 b, u32 pred_src, u64 extra = 0) {
+        Emit(0x5ca0000000000000ULL | predicate | dst | (u64{a} << 8) | (u64{b} << 20) |
+             (u64{pred_src} << 39) | extra);
+    }
+
+    void EmitVote(u32 dst, u32 pred_src, u32 pred_dst, u32 mode, u64 extra = 0) {
+        Emit(0x50d8000000000000ULL | predicate | dst | (u64{pred_src} << 39) |
+             (u64{pred_dst} << 45) | (u64{mode} << 48) | extra);
+    }
+
+    void EmitI2F(u32 src, u32 src_fmt, u64 is_signed, u32 rounding, u32 lane = 0) {
+        Emit(Base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{src_fmt} << 10) |
+             (is_signed << 13) | (u64{src} << 20) | (u64{rounding} << 39) | (u64{lane} << 41));
+    }
+
+    template <typename Fn>
+    void WithUniformPred(u32 mask, Fn&& fn, u32 scratch_reg = 253) {
+        if (mask != 0) SavePredicate(mask, scratch_reg);
+        fn();
+        if (mask != 0) {
+            MergePredicateToUniform(mask);
+            RestorePredicate(mask, scratch_reg);
+        }
+    }
+
     void SavePredicate(u32 mask = 1U << 6, u32 scratch_reg = 253) {
         Emit(0x38e8000000070000ULL | scratch_reg | (u64{255} << 8) | (u64{mask} << 20));
     }
@@ -273,13 +436,11 @@ struct LoweringState {
         for (u32 i = 0; i < 3; ++i) {
             if (i == 2 && uniform_c) {
                 if ((c & 7) == 7) {
-                    Emit(0x0100000000000000ULL | predicate | 252 | (u64{15} << 12) |
-                         (u64{~0U} << 20));
+                    MovImm(252, ~0U);
                 } else {
                     Emit(0x3800000000000000ULL | predicate | 252 | (u64{239} << 8) |
                          (u64{(6 - (c & 7)) | (1U << 8)} << 20));
-                    Emit(0x5c10000000000000ULL | predicate | 252 | (u64{255} << 8) |
-                         (u64{252} << 20) | (u64{1} << 48));
+                    EmitIAdd(252, 255, 252, u64{1} << 48);
                 }
                 if (c & 8) {
                     lut = ((lut & 0x55) << 1) | ((lut & 0xaa) >> 1);
@@ -320,7 +481,7 @@ struct LoweringState {
                 operand_error = "native constant buffer address";
                 return 255;
             }
-            Emit(0x4c98000000000000ULL | predicate | scratch | (u64{15} << 39) | Cbuf());
+            EmitMovC(scratch, Cbuf());
             reg = scratch;
         }
         if (absolute || negate) {
@@ -328,12 +489,10 @@ struct LoweringState {
                 MovPred(scratch, reg);
             }
             if (absolute) {
-                Emit(0x0400000000000000ULL | predicate | scratch | (u64{scratch} << 8) |
-                     (u64{0x7fffffff} << 20));
+                EmitLop32I(scratch, scratch, 0x7fffffffU);
             }
             if (negate) {
-                Emit(0x0400000000000000ULL | predicate | scratch | (u64{scratch} << 8) |
-                     (u64{0x80000000} << 20) | (u64{2} << 53));
+                EmitLop32I(scratch, scratch, 0x80000000U, 2);
             }
             reg = scratch;
         }
@@ -341,37 +500,13 @@ struct LoweringState {
     }
 
     u32 Operand(u32 which, bool floating = true) {
-        const u32 form = insn.Bits(9, 3);
-        u32 reg{};
-        u32 kind{};
-        u32 abs{};
-        u32 neg{};
-        if (which == 0) {
-            reg = insn.Bits(24, 8);
-            abs = insn.Bits(73, 1);
-            neg = insn.Bits(72, 1);
-        } else {
-            if (form < 1 || form > 7) {
-                operand_error = "native ALU source form";
-                return 255;
-            }
-            const bool wide = which == 1 ? (form == 4 || form == 5 || form == 6)
-                                         : (form == 2 || form == 3 || form == 7);
-            if (wide) {
-                kind = (form == 6 || form == 7) ? 3U : (form == 4 || form == 2) ? 1U : 2U;
-                if (kind == 3) reg = insn.Bits(32, 8);
-                if (kind == 2 || kind == 3) {
-                    abs = insn.Bits(62, 1);
-                    neg = insn.Bits(63, 1);
-                }
-            } else {
-                const bool upper = which == 1 ? (form == 2 || form == 3 || form == 7) : true;
-                reg = insn.Bits(upper ? 64 : 32, 8);
-                abs = insn.Bits(upper ? 74 : 62, 1);
-                neg = insn.Bits(upper ? 75 : 63, 1);
-            }
+        const auto desc = DecodeAluSourceDescriptor(insn, which);
+        if (!desc.valid) {
+            operand_error = "native ALU source form";
+            return 255;
         }
-        return Materialize(kind, reg, 250 + which, floating && abs != 0, floating && neg != 0);
+        return Materialize(desc.kind, desc.reg, 250 + which, floating && desc.abs != 0,
+                           floating && desc.neg != 0);
     }
 
     HalfSource GetHalfSource(u32 which) {
@@ -394,9 +529,8 @@ struct LoweringState {
 
     void ExtractHalf(HalfSource source, u32 lane, u32 target) {
         const bool high = source.swizzle == 3 || (source.swizzle == 0 && lane == 1);
-        Emit(0x5ca8000000000000ULL | predicate | target | (u64{2} << 8) |
-             (u64{source.swizzle == 1 ? 2U : 1U} << 10) | (u64{source.reg} << 20) |
-             (u64{high} << 41) | (u64{source.negate} << 45) | (u64{source.absolute} << 49));
+        EmitF2F(target, source.reg, 2, source.swizzle == 1 ? 2U : 1U,
+                (u64{high} << 41) | (u64{source.negate} << 45) | (u64{source.absolute} << 49));
     }
 
     void Xmad(u32 target, u32 a, u32 b, u32 c, bool a_high, bool b_high, u32 mode,
@@ -411,7 +545,7 @@ struct LoweringState {
         Xmad(250, a, b, c, false, false, 0, immediate);
         Xmad(251, a, b, 255, true, false, 0, immediate);
         Xmad(251, a, b, 251, false, true, 0, immediate);
-        Emit(Base(0x5c18000000000000ULL) | (u64{251} << 8) | (u64{250} << 20) | (u64{16} << 39));
+        EmitIscadd(DestReg(), 251, 250, 16);
     }
 
     void EmitLongMul64High(u32 a, u32 b, bool immediate) {
@@ -419,37 +553,31 @@ struct LoweringState {
         Xmad(251, a, b, 250, true, false, 2, immediate);
         Xmad(250, a, b, 251, false, true, 1, immediate);
         Xmad(252, a, b, 251, true, true, 2, immediate);
-        Emit(0x3828000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{16} << 20));
+        EmitShrImm(250, 250, 16);
     }
 
     void EmitLongMul64Low(u32 a, u32 b, bool immediate) {
         Xmad(250, a, b, 255, false, false, 0, immediate);
         Xmad(251, a, b, 255, true, false, 0, immediate);
         Xmad(251, a, b, 251, false, true, 0, immediate);
-        Emit(0x5c18000000000000ULL | predicate | 250 | (u64{251} << 8) | (u64{250} << 20) |
-             (u64{16} << 39));
+        EmitIscadd(250, 251, 250, 16);
     }
 
     void RightShiftU64Low(u32 target, u32 low, u32 high, u32 shift) {
         MovImm(250, 32);
-        Emit(0x5c10000000000000ULL | predicate | 251 | (u64{250} << 8) | (u64{shift} << 20) |
-             (u64{1} << 48));
+        EmitIAdd(251, 250, shift, u64{1} << 48);
         Emit(0x5c28000000000000ULL | predicate | 250 | (u64{low} << 8) | (u64{shift} << 20));
         Emit(0x5c48000000000000ULL | predicate | 251 | (u64{high} << 8) | (u64{251} << 20));
-        Emit(0x5c40000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{251} << 20) |
-             (u64{1} << 41) | (u64{7} << 48));
-        Emit(0x1c00000000000000ULL | predicate | 251 | (u64{shift} << 8) |
-             (u64{0xffffffe0U} << 20));
+        EmitLop(250, 250, 251, (u64{1} << 41) | (u64{7} << 48));
+        EmitIAdd32I(251, shift, 0xffffffe0U);
         Emit(0x5c28000000000000ULL | predicate | 251 | (u64{high} << 8) | (u64{251} << 20));
-        Emit(0x5c40000000000000ULL | predicate | target | (u64{250} << 8) | (u64{251} << 20) |
-             (u64{1} << 41) | (u64{7} << 48));
+        EmitLop(target, 250, 251, (u64{1} << 41) | (u64{7} << 48));
     }
 
     void EmitZeroNan(u32 source) {
         Emit(0x5800000000000000ULL | predicate | 250 | (u64{source} << 8) |
              (u64{source} << 20) | (u64{7} << 39) | (u64{7} << 48));
-        Emit(0x5c40000000000000ULL | predicate | 250 | (u64{source} << 8) | (u64{250} << 20) |
-             (u64{7} << 48));
+        EmitLop(250, source, 250, u64{7} << 48);
     }
 
     void EmitClampFloatByte(u32 source) {
@@ -464,13 +592,11 @@ struct LoweringState {
 
     void EmitPredicateToBool(u32 target, u32 pred_index, u32 pred_negate) {
         MovImm(target, 1);
-        Emit(0x5ca0000000000000ULL | predicate | target | (u64{target} << 8) | (u64{255} << 20) |
-             (u64{pred_index} << 39) | (u64{pred_negate} << 42));
+        EmitSel(target, target, 255, pred_index, u64{pred_negate} << 42);
     }
 
     void EmitInvert(u32& source, u32 target) {
-        Emit(0x0400000000000000ULL | predicate | target | (u64{source} << 8) |
-             (u64{0xffffffffU} << 20) | (u64{2} << 53));
+        EmitLop32I(target, source, 0xffffffffU, 2);
         source = target;
     }
 
@@ -508,9 +634,7 @@ struct LoweringState {
     }
 
     s64 DecodeBranchRelative(bool mask_low_two_bits = false) const {
-        const u32 low = mask_low_two_bits ? (insn.words[1] & ~3U) : insn.words[1];
-        const u64 raw = low | (u64{insn.words[2] & 0x3ffff} << 32);
-        return static_cast<s64>(raw << 14) >> 14;
+        return detail::DecodeBranchRelative(insn, mask_low_two_bits);
     }
 };
 

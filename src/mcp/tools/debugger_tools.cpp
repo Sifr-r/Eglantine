@@ -46,6 +46,7 @@
 #include "mcp/control.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -929,10 +930,6 @@ ToolResult DebuggerStep(ToolContext&, const json&) {
     return ToolResult::Structured(std::move(stop));
 }
 
-json EmptySchema() {
-    return json{{"type", "object"}, {"properties", json::object()}, {"additionalProperties", false}};
-}
-
 } // namespace
 
 void StopDebuggerWork() {
@@ -955,114 +952,65 @@ std::string AttachDebuggerAfterBoot(ToolContext& ctx) {
 }
 
 void RegisterDebuggerTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "debugger_status",
-        .title = "Debugger status",
-        .description =
-            "Breakpoint debugger state: whether the emulator's GDB stub runs (it must be on when "
-            "the game boots: settings_set use_gdbstub true, then reboot the game), whether the "
-            "MCP is attached, running or paused (and where), breakpoints with hit counts, and "
-            "recent hits with registers and backtraces.",
-        .input_schema = EmptySchema(),
-        .annotations = {.read_only = true},
-        .handler = DebuggerStatus,
-    });
-    registry.Add(Tool{
-        .name = "debugger_attach",
-        .title = "Attach the debugger",
-        .description = "Connects the MCP to the emulator's GDB stub (breakpoint_add does this by "
-                       "itself). The game keeps running. Only one debugger can be attached: an "
-                       "external GDB blocks this and the other way round.",
-        .input_schema = EmptySchema(),
-        .requires_game = true,
-        .requires_control = true,
-        .handler = DebuggerAttach,
-    });
-    registry.Add(Tool{
-        .name = "debugger_detach",
-        .title = "Detach the debugger",
-        .description = "Removes all breakpoints, lets the game run and disconnects from the stub.",
-        .input_schema = EmptySchema(),
-        .requires_control = true,
-        .handler = DebuggerDetach,
-    });
-    registry.Add(Tool{
-        .name = "breakpoint_add",
-        .title = "Add a breakpoint or watchpoint",
-        .description =
-            "Stops when code runs at an address (type exec) or when memory is written, read or "
-            "accessed (type write/read/access, size bytes). address: hex or Module+0xoffset "
-            "(pointer chains like probes allow). mode log (default): record a 'break' timeline "
-            "event with registers and a symbolized backtrace, then continue; after max_hits the "
-            "breakpoint retires. mode stop: leave the game paused for inspection, then "
-            "debugger_continue. Typical use: find a value with scan_*, then a write watchpoint "
-            "on it shows which code changes it.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"address", {{"type", "string"}}},
-                           {"type",
-                            {{"type", "string"}, {"enum", {"exec", "write", "read", "access"}}}},
-                           {"size", {{"type", "integer"}, {"minimum", 1}, {"maximum", 8}}},
-                           {"label", {{"type", "string"}}},
-                           {"mode", {{"type", "string"}, {"enum", {"log", "stop"}}}},
-                           {"max_hits", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100000}}}}},
-                         {"required", {"address"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .requires_write = true,
-        .requires_control = true,
-        .handler = BreakpointAdd,
-    });
-    registry.Add(Tool{
-        .name = "breakpoint_list",
-        .title = "List breakpoints",
-        .description = "Breakpoints and watchpoints with their hit counts.",
-        .input_schema = EmptySchema(),
-        .annotations = {.read_only = true},
-        .handler = BreakpointList,
-    });
-    registry.Add(Tool{
-        .name = "breakpoint_remove",
-        .title = "Remove breakpoints",
-        .description = "Removes one breakpoint by id, or all of them with all: true.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"id", {{"type", "integer"}, {"minimum", 1}}},
-                           {"all", {{"type", "boolean"}}}}},
-                         {"additionalProperties", false}},
-        .requires_control = true,
-        .handler = BreakpointRemove,
-    });
-    registry.Add(Tool{
-        .name = "debugger_continue",
-        .title = "Continue after a stop",
-        .description = "Resumes a game the debugger paused (a stop-mode hit, debugger_pause or "
-                       "debugger_step), stepping over the breakpoint it stopped on.",
-        .input_schema = EmptySchema(),
-        .requires_game = true,
-        .requires_control = true,
-        .handler = DebuggerContinue,
-    });
-    registry.Add(Tool{
-        .name = "debugger_pause",
-        .title = "Pause through the debugger",
-        .description = "Stops all guest threads through the debugger (like Ctrl-C in GDB), so "
-                       "debugger_step can single-step. Resume with debugger_continue.",
-        .input_schema = EmptySchema(),
-        .requires_game = true,
-        .requires_control = true,
-        .handler = DebuggerPause,
-    });
-    registry.Add(Tool{
-        .name = "debugger_step",
-        .title = "Single-step",
-        .description = "Executes one instruction of the thread the debugger stopped on and stays "
-                       "paused; returns its registers and backtrace.",
-        .input_schema = EmptySchema(),
-        .requires_game = true,
-        .requires_control = true,
-        .handler = DebuggerStep,
-    });
+    const json empty = ObjSchema({});
+    registry.Add(MakeTool(
+        "debugger_status", "Debugger status",
+        "Breakpoint debugger state: whether the emulator's GDB stub runs (it must be on when "
+        "the game boots: settings_set use_gdbstub true, then reboot the game), whether the "
+        "MCP is attached, running or paused (and where), breakpoints with hit counts, and "
+        "recent hits with registers and backtraces.",
+        empty, Flags::kReadOnlyOnce, DebuggerStatus));
+    registry.Add(MakeTool(
+        "debugger_attach", "Attach the debugger",
+        "Connects the MCP to the emulator's GDB stub (breakpoint_add does this by "
+        "itself). The game keeps running. Only one debugger can be attached: an "
+        "external GDB blocks this and the other way round.",
+        empty, Flags::kControlGame, DebuggerAttach));
+    registry.Add(MakeTool(
+        "debugger_detach", "Detach the debugger",
+        "Removes all breakpoints, lets the game run and disconnects from the stub.",
+        empty, Flags::kControl, DebuggerDetach));
+    registry.Add(MakeTool(
+        "breakpoint_add", "Add a breakpoint or watchpoint",
+        "Stops when code runs at an address (type exec) or when memory is written, read or "
+        "accessed (type write/read/access, size bytes). address: hex or Module+0xoffset "
+        "(pointer chains like probes allow). mode log (default): record a 'break' timeline "
+        "event with registers and a symbolized backtrace, then continue; after max_hits the "
+        "breakpoint retires. mode stop: leave the game paused for inspection, then "
+        "debugger_continue. Typical use: find a value with scan_*, then a write watchpoint "
+        "on it shows which code changes it.",
+        ObjSchema({{"address", StrProp()},
+                   {"type", EnumProp({"exec", "write", "read", "access"})},
+                   {"size", IntProp({}, 1, 8)},
+                   {"label", StrProp()},
+                   {"mode", EnumProp({"log", "stop"})},
+                   {"max_hits", IntProp({}, 1, 100000)}},
+                  {"address"}),
+        Flags::kWriteGame, BreakpointAdd));
+    registry.Add(MakeTool(
+        "breakpoint_list", "List breakpoints",
+        "Breakpoints and watchpoints with their hit counts.",
+        empty, Flags::kReadOnlyOnce, BreakpointList));
+    registry.Add(MakeTool(
+        "breakpoint_remove", "Remove breakpoints",
+        "Removes one breakpoint by id, or all of them with all: true.",
+        ObjSchema({{"id", IntProp({}, 1)}, {"all", BoolProp()}}),
+        Flags::kControl, BreakpointRemove));
+    registry.Add(MakeTool(
+        "debugger_continue", "Continue after a stop",
+        "Resumes a game the debugger paused (a stop-mode hit, debugger_pause or "
+        "debugger_step), stepping over the breakpoint it stopped on.",
+        empty, Flags::kControlGame, DebuggerContinue));
+    registry.Add(MakeTool(
+        "debugger_pause", "Pause through the debugger",
+        "Stops all guest threads through the debugger (like Ctrl-C in GDB), so "
+        "debugger_step can single-step. Resume with debugger_continue.",
+        empty, Flags::kControlGame, DebuggerPause));
+    registry.Add(MakeTool(
+        "debugger_step", "Single-step",
+        "Executes one instruction of the thread the debugger stopped on and stays "
+        "paused; returns its registers and backtrace.",
+        empty, Flags::kControlGame, DebuggerStep));
 }
 
 } // namespace Mcp

@@ -20,6 +20,7 @@
 #include "mcp/context.h"
 #include "mcp/host.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 
 namespace Mcp {
@@ -239,54 +240,32 @@ ToolResult Backtrace(ToolContext& ctx, const json& args) {
 
 /// Registers process_info, memory_map, list_threads and backtrace.
 void RegisterProcessTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "process_info",
-        .title = "Process info",
-        .description = "The running application's process: pid, name, program id, Switch 2 flag, "
-                       "address-space layout (alias/heap/aslr/stack) and loaded modules with base "
-                       "and end addresses.",
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = ProcessInfo,
-    });
-    registry.Add(Tool{
-        .name = "memory_map",
-        .title = "Memory map",
-        .description = "The process's mapped regions (base, end, size, permissions, state such as "
-                       "Code/CodeData/Normal/Stack/Shared). Optionally filter by state.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"include_free", {{"type", "boolean"}}},
-                           {"state", {{"type", "string"}, {"description", "e.g. Normal, Code, Stack"}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true, .idempotent = true},
-        .requires_game = true,
-        .handler = MemoryMap,
-    });
-    registry.Add(Tool{
-        .name = "list_threads",
-        .title = "List guest threads",
-        .description = "The application's threads: id, name, state, wait reason, priority, core "
-                       "and CPU time.",
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = ListThreads,
-    });
-    registry.Add(Tool{
-        .name = "backtrace",
-        .title = "Thread backtraces",
-        .description = "Symbolized backtraces (module, offset, symbol) of one thread or all. "
-                       "Pauses the game briefly if it is running (contexts of running threads are "
-                       "stale) and resumes it afterwards.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"thread_id", {{"type", "integer"}, {"minimum", 0}}}}},
-                         {"additionalProperties", false}},
+    registry.Add(MakeTool(
+        "process_info", "Process info",
+        "The running application's process: pid, name, program id, Switch 2 flag, "
+        "address-space layout (alias/heap/aslr/stack) and loaded modules with base "
+        "and end addresses.",
+        Flags::kReadOnlyGame, ProcessInfo));
+    registry.Add(MakeTool(
+        "memory_map", "Memory map",
+        "The process's mapped regions (base, end, size, permissions, state such as "
+        "Code/CodeData/Normal/Stack/Shared). Optionally filter by state.",
+        ObjSchema({{"include_free", BoolProp()},
+                   {"state", StrProp("e.g. Normal, Code, Stack")}}),
+        Flags::kReadOnlyGame, MemoryMap));
+    registry.Add(MakeTool(
+        "list_threads", "List guest threads",
+        "The application's threads: id, name, state, wait reason, priority, core "
+        "and CPU time.",
+        Flags::kReadOnlyOnce.Game(), ListThreads));
+    registry.Add(MakeTool(
+        "backtrace", "Thread backtraces",
+        "Symbolized backtraces (module, offset, symbol) of one thread or all. "
+        "Pauses the game briefly if it is running (contexts of running threads are "
+        "stale) and resumes it afterwards.",
+        ObjSchema({{"thread_id", IntProp({}, 0)}}),
         // Pausing the game is a state change: it needs the lease (like pause), not writes.
-        .annotations = {},
-        .requires_game = true,
-        .requires_control = true,
-        .handler = Backtrace,
-    });
+        Flags::kControlGame, Backtrace));
 }
 
 } // namespace Mcp

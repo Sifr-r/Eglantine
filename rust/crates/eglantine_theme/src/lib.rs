@@ -23,14 +23,7 @@ pub const THEME_EXTENSION: &str = "eglantine-theme";
 pub const FORMAT_VERSION: u32 = 1;
 const MAX_ASSETS: usize = 24;
 
-const DEFAULT_SHORTCUTS: [ComponentId; 6] = [
-    ComponentId::Library,
-    ComponentId::Controllers,
-    ComponentId::SavesMods,
-    ComponentId::Content,
-    ComponentId::Settings,
-    ComponentId::Exit,
-];
+const DEFAULT_SHORTCUTS: [ComponentId; 6] = ComponentId::ALL;
 
 #[derive(Debug)]
 pub enum ThemeError {
@@ -91,13 +84,7 @@ impl TryFrom<String> for Color {
     type Error = &'static str;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let hex = value.strip_prefix('#').ok_or("Expected a #RRGGBB color")?;
-        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("Expected six hexadecimal color digits");
-        }
-        u32::from_str_radix(hex, 16)
-            .map(Self)
-            .map_err(|_| "Invalid RGB color")
+        Self::parse_hex_str(&value, true)
     }
 }
 
@@ -108,6 +95,23 @@ impl From<Color> for String {
 }
 
 impl Color {
+    pub fn parse_hex(text: &str, require_hash: bool) -> Result<Self, String> {
+        Self::parse_hex_str(text, require_hash).map_err(str::to_owned)
+    }
+
+    fn parse_hex_str(text: &str, require_hash: bool) -> Result<Self, &'static str> {
+        let hex = if require_hash {
+            text.strip_prefix('#').ok_or("Expected a #RRGGBB color")?
+        } else {
+            text.strip_prefix('#').unwrap_or(text)
+        };
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Expected six hexadecimal color digits");
+        }
+        u32::from_str_radix(hex, 16)
+            .map(Self)
+            .map_err(|_| "Invalid RGB color")
+    }
     fn relative_luminance(self) -> f32 {
         let linear = |shift: u32| {
             let value = ((self.0 >> shift) & 0xff_u32) as f32 / 255.0;
@@ -138,12 +142,56 @@ pub enum ComponentId {
     Exit,
 }
 
+impl ComponentId {
+    pub const ALL: [Self; 6] = [
+        Self::Library,
+        Self::Controllers,
+        Self::SavesMods,
+        Self::Content,
+        Self::Settings,
+        Self::Exit,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::Controllers => "Controllers",
+            Self::SavesMods => "Saves & Mods",
+            Self::Content => "Content",
+            Self::Settings => "Settings",
+            Self::Exit => "Exit",
+        }
+    }
+
+    pub const fn asset_slug(self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Controllers => "controllers",
+            Self::SavesMods => "saves-mods",
+            Self::Content => "content",
+            Self::Settings => "settings",
+            Self::Exit => "exit",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeMode {
     #[default]
     Shelf,
     Grid,
+}
+
+impl HomeMode {
+    pub const ALL: [Self; 2] = [Self::Shelf, Self::Grid];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Shelf => "Shelf",
+            Self::Grid => "Grid",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -155,11 +203,34 @@ pub enum Placement {
     Right,
 }
 
+impl Placement {
+    pub const ALL: [Self; 3] = [Self::Below, Self::Left, Self::Right];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Below => "Below",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelSide {
     Left,
     Right,
+}
+
+impl PanelSide {
+    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -168,6 +239,17 @@ pub enum LibraryMode {
     #[default]
     List,
     Grid,
+}
+
+impl LibraryMode {
+    pub const ALL: [Self; 2] = [Self::List, Self::Grid];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::Grid => "Grid",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

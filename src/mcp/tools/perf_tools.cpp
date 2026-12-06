@@ -32,6 +32,7 @@
 #include "mcp/timeline.h"
 #include "mcp/host.h"
 #include "mcp/tool_registry.h"
+#include "mcp/tools/schema.h"
 #include "mcp/tools/tool_helpers.h"
 #include "common/host_memory.h"
 #ifdef EGLANTINE_CORE_NX2
@@ -581,118 +582,76 @@ ToolResult BaselineCheckTool(ToolContext& ctx, const json& args) {
 
 /// Registers perf_sample, baseline_save, baseline_check and gpu_profile.
 void RegisterPerfTools(ToolRegistry& registry) {
-    registry.Add(Tool{
-        .name = "perf_sample",
-        .title = "Measure performance",
-        .description =
-            "Measure for `seconds` (default 10): frame pacing (average fps, median/p95/p99/worst "
-            "frame time, 1% low), a GPU-thread profile covering exactly that window, host CPU per "
-            "emulator thread (with run-queue wait and page faults on Linux), guest CPU per game "
-            "thread, event totals (CPU writes to GPU-cached pages, lock waits, JIT, SVCs by kind), and either a baseline check (baseline: name -> similarity score + "
-            "current image) or a screenshot. The before/after measurement for performance work: "
-            "run it at the same route checkpoint before and after a change.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"seconds", {{"type", "integer"}, {"minimum", 2}, {"maximum", 60}}},
-                           {"profile", {{"type", "boolean"}}},
-                           {"baseline", {{"type", "string"}}},
-                           {"baseline_threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
-                           {"screenshot", {{"type", "boolean"}}},
-                           {"label", {{"type", "string"}, {"maxLength", 100}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = PerfSample,
-    });
-    registry.Add(Tool{
-        .name = "baseline_save",
-        .title = "Save a visual baseline",
-        .description = "Save the current frame as a named known-good image for this game (PNG + "
-                       "fingerprint under <config>/mcp/baselines/), for later baseline_check / "
-                       "perf_sample baseline comparisons after code changes.",
-        .input_schema = {{"type", "object"},
-                         {"properties", {{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}}}},
-                         {"required", {"name"}},
-                         {"additionalProperties", false}},
-        .requires_game = true,
-        .handler = BaselineSaveTool,
-    });
-    registry.Add(Tool{
-        .name = "baseline_check",
-        .title = "Compare with a visual baseline",
-        .description = "Score the current frame against a saved baseline (1.0 = same picture; "
-                       "below threshold, default 0.9, means the rendering changed) and return the "
-                       "current image; baseline_png is the stored known-good image.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"name", {{"type", "string"}}},
-                           {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}}}},
-                         {"required", {"name"}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .requires_game = true,
-        .handler = BaselineCheckTool,
-    });
-    registry.Add(Tool{
-        .name = "cold_hints",
-        .title = "Cold hints",
-        .description = "Read or override (mode) what the emulator does with guest memory the host "
-                       "GPU holds a copy of: uploaded textures and buffers every 600 frames, "
-                       "sparse and GPU-only regions every 30 s. off, when_ram_is_low (mark cold, "
-                       "page out only under memory pressure) or always (page out at each pass, "
-                       "which stalls the GPU threads while it runs). Also reports memory_low.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"mode",
-                            {{"type", "string"},
-                             {"enum", {"off", "when_ram_is_low", "always"}}}}}},
-                         {"additionalProperties", false}},
-        .handler = ColdHints,
-    });
+    registry.Add(MakeTool(
+        "perf_sample", "Measure performance",
+        "Measure for `seconds` (default 10): frame pacing (average fps, median/p95/p99/worst "
+        "frame time, 1% low), a GPU-thread profile covering exactly that window, host CPU per "
+        "emulator thread (with run-queue wait and page faults on Linux), guest CPU per game "
+        "thread, event totals (CPU writes to GPU-cached pages, lock waits, JIT, SVCs by kind), and either a baseline check (baseline: name -> similarity score + "
+        "current image) or a screenshot. The before/after measurement for performance work: "
+        "run it at the same route checkpoint before and after a change.",
+        ObjSchema({{"seconds", IntProp({}, 2, 60)},
+                   {"profile", BoolProp()},
+                   {"baseline", StrProp()},
+                   {"baseline_threshold", NumProp({}, 0, 1)},
+                   {"screenshot", BoolProp()},
+                   {"label", StrProp({}, std::nullopt, 100)}}),
+        Flags::kReadOnlyOnce.Game(), PerfSample));
+    registry.Add(MakeTool(
+        "baseline_save", "Save a visual baseline",
+        "Save the current frame as a named known-good image for this game (PNG + "
+        "fingerprint under <config>/mcp/baselines/), for later baseline_check / "
+        "perf_sample baseline comparisons after code changes.",
+        ObjSchema({{"name", NameProp({}, 64)}}, {"name"}),
+        Flags::kNone.Game(), BaselineSaveTool));
+    registry.Add(MakeTool(
+        "baseline_check", "Compare with a visual baseline",
+        "Score the current frame against a saved baseline (1.0 = same picture; "
+        "below threshold, default 0.9, means the rendering changed) and return the "
+        "current image; baseline_png is the stored known-good image.",
+        ObjSchema({{"name", StrProp()},
+                   {"threshold", NumProp({}, 0, 1)}},
+                  {"name"}),
+        Flags::kReadOnlyOnce.Game(), BaselineCheckTool));
+    registry.Add(MakeTool(
+        "cold_hints", "Cold hints",
+        "Read or override (mode) what the emulator does with guest memory the host "
+        "GPU holds a copy of: uploaded textures and buffers every 600 frames, "
+        "sparse and GPU-only regions every 30 s. off, when_ram_is_low (mark cold, "
+        "page out only under memory pressure) or always (page out at each pass, "
+        "which stalls the GPU threads while it runs). Also reports memory_low.",
+        ObjSchema({{"mode", EnumProp({"off", "when_ram_is_low", "always"})}}),
+        Flags::kNone, ColdHints));
 #ifdef EGLANTINE_CORE_NX2
-    registry.Add(Tool{
-        .name = "frame_spikes",
-        .title = "Frame spikes",
-        .description =
-            "Frames that took far longer than the others, each with what happened during it: the "
-            "present's split (the game's own time vs waiting for the GPU thread), GPU thread "
-            "profiler zones, CPU and run-queue wait per host thread (Linux), page faults and "
-            "file reads, pipeline builds, skipped draws and the log lines of that frame. enable "
-            "turns the recorder on/off live (it turns the GPU profiler on too); a spike is a "
-            "frame over min_ms (default 50) and over ratio (default 2) times the median of the "
-            "last 120 frames. Also the game's busiest guest threads, CPU writes to GPU-cached "
-            "pages and lock waits, JIT compiles and SVCs by kind. Returns the newest `limit` spikes in full and the worst 8 as one "
-            "line each.",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"enable", {{"type", "boolean"}}},
-                           {"min_ms", {{"type", "number"}, {"minimum", 5}, {"maximum", 10000}}},
-                           {"ratio", {{"type", "number"}, {"minimum", 1}, {"maximum", 100}}},
-                           {"clear", {{"type", "boolean"}}},
-                           {"limit", {{"type", "integer"}, {"minimum", 0}, {"maximum", 32}}}}},
-                         {"additionalProperties", false}},
-        .handler = FrameSpikes,
-    });
-    registry.Add(Tool{
-        .name = "gpu_profile",
-        .title = "GPU thread profile",
-        .description =
-            "Where the GPU threads spend their time, as data: per thread, exclusive ms/s and "
-            "calls/s per zone (draw, macro, update buffers, split drain...), counters (register "
-            "writes, downloads, semaphore acquires) and split drains, plus fps. enable turns the "
-            "profiler on/off live; window_ms sets the report window (default 10000); fresh waits "
-            "for a report covering only time after the call (default when just enabled).",
-        .input_schema = {{"type", "object"},
-                         {"properties",
-                          {{"enable", {{"type", "boolean"}}},
-                           {"window_ms", {{"type", "integer"}, {"minimum", 1000}, {"maximum", 60000}}},
-                           {"fresh", {{"type", "boolean"}}},
-                           {"top_zones", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64},
-                                          {"description", "Only the N costliest zones (0 = all)."}}}}},
-                         {"additionalProperties", false}},
-        .annotations = {.read_only = true},
-        .handler = GpuProfile,
-    });
+    registry.Add(MakeTool(
+        "frame_spikes", "Frame spikes",
+        "Frames that took far longer than the others, each with what happened during it: the "
+        "present's split (the game's own time vs waiting for the GPU thread), GPU thread "
+        "profiler zones, CPU and run-queue wait per host thread (Linux), page faults and "
+        "file reads, pipeline builds, skipped draws and the log lines of that frame. enable "
+        "turns the recorder on/off live (it turns the GPU profiler on too); a spike is a "
+        "frame over min_ms (default 50) and over ratio (default 2) times the median of the "
+        "last 120 frames. Also the game's busiest guest threads, CPU writes to GPU-cached "
+        "pages and lock waits, JIT compiles and SVCs by kind. Returns the newest `limit` spikes in full and the worst 8 as one "
+        "line each.",
+        ObjSchema({{"enable", BoolProp()},
+                   {"min_ms", NumProp({}, 5, 10000)},
+                   {"ratio", NumProp({}, 1, 100)},
+                   {"clear", BoolProp()},
+                   {"limit", LimitProp(0, 32)}}),
+        Flags::kNone, FrameSpikes));
+    registry.Add(MakeTool(
+        "gpu_profile", "GPU thread profile",
+        "Where the GPU threads spend their time, as data: per thread, exclusive ms/s and "
+        "calls/s per zone (draw, macro, update buffers, split drain...), counters (register "
+        "writes, downloads, semaphore acquires) and split drains, plus fps. enable turns the "
+        "profiler on/off live; window_ms sets the report window (default 10000); fresh waits "
+        "for a report covering only time after the call (default when just enabled).",
+        ObjSchema({{"enable", BoolProp()},
+                   {"window_ms", IntProp({}, 1000, 60000)},
+                   {"fresh", BoolProp()},
+                   {"top_zones", IntProp("Only the N costliest zones (0 = all).", 0, 64)}}),
+        Flags::kReadOnlyOnce, GpuProfile));
 #endif // EGLANTINE_CORE_NX2
 }
 
