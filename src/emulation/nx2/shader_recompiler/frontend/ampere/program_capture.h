@@ -5,7 +5,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include <algorithm>
+#include <array>
+
+#include "common/common_types.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 
 namespace Shader::Ampere {
 class ProgramCaptureState {

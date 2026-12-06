@@ -8,7 +8,7 @@
 
 #include "common/common_types.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/pred.h"
 #include "shader_recompiler/frontend/ir/reg.h"
@@ -45,7 +45,13 @@ public:
         case 0x3a8:
         case 0x9a8: // ATOMG
         case 0x98e: // RED
+        case 0xb9b: // SUST
+        case 0x593: // SUATOM
+        case 0x59f: // SURED
+        case 0xfae: // LDGSTS
+        case 0x9af: // LDGDEPBAR
         case 0x95b: // KILL
+        case 0x95c: // TRAP
         case 0x322: // AST
         case 0x324:
         case 0x924: // OUT
@@ -81,6 +87,9 @@ private:
     [[nodiscard]] IR::U32 ReadAluOperand(const Instruction& insn, u32 which, bool is_float = false,
                                          bool uniform_op = false);
     [[nodiscard]] IR::F32 ReadFloatAluOperand(const Instruction& insn, u32 which);
+
+    [[nodiscard]] static u32 RemapCbufBank(u32 bank) noexcept;
+    [[nodiscard]] IR::U1 EvaluateBoolComb(u32 comb, const IR::U1& a, const IR::U1& b);
 
     TranslateOutcome Fail(std::string msg);
 
@@ -123,6 +132,40 @@ private:
     TranslateOutcome TranslateIsbe(const Instruction& insn, u32 opcode, const GuardState& guard);
     TranslateOutcome TranslateVote(const Instruction& insn, const GuardState& guard);
     TranslateOutcome TranslateShfl(const Instruction& insn, const GuardState& guard);
+
+    // Texture & surface stubs
+    TranslateOutcome TranslateTex(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateTld(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateTld4(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateTxq(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateTxd(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateTmml(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateSuld(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateSust(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateSuatom(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateSured(const Instruction& insn, u32 opcode, const GuardState& guard);
+
+    // Tensor & async memory stubs
+    TranslateOutcome TranslateHmma(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateLdsm(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateMovm(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateLdgsts(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateLdgdepbar(const Instruction& insn, u32 opcode,
+                                      const GuardState& guard);
+
+    // Warp & predicate stubs
+    TranslateOutcome TranslateP2r(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateR2p(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateUp2ur(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateR2ur(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateMatchAll(const Instruction& insn, u32 opcode,
+                                       const GuardState& guard);
+    TranslateOutcome TranslateRedux(const Instruction& insn, u32 opcode, const GuardState& guard);
+    TranslateOutcome TranslateCsmtest(const Instruction& insn, u32 opcode, const GuardState& guard);
+
+    // Geometry stubs
+    TranslateOutcome TranslateGeometry(const Instruction& insn, u32 opcode,
+                                       const GuardState& guard);
 
     IR::IREmitter& ir;
     Environment& env;

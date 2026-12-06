@@ -6,14 +6,16 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "common/common_types.h"
 #include "shader_recompiler/environment.h"
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/object_pool.h"
+#include "shader_recompiler/stage.h"
 
 namespace Shader::Ampere {
 
@@ -31,9 +33,17 @@ struct NativeTranslateResult {
 /// Overrides IsNativeAmpereIrEnabled() for tests; pass std::nullopt to restore default/env.
 void SetNativeAmpereIrEnabledOverride(std::optional<bool> enabled) noexcept;
 
+struct NativeIrFallbackEntry {
+    Stage stage{};
+    u32 opcode{};
+    std::string reason;
+    u64 count{};
+};
+
 void ResetNativeIrStats() noexcept;
 [[nodiscard]] u64 NativeIrSuccessCount() noexcept;
 [[nodiscard]] u64 NativeIrFallbackCount() noexcept;
+[[nodiscard]] std::vector<NativeIrFallbackEntry> NativeIrFallbackHistogram();
 
 /// Translates native 128-bit SM86 instructions directly into an optimized Shader::IR::Program
 /// without lowering through Maxwell SASS. Returns program = std::nullopt on unsupported opcodes
