@@ -348,4 +348,31 @@ TEST_CASE("Native SM86 integer & bitfield ALU translation",
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpBitReverse));
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpBitCount));
     }
+
+    SECTION("LDC and ULDC 8/16-bit widths (U8/S8/U16/S16)") {
+        const auto make_ldc = [](u32 dst, u32 bank, u32 off, u32 width) {
+            return MakeSm86(0xb82U | (7U << 12) | ((dst & 0xffU) << 16) | (255U << 24),
+                            (bank << 22) | (off << 6), (width & 7U) << 9);
+        };
+        const auto make_uldc = [](u32 dst_ur, u32 bank, u32 off, u32 width) {
+            return MakeSm86(0xab9U | (7U << 12) | ((dst_ur & 0x3fU) << 16),
+                            (bank << 22) | (off << 6), (width & 7U) << 9);
+        };
+        const std::vector<Instruction> body{
+            make_ldc(10U, 2U, 0x10U, 0U),  // U8
+            make_ldc(11U, 2U, 0x11U, 1U),  // S8
+            make_ldc(12U, 2U, 0x12U, 2U),  // U16
+            make_ldc(13U, 2U, 0x14U, 3U),  // S16
+            make_uldc(10U, 2U, 0x20U, 0U), // U8
+            make_uldc(11U, 2U, 0x21U, 1U), // S8
+            make_uldc(12U, 2U, 0x22U, 2U), // U16
+            make_uldc(13U, 2U, 0x24U, 3U), // S16
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(10U, 0U, 4U, 0U),
+            Sm86StgUr(11U, 0U, 4U, 4U),
+            Sm86StgUr(12U, 0U, 4U, 8U),
+            Sm86StgUr(13U, 0U, 4U, 12U),
+        };
+        (void)TranslateAndEmitCompute(body);
+    }
 }

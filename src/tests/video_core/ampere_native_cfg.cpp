@@ -351,6 +351,51 @@ TEST_CASE("Native SM86 CFG structurizer handles CALL/RET, BRX, loops, irreducibl
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpSelectionMerge));
     }
 
+    SECTION("BRX jump table with signed IMNMX, LEA offset, and MOV forwarding") {
+        // 0: ULDC.U64 UR4, c[0x0][0x160]
+        // 1: MOV R2, 0
+        // 2: LDG.E R3, [UR4 + R2]
+        // 3: IMNMX.S32 R3, R3, 1, PT
+        // 4: MOV R7, R3
+        // 5: LEA R3, R7.SHL(2), 0x10
+        // 6: LDC.U32 R5, c[0x1][R3 + 0x10]
+        // 7: BRX R5 (-8*16 = 0 base)
+        // 8: MOV R6, 10
+        // 9: BRA +2 (-> 12)
+        // 10: MOV R6, 20
+        // 11: BRA +0 (-> 12)
+        // 12: STG.E [UR4 + R2], R6
+        // 13: EXIT
+        const Instruction imnmx_s32 =
+            MakeSm86(0x817U | (7U << 12) | (3U << 16) | (3U << 24), 1U,
+                     (1U << 9) | (7U << 23) | (0x380U << 12));
+        const Instruction mov_r7_r3 =
+            MakeSm86(0x202U | (7U << 12) | (7U << 16), 3U, 0U);
+        const Instruction lea_scale2_off =
+            MakeSm86(0x811U | (7U << 12) | (3U << 16) | (7U << 24), 0x10U, 2U << 11);
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86MovImm(2U, 0U),
+            Sm86LdgUr(3U, 2U, 4U, 0U),
+            imnmx_s32,
+            mov_r7_r3,
+            lea_scale2_off,
+            Sm86LdcU32(5U, 3U, 1U, 0x10U),
+            Sm86Brx(5U, 7U),
+            Sm86MovImm(6U, 10U),
+            Sm86Bra(7U, 2),
+            Sm86MovImm(6U, 20U),
+            Sm86Bra(7U, 0),
+            Sm86StgUr(6U, 2U, 4U, 0U),
+            Sm86Exit(),
+        };
+        CfgTestEnv env{Shader::Stage::Compute, code};
+        env.cbufs[{1U, 0x20U}] = 8U * 16U;
+        env.cbufs[{1U, 0x24U}] = 10U * 16U;
+        const auto spirv = CompileToSpirv(env);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpSelectionMerge));
+    }
+
     SECTION("Mid-body unconditional continue and nested continue") {
         // Outer loop [2..12]:
         // 0: MOV R2, 0

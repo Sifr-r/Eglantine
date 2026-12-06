@@ -373,4 +373,32 @@ TEST_CASE("Native SM86 IR translates HMMA, LDSM, MOVM, LDGSTS, LDL/STL, ATOMS, a
         };
         (void)CompileToSpirv(code);
     }
+
+    SECTION("Global RED (0x98e) UMin/SMin/UMax/SMax/And/Or/Xor and F32Add") {
+        const auto make_red = [](u32 ur, u32 src, u32 type, u32 op) {
+            return MakeSm86(0x98eU | (7U << 12) | (255U << 24), src,
+                            (ur & 0x3fU) | ((type & 7U) << 9) | ((op & 7U) << 23));
+        };
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86MovImm(2U, 7U),
+            make_red(4U, 2U, 0U, 1U), // UMin
+            make_red(4U, 2U, 1U, 1U), // SMin
+            make_red(4U, 2U, 0U, 2U), // UMax
+            make_red(4U, 2U, 1U, 2U), // SMax
+            make_red(4U, 2U, 0U, 5U), // And
+            make_red(4U, 2U, 0U, 6U), // Or
+            make_red(4U, 2U, 0U, 7U), // Xor
+            make_red(4U, 2U, 3U, 0U), // F32Add
+            Sm86Exit(),
+        };
+        const auto spirv = CompileToSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicUMin));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicSMin));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicUMax));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicSMax));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicAnd));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicOr));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicXor));
+    }
 }

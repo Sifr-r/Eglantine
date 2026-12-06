@@ -574,17 +574,51 @@ struct IndirectBranchTableInfo {
 };
 
 std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const Instruction> code,
-                                                                u32 brx_idx, u32 block_begin) {
+                                                                u32 brx_idx, u32 block_begin,
+                                                                std::string* out_diag = nullptr) {
     const Instruction& brx_insn = code[brx_idx];
     const u32 brx_opcode = brx_insn.Bits(0, 12);
+    if (brx_opcode != 0x949U && brx_opcode != 0x958U) {
+        return std::nullopt;
+    }
     const bool is_uniform = brx_opcode == 0x958U;
     const u32 brx_src_reg = brx_insn.Bits(24, 8);
     const s64 relative = detail::DecodeBranchRelative(brx_insn, false);
     const s64 branch_base = s64{brx_idx} * 16 + 16 + relative;
     if (branch_base < std::numeric_limits<s32>::min() ||
         branch_base > std::numeric_limits<s32>::max()) {
+        if (out_diag) {
+            *out_diag = "BRX branch_base out of s32 range";
+        }
         return std::nullopt;
     }
+
+    const u32 search_floor = (brx_idx > 64U) ? (std::min)(block_begin, brx_idx - 64U) : 0U;
+
+    const auto match_mov = [&](const Instruction& insn, u32 target_reg, bool uniform_reg,
+                               u32& out_src_reg) -> bool {
+        const u32 op = insn.Bits(0, 12);
+        const u32 dst = uniform_reg ? insn.Bits(16, 6) : insn.Bits(16, 8);
+        if (dst != target_reg) {
+            return false;
+        }
+        if (uniform_reg) {
+            if (op == 0xc82U) {
+                out_src_reg = insn.Bits(32, 6);
+                return true;
+            }
+            if (op == 0x282U && insn.Bits(9, 3) == 1U) {
+                out_src_reg = insn.Bits(32, 6);
+                return true;
+            }
+            return false;
+        }
+        if (op == 0x202U && (insn.Bits(9, 3) == 1U || insn.Bits(9, 3) == 7U)) {
+            out_src_reg = insn.Bits(32, 8);
+            return true;
+        }
+        return false;
+    };
 
     const auto is_ldc = [&](const Instruction& insn, u32 target_reg) -> bool {
         const u32 op = insn.Bits(0, 12);
@@ -597,14 +631,15 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
         return op == 0xb82U && insn.Bits(16, 8) == target_reg && insn.Bits(73, 3) == 4U;
     };
 
-    const auto match_scale2 = [&](const Instruction& insn, u32 target_reg,
-                                  u32& out_src_reg) -> bool {
+    const auto match_scale2 = [&](const Instruction& insn, u32 target_reg, bool uniform_reg,
+                                  u32& out_src_reg, s32& out_extra_offset) -> bool {
         const u32 op = insn.Bits(0, 12);
-        const u32 dst = is_uniform ? insn.Bits(16, 6) : insn.Bits(16, 8);
+        const u32 dst = uniform_reg ? insn.Bits(16, 6) : insn.Bits(16, 8);
         if (dst != target_reg) {
             return false;
         }
-        if (is_uniform) {
+        out_extra_offset = 0;
+        if (uniform_reg) {
             if (op == 0x299U || op == 0x899U || op == 0xa99U) {
                 const u32 form = insn.Bits(9, 3);
                 if (form == 4U && insn.Bits(76, 1) == 0U && insn.Bits(80, 1) == 0U &&
@@ -616,6 +651,9 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
             if (op == 0x291U || op == 0x891U || op == 0xa91U) {
                 if (insn.Bits(80, 1) == 0U && insn.Bits(75, 5) == 2U) {
                     out_src_reg = insn.Bits(24, 6);
+                    if (op == 0x891U) {
+                        out_extra_offset = static_cast<s32>(insn.words[1]);
+                    }
                     return true;
                 }
             }
@@ -632,8 +670,15 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
         if (op == 0x211U || op == 0x411U || op == 0x811U || op == 0xa11U) {
             if (insn.Bits(80, 1) == 0U && insn.Bits(75, 5) == 2U) {
                 out_src_reg = insn.Bits(24, 8);
+                if (op == 0x811U) {
+                    out_extra_offset = static_cast<s32>(insn.words[1]);
+                }
                 return true;
             }
+        }
+        if (op == 0x824U && insn.words[1] == 4U) {
+            out_src_reg = insn.Bits(24, 8);
+            return true;
         }
         return false;
     };
@@ -645,23 +690,48 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
             return false;
         }
         if (insn.Bits(16, 8) != target_reg || insn.Bits(9, 3) != 4U ||
-            insn.Bits(73, 1) != 0U || insn.Bits(87, 4) != 7U) {
+            insn.Bits(87, 4) != 7U) {
             return false;
         }
-        out_max_val = insn.words[1];
+        const s32 max_signed = static_cast<s32>(insn.words[1]);
+        if (max_signed < 0) {
+            return false;
+        }
+        out_max_val = static_cast<u32>(max_signed);
         return true;
     };
 
+    auto diag_tail = [&]() -> std::string {
+        std::string s;
+        const u32 start = brx_idx > 6U ? brx_idx - 6U : 0U;
+        for (u32 i = start; i <= brx_idx; ++i) {
+            if (!s.empty()) {
+                s += ',';
+            }
+            s += fmt::format("{:#x}", code[i].Bits(0, 12));
+        }
+        return s;
+    };
+
     u32 pos = brx_idx;
+    u32 tracked_ldc_reg = brx_src_reg;
     std::optional<Instruction> ldc_insn;
-    while (pos > block_begin) {
+    while (pos > search_floor) {
         --pos;
-        if (is_ldc(code[pos], brx_src_reg)) {
+        if (is_ldc(code[pos], tracked_ldc_reg)) {
             ldc_insn = code[pos];
             break;
         }
+        u32 next_reg = 0;
+        if (match_mov(code[pos], tracked_ldc_reg, is_uniform, next_reg)) {
+            tracked_ldc_reg = next_reg;
+        }
     }
     if (!ldc_insn) {
+        if (out_diag) {
+            *out_diag = fmt::format("failed to resolve BRX jump table (no LDC for R{}; ops=[{}])",
+                                    brx_src_reg, diag_tail());
+        }
         return std::nullopt;
     }
 
@@ -669,32 +739,55 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
     if (bank >= 18U) {
         return std::nullopt;
     }
-    const u32 cbuf_offset = ldc_insn->Bits(38, 16);
+    u32 cbuf_offset = ldc_insn->Bits(38, 16);
     const u32 ldc_idx_reg = is_uniform ? ldc_insn->Bits(24, 6) : ldc_insn->Bits(24, 8);
 
+    u32 tracked_scale_reg = ldc_idx_reg;
     u32 table_idx_reg = 0U;
+    s32 scale_extra_offset = 0;
     bool found_scale = false;
-    while (pos > block_begin) {
+    while (pos > search_floor) {
         --pos;
-        if (match_scale2(code[pos], ldc_idx_reg, table_idx_reg)) {
+        if (match_scale2(code[pos], tracked_scale_reg, is_uniform, table_idx_reg,
+                         scale_extra_offset)) {
             found_scale = true;
             break;
         }
+        u32 next_reg = 0;
+        if (match_mov(code[pos], tracked_scale_reg, is_uniform, next_reg)) {
+            tracked_scale_reg = next_reg;
+        }
     }
     if (!found_scale) {
+        if (out_diag) {
+            *out_diag = fmt::format(
+                "failed to resolve BRX jump table (no scale2 for {}; ops=[{}])",
+                ldc_idx_reg, diag_tail());
+        }
         return std::nullopt;
     }
+    cbuf_offset = static_cast<u32>(static_cast<s32>(cbuf_offset) + scale_extra_offset);
 
+    u32 tracked_clamp_reg = table_idx_reg;
     u32 max_val = 0U;
     bool found_imnmx = false;
-    while (pos > block_begin) {
+    while (pos > search_floor) {
         --pos;
-        if (match_imnmx_imm(code[pos], table_idx_reg, max_val)) {
+        if (match_imnmx_imm(code[pos], tracked_clamp_reg, max_val)) {
             found_imnmx = true;
             break;
         }
+        u32 next_reg = 0;
+        if (match_mov(code[pos], tracked_clamp_reg, false, next_reg)) {
+            tracked_clamp_reg = next_reg;
+        }
     }
     if (!found_imnmx || max_val >= 4096U) {
+        if (out_diag) {
+            *out_diag = fmt::format(
+                "failed to resolve BRX jump table (no IMNMX for R{}; ops=[{}])",
+                table_idx_reg, diag_tail());
+        }
         return std::nullopt;
     }
 
@@ -1016,9 +1109,12 @@ private:
                 (insn.words[2] & ~0x3ffffU) != (opcode == 0x958U ? 0x0b800000U : 0x03800000U)) {
                 return Fail(pc.index, opcode, "unsupported BRX mode");
             }
-            const auto brx_table = TrackIndirectBranchTable(code, pc.index, block->begin.index);
+            std::string brx_diag;
+            const auto brx_table =
+                TrackIndirectBranchTable(code, pc.index, block->begin.index, &brx_diag);
             if (!brx_table) {
-                return Fail(pc.index, opcode, "failed to resolve BRX jump table");
+                return Fail(pc.index, opcode,
+                            brx_diag.empty() ? "failed to resolve BRX jump table" : brx_diag);
             }
             std::vector<u32> target_indices;
             target_indices.reserve(brx_table->num_entries);

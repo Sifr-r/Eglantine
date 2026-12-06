@@ -205,16 +205,16 @@ TranslateOutcome AmpereTranslator::TranslateLdc(const Instruction& insn, u32 opc
     IR::U32 val;
     switch (width) {
     case 0: // U8
-        val = IR::U32{ir.UConvert(32, IR::U8{ir.GetCbuf(ir.Imm32(bank), offset, 8, false)})};
+        val = IR::U32{ir.GetCbuf(ir.Imm32(bank), offset, 8, false)};
         break;
     case 1: // S8
-        val = IR::U32{ir.SConvert(32, IR::U8{ir.GetCbuf(ir.Imm32(bank), offset, 8, true)})};
+        val = IR::U32{ir.GetCbuf(ir.Imm32(bank), offset, 8, true)};
         break;
     case 2: // U16
-        val = IR::U32{ir.UConvert(32, IR::U16{ir.GetCbuf(ir.Imm32(bank), offset, 16, false)})};
+        val = IR::U32{ir.GetCbuf(ir.Imm32(bank), offset, 16, false)};
         break;
     case 3: // S16
-        val = IR::U32{ir.SConvert(32, IR::U16{ir.GetCbuf(ir.Imm32(bank), offset, 16, true)})};
+        val = IR::U32{ir.GetCbuf(ir.Imm32(bank), offset, 16, true)};
         break;
     case 4: // B32
         val = read_word(0);

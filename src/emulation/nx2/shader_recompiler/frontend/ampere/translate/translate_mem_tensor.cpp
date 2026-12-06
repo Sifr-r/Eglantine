@@ -453,6 +453,11 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
     if (!op) {
         return Fail("unsupported ATOMG op");
     }
+    const u32 type = insn.Bits(73, 3);
+    if (type > 1U) {
+        return Fail("unsupported ATOMG type");
+    }
+    const bool is_signed = type == 1U;
     const bool uniform = opcode != 0x3a8;
     const u32 reg = uniform ? insn.Bits(64, 6) : insn.Bits(24, 8);
     const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform), ReadReg(reg + 1, uniform),
@@ -464,10 +469,10 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
         res = IR::U32{ir.GlobalAtomicIAdd(addr, data)};
         break;
     case AtomicOp::UMin:
-        res = IR::U32{ir.GlobalAtomicUMin(addr, data)};
+        res = IR::U32{is_signed ? ir.GlobalAtomicSMin(addr, data) : ir.GlobalAtomicUMin(addr, data)};
         break;
     case AtomicOp::UMax:
-        res = IR::U32{ir.GlobalAtomicUMax(addr, data)};
+        res = IR::U32{is_signed ? ir.GlobalAtomicSMax(addr, data) : ir.GlobalAtomicUMax(addr, data)};
         break;
     case AtomicOp::And:
         res = IR::U32{ir.GlobalAtomicAnd(addr, data)};
@@ -490,19 +495,46 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
 
 TranslateOutcome AmpereTranslator::TranslateGlobalRed(const Instruction& insn, const GuardState&) {
     const u32 type = insn.Bits(73, 3);
-    const auto op = DecodeAtomicOp(insn.Bits(87, 3));
+    const u32 operation = insn.Bits(87, 3);
     const bool uniform_addr = insn.Bits(24, 8) == 255;
     const u32 reg = uniform_addr ? insn.Bits(64, 6) : insn.Bits(24, 8);
     const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform_addr), ReadReg(reg + 1, uniform_addr),
                                         SignExtend24(insn.Bits(40, 24)));
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
-    if (type == 3 && op == AtomicOp::IAdd) {
+    if (type == 3 && operation == 0) {
         (void)ir.GlobalAtomicF32Add(addr, ir.BitCast<IR::F32>(data));
         return {};
     }
-    if (op == AtomicOp::IAdd && (type == 0 || type == 1)) {
-        (void)ir.GlobalAtomicIAdd(addr, data);
-        return {};
+    if (type == 0 || type == 1) {
+        const bool is_signed = type == 1;
+        switch (operation) {
+        case 0:
+            (void)ir.GlobalAtomicIAdd(addr, data);
+            return {};
+        case 1:
+            (void)(is_signed ? ir.GlobalAtomicSMin(addr, data) : ir.GlobalAtomicUMin(addr, data));
+            return {};
+        case 2:
+            (void)(is_signed ? ir.GlobalAtomicSMax(addr, data) : ir.GlobalAtomicUMax(addr, data));
+            return {};
+        case 3:
+            (void)ir.GlobalAtomicInc(addr, data);
+            return {};
+        case 4:
+            (void)ir.GlobalAtomicDec(addr, data);
+            return {};
+        case 5:
+            (void)ir.GlobalAtomicAnd(addr, data);
+            return {};
+        case 6:
+            (void)ir.GlobalAtomicOr(addr, data);
+            return {};
+        case 7:
+            (void)ir.GlobalAtomicXor(addr, data);
+            return {};
+        default:
+            break;
+        }
     }
     return Fail("unsupported RED mode");
 }
