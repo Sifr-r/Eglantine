@@ -161,6 +161,21 @@ bool SpirvHasOpcode(const std::vector<u32>& words, spv::Op target) {
     return false;
 }
 
+bool SpirvHasConstant(const std::vector<u32>& words, u32 value) {
+    for (size_t i = 5; i < words.size();) {
+        const u32 wc = words[i] >> 16;
+        const auto op = static_cast<spv::Op>(words[i] & 0xffffU);
+        if (wc == 0) {
+            break;
+        }
+        if (op == spv::Op::OpConstant && wc >= 4 && words[i + 3] == value) {
+            return true;
+        }
+        i += wc;
+    }
+    return false;
+}
+
 std::vector<u32> TranslateAndEmitSpirv(const std::vector<Instruction>& code) {
     FloatTestEnv env{Shader::Stage::VertexB, code};
     Shader::ObjectPool<Shader::IR::Inst> inst_pool;
@@ -197,17 +212,31 @@ TEST_CASE("Native SM86 float, half-float & conversion ops translate to SPIR-V",
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpExtInst));
     }
 
-    SECTION("I2FP converts packed 16-bit signed/unsigned integers to FP16x2") {
+    SECTION("I2F 0x245/0x845/0xc45 converts 32-bit signed/unsigned integers to F32") {
         const std::vector<Instruction> code{
-            Sm86MovImm(4U, 0x0004fffeU),
-            // I2FP.S16 R5, R4 (signed: bit 74 = bit 10 of w2)
-            MakeSm86(0x245U | (7U << 12) | (5U << 16), 4U, 1U << 10),
-            // I2FP.U16 R6, 0x00020001
-            MakeSm86(0x845U | (7U << 12) | (6U << 16), 0x00020001U, 0U),
+            Sm86MovImm(4U, 0xffffffffU),
+            // I2F.F32.S32 R5, R4 (signed: bit 74 = 1<<10, dst_fmt=F32 = 2<<11 -> 0x00201400)
+            MakeSm86(0x245U | (7U << 12) | (5U << 16), 4U, 0x00201400U),
+            // I2F.F32.U32 R6, 0x00020001 (dst_fmt=F32 = 2<<11 -> 0x00201000)
+            MakeSm86(0x845U | (7U << 12) | (6U << 16), 0x00020001U, 0x00201000U),
             Sm86Ast(5U, 0x70U, 1U),
             Sm86Exit(),
         };
-        TranslateAndEmitSpirv(code);
+        const auto spirv = TranslateAndEmitSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpConvertSToF));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpConvertUToF));
+    }
+
+    SECTION("Unsigned F2I clamps negative and NaN inputs safely") {
+        const std::vector<Instruction> code{
+            Sm86Ald(4U, 0x80U, 0U),
+            // F2I.U32.F32 R5, R4 (w2 = 0x0021f000)
+            MakeSm86(0x305U | (7U << 12) | (5U << 16), 4U, 0x0021f000U),
+            Sm86Ast(5U, 0x70U, 0U),
+            Sm86Exit(),
+        };
+        const auto spirv = TranslateAndEmitSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpConvertFToU));
     }
 
     SECTION("F2IP packs clamped float-to-byte results with upper 16-bit merge") {
@@ -232,16 +261,21 @@ TEST_CASE("Native SM86 float, half-float & conversion ops translate to SPIR-V",
         TranslateAndEmitSpirv(code);
     }
 
-    SECTION("FSET writes integer or float bool mask") {
+    SECTION("FSET always writes 1.0f bool-float mask regardless of FTZ bit 80") {
         const std::vector<Instruction> code{
             Sm86Ald(4U, 0x80U, 1U),
-            // FSET.LT.BF R6, R4, R5, PT (cmp=1<<12, bf=1<<16, PT=7<<23)
+            // FSET.LT.BF R6, R4, R5, PT with FTZ=0 (bit 80 = 0, cmp=1<<12, PT=7<<23)
             MakeSm86(0x20aU | (7U << 12) | (6U << 16) | (4U << 24), 5U,
+                     (1U << 12) | (7U << 23)),
+            // FSET.LT.BF.FTZ R7, R4, R5, PT with FTZ=1 (bit 80 = 1)
+            MakeSm86(0x20aU | (7U << 12) | (7U << 16) | (4U << 24), 5U,
                      (1U << 12) | (1U << 16) | (7U << 23)),
-            Sm86Ast(6U, 0x70U, 0U),
+            Sm86Ast(6U, 0x70U, 1U),
             Sm86Exit(),
         };
-        TranslateAndEmitSpirv(code);
+        const auto spirv = TranslateAndEmitSpirv(code);
+        CHECK(SpirvHasConstant(spirv, 0x3f800000U));
+        CHECK_FALSE(SpirvHasConstant(spirv, 0xffffffffU));
     }
 
     SECTION("FSWZADD translates quad swizzle add") {
@@ -296,6 +330,34 @@ TEST_CASE("Native SM86 float, half-float & conversion ops translate to SPIR-V",
             Sm86Ast(7U, 0x70U, 0U),
             Sm86Exit(),
         };
-        TranslateAndEmitSpirv(code);
+        const auto spirv = TranslateAndEmitSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpFNegate));
+    }
+
+    SECTION("F2I S8/U16/S16/S32 saturation, FMNMX.NAN, HSETP2.AND, and HFMA2.RELU pred") {
+        const std::vector<Instruction> code{
+            Sm86Ald(4U, 0x80U, 2U),
+            // F2I.S8 R7, R4 (src_fmt=2 F32, dst_bits_enc=0, is_signed=1)
+            MakeSm86(0x905U | (7U << 12) | (7U << 16), 4U, (1U << 8) | (2U << 20)),
+            // F2I.U16 R8, R4 (dst_bits_enc=1, is_signed=0)
+            MakeSm86(0x905U | (7U << 12) | (8U << 16), 4U, (1U << 11) | (2U << 20)),
+            // F2I.S16 R9, R4 (dst_bits_enc=1, is_signed=1)
+            MakeSm86(0x905U | (7U << 12) | (9U << 16), 4U, (1U << 8) | (1U << 11) | (2U << 20)),
+            // F2I.S32 R10, R4 (dst_bits_enc=2, is_signed=1)
+            MakeSm86(0x905U | (7U << 12) | (10U << 16), 4U, (1U << 8) | (2U << 11) | (2U << 20)),
+            // FMNMX.NAN R11, R4, R5, PT (bit 81 = 1)
+            MakeSm86(0x209U | (7U << 12) | (11U << 16) | (4U << 24), 5U, (1U << 17) | (7U << 23)),
+            // HSETP2.GE.AND P0, P1, R4, R5, PT (bit 71 = 1)
+            MakeSm86(0x234U | (7U << 12) | (4U << 24), 5U,
+                     (1U << 7) | (6U << 12) | (0U << 17) | (1U << 20) | (7U << 23)),
+            // HFMA2.RELU R12, R4, R5, R6, P0
+            MakeSm86(0x231U | (7U << 12) | (12U << 16) | (4U << 24), 5U,
+                     6U | (1U << 15) | (0U << 23)),
+            Sm86Ast(7U, 0x70U, 2U),
+            Sm86Exit(),
+        };
+        const auto spirv = TranslateAndEmitSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpConvertFToS));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpConvertFToU));
     }
 }

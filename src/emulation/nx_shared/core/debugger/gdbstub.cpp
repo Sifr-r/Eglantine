@@ -11,9 +11,7 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
-#include <codecvt>
 #include <limits>
-#include <locale>
 #include <numeric>
 #include <optional>
 #include <thread>
@@ -283,19 +281,28 @@ void GDBStub::ExecuteCommand(std::string_view packet, std::vector<DebuggerAction
         std::vector<u8> mem(size);
         if (debug_process->GetMemory().ReadBlock(addr, mem.data(), size)) {
             // Restore any bytes belonging to replaced instructions.
-            for (auto it = replaced_instructions.lower_bound(addr); it != replaced_instructions.end() && it->first < addr + size; it++) {
+            auto it = replaced_instructions.lower_bound(addr);
+            if (it != replaced_instructions.begin()) {
+                --it;
+            }
+            for (; it != replaced_instructions.end() && it->first < addr + size; ++it) {
+                const size_t bp_addr = it->first;
+                if (bp_addr + sizeof(u32) <= addr) {
+                    continue;
+                }
                 // Get the bytes of the instruction we previously replaced.
                 const u32 original_bytes = it->second;
 
-                // Calculate where to start writing to the output buffer.
-                const size_t output_offset = it->first - addr;
+                // Calculate where inside the instruction and output buffer to copy.
+                const size_t bp_offset = bp_addr < addr ? addr - bp_addr : 0;
+                const size_t output_offset = bp_addr > addr ? bp_addr - addr : 0;
 
                 // Calculate how many bytes to write.
-                // The loop condition ensures output_offset < size.
-                const size_t n = (std::min)(size - output_offset, sizeof(u32));
+                const size_t n = (std::min)(size - output_offset, sizeof(u32) - bp_offset);
 
                 // Write the bytes to the output buffer.
-                std::memcpy(mem.data() + output_offset, &original_bytes, n);
+                std::memcpy(mem.data() + output_offset,
+                            reinterpret_cast<const u8*>(&original_bytes) + bp_offset, n);
             }
 
             SendReply(Common::HexToString(mem));
@@ -402,7 +409,7 @@ void GDBStub::HandleBreakpointInsert(std::string_view command) {
     BreakpointType type{};
     size_t addr{};
     size_t size{};
-    if (!ParseBreakpointArgs(command, type, addr, size) ||
+    if (!ParseBreakpointArgs(command, type, addr, size) || size == 0 || addr + size < addr ||
         !debug_process->GetMemory().IsValidVirtualAddressRange(addr, size)) {
         SendReply(GDB_STUB_REPLY_ERR);
         return;
@@ -412,9 +419,15 @@ void GDBStub::HandleBreakpointInsert(std::string_view command) {
 
     switch (type) {
     case BreakpointType::Software:
-        replaced_instructions[addr] = debug_process->GetMemory().Read32(addr);
-        debug_process->GetMemory().Write32(addr, arch->BreakpointInstruction());
-        Core::InvalidateInstructionCacheRange(debug_process, addr, sizeof(u32));
+        if (size != sizeof(u32)) {
+            SendReply(GDB_STUB_REPLY_ERR);
+            return;
+        }
+        if (!replaced_instructions.contains(addr)) {
+            replaced_instructions[addr] = debug_process->GetMemory().Read32(addr);
+            debug_process->GetMemory().Write32(addr, arch->BreakpointInstruction());
+            Core::InvalidateInstructionCacheRange(debug_process, addr, sizeof(u32));
+        }
         success = true;
         break;
     case BreakpointType::WriteWatch:
@@ -443,7 +456,7 @@ void GDBStub::HandleBreakpointRemove(std::string_view sv) {
     BreakpointType type{};
     size_t addr{};
     size_t size{};
-    if (!ParseBreakpointArgs(sv, type, addr, size) ||
+    if (!ParseBreakpointArgs(sv, type, addr, size) || size == 0 || addr + size < addr ||
         !debug_process->GetMemory().IsValidVirtualAddressRange(addr, size)) {
         SendReply(GDB_STUB_REPLY_ERR);
         return;
@@ -452,10 +465,14 @@ void GDBStub::HandleBreakpointRemove(std::string_view sv) {
     bool success = false;
     switch (type) {
     case BreakpointType::Software: {
+        if (size != sizeof(u32)) {
+            SendReply(GDB_STUB_REPLY_ERR);
+            return;
+        }
         if (auto const orig_insn = replaced_instructions.find(addr); orig_insn != replaced_instructions.end()) {
             debug_process->GetMemory().Write32(addr, orig_insn->second);
             Core::InvalidateInstructionCacheRange(debug_process, addr, sizeof(u32));
-            replaced_instructions.erase(addr);
+            replaced_instructions.erase(orig_insn);
             success = true;
         }
         break;
@@ -601,7 +618,9 @@ void GDBStub::HandleVCont(std::string_view sv, std::vector<DebuggerAction>& acti
                std::isxdigit(static_cast<unsigned char>(value[1]));
     };
     const auto is_hex_string = [](std::string_view value) {
-        return std::ranges::all_of(value, [](auto const c) { return std::isxdigit(int(c)); });
+        return !value.empty() && std::ranges::all_of(value, [](const char c) {
+            return std::isxdigit(static_cast<unsigned char>(c));
+        });
     };
 
     resume_threads.clear();

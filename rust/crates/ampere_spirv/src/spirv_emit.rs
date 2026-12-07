@@ -161,6 +161,8 @@ const OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN: u16 = 348;
 const CAP_SHADER: u32 = 1;
 const CAP_FLOAT16: u32 = 9;
 const CAP_INT64: u32 = 11;
+const CAP_SAMPLED_CUBE_ARRAY: u32 = 34;
+const CAP_IMAGE_CUBE_ARRAY: u32 = 35;
 const CAP_SAMPLED_1D: u32 = 43;
 const CAP_IMAGE_1D: u32 = 44;
 const CAP_IMAGE_QUERY: u32 = 50;
@@ -204,12 +206,12 @@ const BI_SUBGROUP_LT_MASK: u32 = 4420;
 
 const SCOPE_DEVICE: u32 = 1;
 const SCOPE_WORKGROUP: u32 = 2;
-const SCOPE_SYSTEM_CROSS_DEVICE: u32 = 0;
 
 const SEM_NONE: u32 = 0;
 const SEM_ACQUIRE_RELEASE: u32 = 0x8;
 const SEM_UNIFORM_MEMORY: u32 = 0x40;
 const SEM_WORKGROUP_MEMORY: u32 = 0x100;
+const SEM_IMAGE_MEMORY: u32 = 0x800;
 
 fn push_inst(buf: &mut Vec<u32>, opcode: u16, words: &[u32]) {
     let count = (words.len() + 1) as u32;
@@ -456,6 +458,12 @@ impl SpirvModule {
                 self.capabilities.insert(CAP_SAMPLED_1D);
             } else {
                 self.capabilities.insert(CAP_IMAGE_1D);
+            }
+        } else if dim == 3 && arrayed == 1 {
+            if sampled == 1 {
+                self.capabilities.insert(CAP_SAMPLED_CUBE_ARRAY);
+            } else {
+                self.capabilities.insert(CAP_IMAGE_CUBE_ARRAY);
             }
         }
         let id = self.alloc();
@@ -1354,10 +1362,11 @@ fn emit_subgroup_and_coop_op(
         SsaOp::MemoryBarrier { scope } => {
             let mem_scope = match scope {
                 MemBarrierScope::Workgroup => m.c_u32(SCOPE_WORKGROUP),
-                MemBarrierScope::Device => m.c_u32(SCOPE_DEVICE),
-                MemBarrierScope::System => m.c_u32(SCOPE_SYSTEM_CROSS_DEVICE),
+                MemBarrierScope::Device | MemBarrierScope::System => m.c_u32(SCOPE_DEVICE),
             };
-            let sem = m.c_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY);
+            let sem = m.c_u32(
+                SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY | SEM_IMAGE_MEMORY,
+            );
             push_inst(&mut m.fn_body, OP_MEMORY_BARRIER, &[mem_scope, sem]);
         }
         SsaOp::CoopHmma { depth, a, a_len, b, b_len, c } => {

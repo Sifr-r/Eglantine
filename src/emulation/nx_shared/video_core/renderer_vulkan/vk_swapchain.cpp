@@ -295,11 +295,16 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
         break;
     case VK_SUBOPTIMAL_KHR:
         LOG_DEBUG(Render_Vulkan, "Suboptimal swapchain");
+        is_suboptimal = true;
         break;
     case VK_ERROR_OUT_OF_DATE_KHR:
         is_outdated = true;
         break;
     case VK_ERROR_SURFACE_LOST_KHR:
+        vk::Check(result);
+        break;
+    case VK_ERROR_DEVICE_LOST:
+        device.ReportLoss();
         vk::Check(result);
         break;
     default:
@@ -315,6 +320,10 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
 void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
     const auto physical_device{device.GetPhysical()};
     const auto formats{physical_device.GetSurfaceFormatsKHR(VkSurfaceKHR(surface))};
+    if (formats.empty()) {
+        LOG_ERROR(Render_Vulkan, "Surface reported no formats");
+        return;
+    }
     const auto present_modes = physical_device.GetSurfacePresentModesKHR(VkSurfaceKHR(surface));
 
     has_mailbox = std::find(present_modes.begin(), present_modes.end(), VK_PRESENT_MODE_MAILBOX_KHR)

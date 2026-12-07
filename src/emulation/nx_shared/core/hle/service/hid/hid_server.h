@@ -259,8 +259,17 @@ private:
     // application sets with InitializeNmouse2 or SetNmousePointerRanges are what
     // GetNmousePointerRanges reads back. No mouse is ever attached, so the shared memory the title
     // hands over is zeroed and seeded with valid LIFO headers.
+#ifdef EGLANTINE_CORE_NX2
+    Result InitializeJcms(ClientAppletResourceUserId aruid, u64 t_mem_size,
+                          InCopyHandle<Kernel::KTransferMemory> t_mem);
+    Result FinalizeJcms(ClientAppletResourceUserId aruid);
+#else
     void InitializeJcms(HLERequestContext& ctx);
+#endif
     void InitializeNmouse(HLERequestContext& ctx);
+#ifdef EGLANTINE_CORE_NX2
+    Result FinalizeNmouse(ClientAppletResourceUserId aruid);
+#endif
     Result InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                              ClientAppletResourceUserId aruid, u64 t_mem_size,
                              InCopyHandle<Kernel::KTransferMemory> t_mem);

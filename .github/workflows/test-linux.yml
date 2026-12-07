@@ -42,6 +42,7 @@ jobs:
           set -euo pipefail
           python3 -I tools/ci/test_check_release_paths.py
           python3 -I tools/ci/test_check_docs_layout.py
+          python3 -I tools/ci/test_gpui_protocol_contract.py
           python3 -I tools/ci/test_license_header.py
           python3 -I tools/ci/test_workflows.py
           python3 -I tools/test_dead_code.py

@@ -307,6 +307,43 @@ TEST_CASE("Native SM86 IR translates texture and surface opcodes directly to SPI
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpImageFetch));
     }
 
+    SECTION("TLD.F16, TLD 3D with level/offsets, Array1D simple, and 0x367 with level") {
+        const std::vector<Instruction> code{
+            Sm86MovImm(2U, 1U),
+            Sm86MovImm(3U, 2U),
+            Sm86MovImm(4U, 3U),
+            Sm86MovImm(5U, 0U),
+            Sm86MovImm(6U, 0x00010001U),
+            // 0xb66: TLD.F16 bound 2D, LZ (bit 79 = 1)
+            Sm86TexBound(0xb66U, 8U, 255U, 2U, 3U, 0U, 0x20U, 1U, 0xfU, 1U, false, true),
+            // 0xb66: TLD 3D with level + offsets
+            Sm86TexBound(0xb66U, 10U, 255U, 2U, 4U, 0U, 0x24U, 2U, 0xfU, 3U, false, false, true),
+            // 0xb66: TLD Array1D without level/offsets (dimension=4, lod_mode=1)
+            Sm86TexBound(0xb66U, 14U, 255U, 2U, 3U, 0U, 0x28U, 4U, 0xfU, 1U),
+            // 0x367: TLD bindless 2D with level (lod_mode=3)
+            Sm86LdcU32(20U, 0U, 0x2cU),
+            Sm86MovImm(21U, 0U),
+            Sm86TexBindless(0x367U, 18U, 255U, 2U, 20U, 1U, 0xfU, 3U),
+            Sm86UldcU64(8U, 0U, 0x160U),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(8U, 0U, 8U, 0U),
+            Sm86StgUr(10U, 0U, 8U, 4U),
+            Sm86StgUr(14U, 0U, 8U, 8U),
+            Sm86StgUr(18U, 0U, 8U, 12U),
+            Sm86Exit(),
+        };
+        TextureTestEnv env{Shader::Stage::Compute, code};
+        env.cbufs[{0U, 0x20U}] = 1U;
+        env.cbufs[{0U, 0x24U}] = 2U;
+        env.cbufs[{0U, 0x28U}] = 3U;
+        env.cbufs[{0U, 0x2cU}] = 4U;
+
+        Shader::Info info{};
+        const auto spirv = CompileAndVerify(env, profile, host_info, info);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpImageFetch));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpExtInst));
+    }
+
     SECTION("TLD4 bound gather with offset (0xb63) and UR depth-compare gather (0xf63)") {
         const std::vector<Instruction> code{
             Sm86MovImm(2U, 0x3f000000U),

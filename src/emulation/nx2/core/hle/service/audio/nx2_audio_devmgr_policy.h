@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string_view>
@@ -33,6 +34,12 @@ inline constexpr StreamFormat DefaultOutputStreamFormat{
     .sample_rate = 48000,
 };
 
+inline constexpr StreamFormat DefaultInputStreamFormat{
+    .sample_type = 2,
+    .channels = 1,
+    .sample_rate = 48000,
+};
+
 [[nodiscard]] constexpr bool IsOutputFunctionality(u32 functionality) noexcept {
     return functionality == FunctionalityOutput;
 }
@@ -43,6 +50,45 @@ inline constexpr StreamFormat DefaultOutputStreamFormat{
 
 [[nodiscard]] constexpr bool IsSupportedFunctionality(u32 functionality) noexcept {
     return IsOutputFunctionality(functionality) || IsInputFunctionality(functionality);
+}
+
+[[nodiscard]] constexpr bool IsValidStreamFormat(const StreamFormat& format) noexcept {
+    // Verified against nn::audio::sysmix::OpenStream in DKBananza update.sdk:
+    // sample_type in [2, 5], channels in {1, 2, 6}, sample_rate in {16000, 32000, 44100, 48000}.
+    if (format.sample_type < 2 || format.sample_type > 5) {
+        return false;
+    }
+    if (format.channels != 1 && format.channels != 2 && format.channels != 6) {
+        return false;
+    }
+    constexpr std::array<u32, 4> ValidSampleRates{16000, 32000, 44100, 48000};
+    for (const u32 rate : ValidSampleRates) {
+        if (format.sample_rate == rate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] constexpr std::optional<StreamFormat> DefaultStreamFormat(
+    u32 functionality) noexcept {
+    if (IsOutputFunctionality(functionality)) {
+        return DefaultOutputStreamFormat;
+    }
+    if (IsInputFunctionality(functionality)) {
+        return DefaultInputStreamFormat;
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] constexpr u32 DefaultVirtualDeviceChannels(u32 functionality) noexcept {
+    if (IsOutputFunctionality(functionality)) {
+        return DefaultOutputStreamFormat.channels;
+    }
+    if (IsInputFunctionality(functionality)) {
+        return DefaultInputStreamFormat.channels;
+    }
+    return 0;
 }
 
 [[nodiscard]] constexpr std::optional<std::string_view> DefaultVirtualDeviceName(

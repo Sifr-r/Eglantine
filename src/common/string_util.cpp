@@ -7,9 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
-#include <codecvt>
-#include <locale>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 
 #include "common/string_util.h"
@@ -28,7 +27,7 @@ namespace Common {
 std::string ToLower(const std::string_view sv) {
     std::string str{sv};
     std::transform(str.begin(), str.end(), str.begin(),
-                   [](auto const c) { return char(std::tolower(c)); });
+                   [](unsigned char const c) { return static_cast<char>(std::tolower(c)); });
     return str;
 }
 
@@ -36,7 +35,7 @@ std::string ToLower(const std::string_view sv) {
 std::string ToUpper(const std::string_view sv) {
     std::string str{sv};
     std::transform(str.begin(), str.end(), str.begin(),
-                   [](auto const c) { return char(std::toupper(c)); });
+                   [](unsigned char const c) { return static_cast<char>(std::toupper(c)); });
     return str;
 }
 
@@ -128,19 +127,128 @@ std::string ReplaceAll(std::string result, const std::string& src, const std::st
     return result;
 }
 
+namespace {
+
+u32 DecodeUTF8(std::string_view input, std::size_t& index) {
+    const u8 b0 = static_cast<u8>(input[index]);
+    if (b0 < 0x80U) {
+        ++index;
+        return b0;
+    }
+    if ((b0 & 0xE0U) == 0xC0U) {
+        if (b0 < 0xC2U || index + 1 >= input.size()) {
+            throw std::range_error("Invalid UTF-8 2-byte sequence");
+        }
+        const u8 b1 = static_cast<u8>(input[index + 1]);
+        if ((b1 & 0xC0U) != 0x80U) {
+            throw std::range_error("Invalid UTF-8 continuation byte");
+        }
+        index += 2;
+        return (static_cast<u32>(b0 & 0x1FU) << 6) | static_cast<u32>(b1 & 0x3FU);
+    }
+    if ((b0 & 0xF0U) == 0xE0U) {
+        if (index + 2 >= input.size()) {
+            throw std::range_error("Truncated UTF-8 3-byte sequence");
+        }
+        const u8 b1 = static_cast<u8>(input[index + 1]);
+        const u8 b2 = static_cast<u8>(input[index + 2]);
+        if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
+            throw std::range_error("Invalid UTF-8 continuation byte");
+        }
+        if ((b0 == 0xE0U && b1 < 0xA0U) || (b0 == 0xEDU && b1 >= 0xA0U)) {
+            throw std::range_error("Invalid UTF-8 overlong or surrogate sequence");
+        }
+        index += 3;
+        return (static_cast<u32>(b0 & 0x0FU) << 12) | (static_cast<u32>(b1 & 0x3FU) << 6) |
+               static_cast<u32>(b2 & 0x3FU);
+    }
+    if ((b0 & 0xF8U) == 0xF0U) {
+        if (b0 > 0xF4U || index + 3 >= input.size()) {
+            throw std::range_error("Invalid or truncated UTF-8 4-byte sequence");
+        }
+        const u8 b1 = static_cast<u8>(input[index + 1]);
+        const u8 b2 = static_cast<u8>(input[index + 2]);
+        const u8 b3 = static_cast<u8>(input[index + 3]);
+        if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
+            throw std::range_error("Invalid UTF-8 continuation byte");
+        }
+        if ((b0 == 0xF0U && b1 < 0x90U) || (b0 == 0xF4U && b1 > 0x8FU)) {
+            throw std::range_error("Invalid UTF-8 overlong or out-of-range sequence");
+        }
+        index += 4;
+        return (static_cast<u32>(b0 & 0x07U) << 18) | (static_cast<u32>(b1 & 0x3FU) << 12) |
+               (static_cast<u32>(b2 & 0x3FU) << 6) | static_cast<u32>(b3 & 0x3FU);
+    }
+    throw std::range_error("Invalid UTF-8 leading byte");
+}
+
+} // namespace
+
 std::string UTF16ToUTF8(std::u16string_view input) {
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
-    return convert.to_bytes(input.data(), input.data() + input.size());
+    std::string output;
+    output.reserve(input.size());
+    std::size_t index = 0;
+    while (index < input.size()) {
+        const u16 c = static_cast<u16>(input[index++]);
+        u32 cp = c;
+        if (c >= 0xD800U && c <= 0xDBFFU) {
+            if (index >= input.size()) {
+                throw std::range_error("Truncated UTF-16 surrogate pair");
+            }
+            const u16 low = static_cast<u16>(input[index++]);
+            if (low < 0xDC00U || low > 0xDFFFU) {
+                throw std::range_error("Invalid UTF-16 low surrogate");
+            }
+            cp = 0x10000U + ((static_cast<u32>(c - 0xD800U) << 10) |
+                             static_cast<u32>(low - 0xDC00U));
+        } else if (c >= 0xDC00U && c <= 0xDFFFU) {
+            throw std::range_error("Unpaired UTF-16 low surrogate");
+        }
+
+        if (cp < 0x80U) {
+            output.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800U) {
+            output.push_back(static_cast<char>(0xC0U | (cp >> 6)));
+            output.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else if (cp < 0x10000U) {
+            output.push_back(static_cast<char>(0xE0U | (cp >> 12)));
+            output.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+            output.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else {
+            output.push_back(static_cast<char>(0xF0U | (cp >> 18)));
+            output.push_back(static_cast<char>(0x80U | ((cp >> 12) & 0x3FU)));
+            output.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+            output.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        }
+    }
+    return output;
 }
 
 std::u16string UTF8ToUTF16(std::string_view input) {
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
-    return convert.from_bytes(input.data(), input.data() + input.size());
+    std::u16string output;
+    output.reserve(input.size());
+    std::size_t index = 0;
+    while (index < input.size()) {
+        const u32 cp = DecodeUTF8(input, index);
+        if (cp <= 0xFFFFU) {
+            output.push_back(static_cast<char16_t>(cp));
+        } else {
+            const u32 adjusted = cp - 0x10000U;
+            output.push_back(static_cast<char16_t>(0xD800U + (adjusted >> 10)));
+            output.push_back(static_cast<char16_t>(0xDC00U + (adjusted & 0x3FFU)));
+        }
+    }
+    return output;
 }
 
 std::u32string UTF8ToUTF32(std::string_view input) {
-    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> convert;
-    return convert.from_bytes(input.data(), input.data() + input.size());
+    std::u32string output;
+    output.reserve(input.size());
+    std::size_t index = 0;
+    while (index < input.size()) {
+        output.push_back(static_cast<char32_t>(DecodeUTF8(input, index)));
+    }
+    return output;
 }
 
 #ifdef _WIN32

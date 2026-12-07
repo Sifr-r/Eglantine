@@ -13,6 +13,7 @@
 #include "emulation/gba/cartridge.h"
 #include "emulation/gba/emulator.h"
 #include "emulation/gba/types.h"
+#include "emulation/handheld_common/endian.h"
 
 namespace {
 
@@ -383,4 +384,41 @@ TEST_CASE("GBA audit regressions: VBlankIntrWait, LDM^, IF byte write, EEPROM, c
         REQUIRE(emu->GetBus().ppu.in_hblank);
         REQUIRE((emu->GetBus().apu.ReadIoU16(0x84u) & 1u) == 1u);
     }
+}
+
+TEST_CASE("Handheld endian helpers are constexpr and bounds-safe", "[handheld-common]") {
+    constexpr auto roundtrip = []() constexpr {
+        std::array<std::uint8_t, 12> buf{};
+        Emulation::Handheld::WriteLe32(buf, 1u, 0x12345678u);
+        return Emulation::Handheld::ReadLe32(buf, 1u);
+    }();
+    static_assert(roundtrip == 0x12345678u);
+
+    std::array<std::uint8_t, 5> small{};
+    Emulation::Handheld::WriteLe32(small, 2u, 0xDEAD'BEEFu); // out of bounds: must not write
+    REQUIRE(small == std::array<std::uint8_t, 5>{0, 0, 0, 0, 0});
+    REQUIRE(Emulation::Handheld::ReadLe32(small, 2u) == 0u);
+    REQUIRE(Emulation::Handheld::ReadLe64(small, 0u) == 0u);
+
+    Emulation::Handheld::WriteLe32(small, 1u, 0xCAFE'BABEu); // unaligned in-bounds
+    REQUIRE(Emulation::Handheld::ReadLe32(small, 1u) == 0xCAFE'BABEu);
+}
+
+TEST_CASE("GBA APU RestorePsg masks out-of-range phases", "[gba]") {
+    Emulation::Gba::Apu apu;
+    apu.soundcnt_x = 0x80u;
+    apu.soundcnt_l = 0xFF77u;
+    Emulation::Gba::Apu::PsgSnapshot snap{};
+    snap.ch1_phase = 99u;
+    snap.ch1_enabled = true;
+    snap.ch1_vol = 8u;
+    snap.ch2_phase = 77u;
+    snap.ch2_enabled = true;
+    snap.ch2_vol = 8u;
+    snap.ch3_phase = 255u;
+    snap.ch3_enabled = true;
+    apu.ch3_cnt_l = 0x80u;
+    apu.RestorePsg(snap);
+    apu.Tick(1000u);
+    REQUIRE_FALSE(apu.samples.empty());
 }

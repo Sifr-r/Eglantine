@@ -90,5 +90,33 @@ TEST_CASE("NX2 VI2 HDR output format wire constants distinguish SDR and HDR",
           "[core][nx2_vi2_display]") {
     static_assert(Vi2Display::HdrOutputFormatSdr == 0);
     static_assert(Vi2Display::HdrOutputFormatHdr == 1);
+    static_assert(Vi2Display::DefaultHdrPaperWhiteNits == 203);
+    static_assert(Vi2Display::DefaultHdrPeakLuminanceNits == 400);
+    static_assert(Vi2Display::MaxTimestampRecorderCount == 7);
+    static_assert(Vi2Display::MaxNativeEventSlots == 8);
     REQUIRE(Vi2Display::HdrOutputFormatSdr != Vi2Display::HdrOutputFormatHdr);
+
+    constexpr auto sdr_reply = Vi2Display::PackHdrStatusReply();
+    REQUIRE(sdr_reply == std::array<u32, 3>{0U, 0U, 400U});
+    constexpr auto hdr_reply = Vi2Display::PackHdrStatusReply(Vi2Display::HdrOutputFormatHdr, 1000);
+    REQUIRE(hdr_reply == std::array<u32, 3>{1U, 0U, 1000U});
+}
+
+TEST_CASE("NX2 VI2 validates refresh rates and buffer max resolution modes",
+          "[core][nx2_vi2_display]") {
+    REQUIRE(Vi2Display::IsValidRefreshRate(60));
+    REQUIRE(Vi2Display::IsValidRefreshRate(120));
+    REQUIRE(Vi2Display::IsValidRefreshRate(~0U));
+    REQUIRE_FALSE(Vi2Display::IsValidRefreshRate(0));
+    REQUIRE_FALSE(Vi2Display::IsValidRefreshRate(30));
+    REQUIRE_FALSE(Vi2Display::IsValidRefreshRate(90));
+
+    REQUIRE(Vi2Display::IsValidBufferMaxResolution(1));
+    REQUIRE(Vi2Display::IsValidBufferMaxResolution(2));
+    REQUIRE(Vi2Display::IsValidBufferMaxResolution(4));
+    REQUIRE(Vi2Display::IsValidBufferMaxResolution(8));
+    REQUIRE_FALSE(Vi2Display::IsValidBufferMaxResolution(0));
+    REQUIRE_FALSE(Vi2Display::IsValidBufferMaxResolution(3));
+    REQUIRE_FALSE(Vi2Display::IsValidBufferMaxResolution(5));
+    REQUIRE_FALSE(Vi2Display::IsValidBufferMaxResolution(16));
 }

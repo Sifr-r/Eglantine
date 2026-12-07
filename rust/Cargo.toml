@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/ampere_spirv",
     "crates/eglantine_library",
@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-edition = "2021"
+edition = "2024"
 license = "GPL-3.0-or-later"
 
 [profile.release]

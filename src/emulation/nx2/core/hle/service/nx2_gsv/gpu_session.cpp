@@ -60,7 +60,7 @@ INx2GpuSession::INx2GpuSession(Core::System& system_)
         {42, &INx2GpuSession::DestroyGraphicsDevice, "DestroyGraphicsDevice"},
         {201, &INx2GpuSession::GetUserPartition, "GetUserPartitionGpuAddress"},
         {202, &INx2GpuSession::GetGsvPartition, "GetGsvPartitionGpuAddress"},
-        {203, &INx2GpuSession::GetVaRange, "GetVaRange (guessed)"},
+        {203, &INx2GpuSession::GetVaRange, "GetVaRange"},
         {200, &INx2GpuSession::SynchronizeGpuAddressSpace, "SynchronizeGpuAddressSpace"},
         // KUserWorkerSession commands (22 hands out that session; this same object answers).
         {101, &INx2GpuSession::SubRegisterMemory, "CreateGpuMemory"},
@@ -537,6 +537,20 @@ void INx2GpuSession::SubCreateGpuOnlyRegion(HLERequestContext& ctx) {
         if (!is_sparse) {
             m_gpu_only_ranges[start] = size; // kept out of 216, however it is backed
         }
+        if (const auto existing = m_sparse_regions.find(start); existing != m_sparse_regions.end()) {
+            const u64 old_size = existing->second.size;
+            m_tile_bytes -= Core::Memory::YUZU_PAGESIZE *
+                            static_cast<u64>(std::count(existing->second.tile_pages.begin(),
+                                                        existing->second.tile_pages.end(), true));
+            m_sparse_regions.erase(existing);
+            if (const auto nx2_session = Nx2Session()) {
+                nx2_session->SparseState().RegionDestroyed(start);
+                nx2_session->GpuMemoryRegistry().DestroySparse(start, old_size);
+            }
+            if (old_size > 0) {
+                ReleaseGpuOnlyRegionsInRange(start, start + old_size - 1);
+            }
+        }
         if (use_lazy_sparse) {
             // Title 1's terrain texture arrays and layer pools (170 MB-5.8 GB, mostly empty):
             // backed whole, they ran the pool dry and the later ones got no memory at all.
@@ -628,6 +642,13 @@ void INx2GpuSession::SubDestroySparseRegion(HLERequestContext& ctx) {
         }
     }
     // The region's backing: all of it, or the blocks a sparse region got as it was written.
+    ReleaseGpuOnlyRegionsInRange(first, last);
+    SignalAfterGpu(w[8]);
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(ResultSuccess);
+}
+
+void INx2GpuSession::ReleaseGpuOnlyRegionsInRange(u64 first, u64 last) {
     std::shared_ptr<std::atomic<bool>> done;
     for (auto region = m_gpu_only_regions.lower_bound(first);
          region != m_gpu_only_regions.end() && region->first <= last;) {
@@ -648,9 +669,6 @@ void INx2GpuSession::SubDestroySparseRegion(HLERequestContext& ctx) {
     if (done) {
         QueueBackingRelease(done);
     }
-    SignalAfterGpu(w[8]);
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultSuccess);
 }
 
 // Sub 216 (nn::gpu::sdk::ExecuteSparseMapRequests, behind nvnMemoryPoolMapVirtual and NvRm's

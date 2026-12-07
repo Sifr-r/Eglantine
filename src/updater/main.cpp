@@ -65,6 +65,36 @@ bool ParsePid(std::wstring_view text, DWORD& out_pid) {
     return true;
 }
 
+bool IsStagingDirectory(const fs::path& path) {
+    fs::path normalized = path.lexically_normal();
+    while (!normalized.empty() &&
+           (normalized.filename().empty() || normalized.filename() == ".")) {
+        if (!normalized.has_parent_path() || normalized == normalized.parent_path()) {
+            break;
+        }
+        normalized = normalized.parent_path();
+    }
+    return normalized.filename() == ".update-staging";
+}
+
+bool IsPathInsideDirectory(const fs::path& candidate, const fs::path& directory) {
+    std::error_code ec;
+    const fs::path canon_dir = fs::weakly_canonical(directory, ec);
+    if (ec || canon_dir.empty()) {
+        return false;
+    }
+    const fs::path canon_candidate = fs::weakly_canonical(candidate, ec);
+    if (ec || canon_candidate.empty()) {
+        return false;
+    }
+    const fs::path rel = canon_candidate.lexically_relative(canon_dir);
+    if (rel.empty() || rel == ".") {
+        return false;
+    }
+    const auto first = *rel.begin();
+    return first != ".." && !rel.is_absolute();
+}
+
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -142,12 +172,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     const fs::path program{positional[3]};
     LocalFree(argv);
 
+    if (!IsPathInsideDirectory(program, install_dir)) {
+        Log(install_dir, "Refused to start program outside install directory");
+        return 2;
+    }
+
     if (HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
         const DWORD wait = WaitForSingleObject(process, 120000);
         CloseHandle(process);
         if (wait != WAIT_OBJECT_0) {
             Log(install_dir, "Eglantine did not close in time, the update was not installed");
-            if (staging.filename() == ".update-staging") {
+            if (IsStagingDirectory(staging)) {
                 std::error_code ignored;
                 fs::remove_all(staging, ignored);
             }
@@ -196,7 +231,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                                                /*remove_on_mismatch=*/true)) {
             Log(install_dir,
                 "SHA-256 verification failed before installing update: " + ec.message());
-            if (staging.filename() == ".update-staging") {
+            if (IsStagingDirectory(staging)) {
                 std::error_code ignored;
                 fs::remove_all(staging, ignored);
             }

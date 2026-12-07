@@ -1243,10 +1243,10 @@ mod regression_tests {
             .collect();
         for blk in &shf_ssa.blocks {
             for insn in &blk.insns {
-                if let SsaOp::Shl(_, s) | SsaOp::LShr(_, s) | SsaOp::AShr(_, s) = insn.op {
-                    if let Some(&v) = consts.get(&s) {
-                        assert!(v < 32, "found out-of-range constant shift {v} >= 32");
-                    }
+                if let SsaOp::Shl(_, s) | SsaOp::LShr(_, s) | SsaOp::AShr(_, s) = insn.op
+                    && let Some(&v) = consts.get(&s)
+                {
+                    assert!(v < 32, "found out-of-range constant shift {v} >= 32");
                 }
             }
         }
@@ -1602,7 +1602,7 @@ mod regression_tests {
         let frnd_floor = sm86(0x307 | (7 << 12) | (4 << 16), 3, (2 << 11) | (1 << 14) | (2 << 20), 0);
         let fset_lt = sm86(0x20a | (7 << 12) | (5 << 16) | (3 << 24), 4, (1 << 12) | (7 << 23), 0);
         let f2fp = sm86(0x23e | (7 << 12) | (6 << 16) | (3 << 24), 4, 0, 0);
-        let i2fp = sm86(0x245 | (7 << 12) | (7 << 16) | (2 << 24), 2, 0, 0);
+        let i2fp = sm86(0x245 | (7 << 12) | (7 << 16) | (2 << 24), 2, 2 << 11, 0);
         let hmnmx2 = sm86(0x240 | (7 << 12) | (8 << 16) | (6 << 24), 7, 7 << 23, 0);
         let hset2 = sm86(0x233 | (7 << 12) | (9 << 16) | (6 << 24), 7, (1 << 12) | (7 << 23), 0);
         let hsetp2 = sm86(0x234 | (7 << 12) | (1 << 17) | (7 << 20) | (6 << 24), 7, (1 << 12) | (7 << 23), 0);
@@ -1659,7 +1659,7 @@ mod regression_tests {
         // Loop [1..6]: insn 1 @P0 BRA 3; insn 2 MOV R2, 1; insn 3 @P1 BRA 7 (break); insn 4 IADD3 R2, R2, 1; insn 5 @P0 BRA 1 (backedge)
         let bra_if = sm86(0x947, 16, 0, 0); // @P0, target = 1 + 1 + 1 = 3
         let bra_break = sm86(0x947 | (1 << 12), 32, 0, 0); // target = 3 + 1 + 2 = 6
-        let bra_back = sm86(0x947, (-5i32 * 16) as u32, 0xffff, 0); // @P0, target = 5 + 1 - 5 = 1
+        let bra_back = sm86(0x947, (-5i32 * 16) as u32, 0x3_ffff, 0); // @P0, target = 5 + 1 - 5 = 1
         let cfg_code = [
             uldc_u64(4, 0, 0x160), // 0
             bra_if,                // 1 -> 3
@@ -1860,5 +1860,221 @@ mod regression_tests {
                 egl_ampere_spirv_free(&mut c_out);
             }
         }
+    }
+
+    #[test]
+    fn phase3_bugfix_regressions_all_14() {
+        use eglantine_ampere_spirv::decode_sm86::{decode_program, DecodedOp, PredGuard};
+        use eglantine_ampere_spirv::lower_to_ssa;
+
+        // 1. PLOP3 masks LSB (& 1) before IntCmp::Ne(..., 0).
+        // PLOP3.NV P0, PT, P1, P2, PT, 0x55 (lut0 = !P1 = 0x55 -> bitwise ~0)
+        let plop3_inv = sm86(0x81c | (7 << 12) | (0x55 << 16), 0, (7 << 20) | (7 << 23), 0);
+        let pred_mov_r2 = sm86(0x802 | (2 << 16), 1, 0, 0);
+        let p_out = compile_shader(&default_compute_input(&[
+            uldc_u64(4, 0, 0x160),
+            mov_imm(2, 0),
+            plop3_inv,
+            pred_mov_r2,
+            stg_ur(2, 255, 4, 0),
+            exit_insn(7, false),
+        ]));
+        assert!(p_out.fallback.is_none(), "plop3 failed: {:?}", p_out.fallback);
+        let p_ops = assert_valid_spirv_1_6(&p_out.spirv_words, [32, 1, 1]);
+        assert!(p_ops.iter().any(|o| o.opcode == 199)); // OpBitwiseAnd
+
+        // 2. Predicated RED / LDGSTS / LDL have side effects (emit selection merge CFG).
+        let ldc_r2_b64 = sm86(0xb82 | (7 << 12) | (2 << 16) | (255 << 24), 0x160 << 6, 5 << 9, 0);
+        let pred_red = sm86(0x98e | (255 << 24), 2, 4 | (1 << 27) | (1 << 22), 0);
+        let pred_ldgsts = sm86(0xfae | (255 << 16) | (2 << 24), 0, 0x0010_1c00 | (7 << 23), 0);
+        let pred_ldl = sm86(0x983 | (2 << 16) | (255 << 24), 0, 4 << 9, 0);
+        for &insn in &[pred_red, pred_ldgsts, pred_ldl] {
+            let code = [
+                uldc_u64(4, 0, 0x160),
+                ldc_r2_b64,
+                insn,
+                exit_insn(7, false),
+            ];
+            let mut input = default_compute_input(&code);
+            input.shared_memory_size = 256;
+            input.local_memory_size = 64;
+            let out = compile_shader(&input);
+            assert!(out.fallback.is_none(), "predicated side-effect op failed: {:?}", out.fallback);
+            let ops = assert_valid_spirv_1_6(&out.spirv_words, [32, 1, 1]);
+            assert!(ops.iter().any(|o| o.opcode == 247)); // OpSelectionMerge
+        }
+
+        // 3. TEX 2D array (dim=5) emits OpConvertUToF with %float result type.
+        let tex_arr2d = sm86(
+            0xb60 | (7 << 12) | (4 << 16) | (2 << 24),
+            3 | (0x20 << 8) | (5 << 29),
+            255 | (0xf << 8) | (7 << 17) | (1 << 23),
+            0,
+        );
+        let t3_code = [
+            uldc_u64(4, 0, 0x160),
+            tex_arr2d,
+            stg_ur(4, 255, 4, 0),
+            exit_insn(7, false),
+        ];
+        let t3_out = compile_shader(&default_compute_input(&t3_code));
+        assert!(t3_out.fallback.is_none(), "tex array2d failed: {:?}", t3_out.fallback);
+        let t3_ops = assert_valid_spirv_1_6(&t3_out.spirv_words, [32, 1, 1]);
+        assert!(t3_ops.iter().any(|o| o.opcode == 112)); // OpConvertUToF
+
+        // 4. TEX with packed_f16=true: capability gate, uses_fp16, bitcast before FConvert, dst1 split.
+        let tex_f16 = sm86(
+            0xb60 | (7 << 12) | (4 << 16) | (2 << 24),
+            3 | (0x20 << 8) | (1 << 29),
+            8 | (0xf << 8) | (1 << 15) | (7 << 17) | (1 << 23),
+            0,
+        );
+        let no_fp16_code = [tex_f16, exit_insn(7, false)];
+        let mut no_fp16 = default_compute_input(&no_fp16_code);
+        no_fp16.profile.support_float16 = false;
+        assert!(compile_shader(&no_fp16).fallback.is_some());
+
+        let with_fp16_code = [
+            uldc_u64(4, 0, 0x160),
+            tex_f16,
+            stg_ur(8, 255, 4, 0),
+            exit_insn(7, false),
+        ];
+        let with_fp16 = default_compute_input(&with_fp16_code);
+        let t4_out = compile_shader(&with_fp16);
+        assert!(t4_out.fallback.is_none(), "tex packed_f16 failed: {:?}", t4_out.fallback);
+        assert!(t4_out.info.uses_fp16);
+        let t4_ops = assert_valid_spirv_1_6(&t4_out.spirv_words, [32, 1, 1]);
+        assert!(t4_ops.iter().any(|o| o.opcode == 115)); // OpFConvert
+
+        // 5. LDSM ur_off masked to 6 bits and != 63 (URZ) does not panic.
+        let ldsm_urz = sm86(
+            0x83b | (7 << 12) | (4 << 16) | (2 << 24),
+            63 | 0xc0, // raw_ur=0xff -> 6-bit=63 (URZ)
+            1 << 27,
+            0,
+        );
+        let decoded_ldsm = decode_program(&[ldsm_urz]);
+        assert!(matches!(decoded_ldsm[0].op, DecodedOp::Ldsm { uniform_reg: None, .. }));
+        let ldsm_code = [ldsm_urz, exit_insn(7, false)];
+        let mut ldsm_in = default_compute_input(&ldsm_code);
+        ldsm_in.shared_memory_size = 256;
+        let ldsm_out = compile_shader(&ldsm_in);
+        assert!(ldsm_out.fallback.is_none(), "ldsm urz failed: {:?}", ldsm_out.fallback);
+
+        // 6. Cube array TEX (dim=7) emits SampledCubeArray capability (34).
+        let tex_cube_arr = sm86(
+            0xb60 | (7 << 12) | (4 << 16) | (2 << 24),
+            3 | (0x20 << 8) | (7 << 29),
+            255 | (0xf << 8) | (7 << 17) | (1 << 23),
+            0,
+        );
+        let cube_code = [
+            uldc_u64(4, 0, 0x160),
+            tex_cube_arr,
+            stg_ur(4, 255, 4, 0),
+            exit_insn(7, false),
+        ];
+        let cube_out = compile_shader(&default_compute_input(&cube_code));
+        assert!(cube_out.fallback.is_none(), "cube array tex failed: {:?}", cube_out.fallback);
+        let cube_ops = assert_valid_spirv_1_6(&cube_out.spirv_words, [32, 1, 1]);
+        assert!(cube_ops.iter().any(|o| o.opcode == 17 && o.operands.first() == Some(&34)));
+
+        // 7. MEMBAR.SYS uses SCOPE_DEVICE (1) and includes SEM_IMAGE_MEMORY (0x800).
+        let membar_sys = sm86(0x992 | (7 << 12), 0, 2 << 12, 0); // scope=2 (System)
+        let mb_out = compile_shader(&default_compute_input(&[membar_sys, exit_insn(7, false)]));
+        assert!(mb_out.fallback.is_none(), "membar sys failed: {:?}", mb_out.fallback);
+        let mb_ops = assert_valid_spirv_1_6(&mb_out.spirv_words, [32, 1, 1]);
+        assert!(mb_ops.iter().any(|o| o.opcode == 225)); // OpMemoryBarrier
+
+        // 8. BRA target index overflow returns clean fallback instead of truncating.
+        let bra_overflow = sm86(0x947 | (7 << 12), 0, 0x1_0000, 0);
+        let ov_out = compile_shader(&default_compute_input(&[bra_overflow, exit_insn(7, false)]));
+        assert!(ov_out.fallback.is_some());
+
+        // 9. LEA.HI.X / ULEA.HI.X decodes carry_in and handles neg_b && x_mode with BitNot + carry.
+        let lea_hi_x = sm86(
+            0x211 | (7 << 12) | (4 << 16) | (2 << 24),
+            3 | (1 << 31),
+            5 | (1 << 10) | (1 << 16) | (2 << 23), // x_mode=1, hi=1, neg_b=1, carry_in=P2
+            0,
+        );
+        let ulea_hi_x = sm86(
+            0x291 | (7 << 12) | (6 << 16) | (2 << 24),
+            3 | (1 << 31),
+            (1 << 10) | (1 << 16) | (1 << 23), // x_mode=1, hi=1, neg_b=1, carry_in=UP1
+            0,
+        );
+        let dec_lea = decode_program(&[lea_hi_x, ulea_hi_x]);
+        assert!(matches!(
+            dec_lea[0].op,
+            DecodedOp::Lea { hi: true, neg_b: true, x_mode: true, carry_in: PredGuard { id: 2, neg: false }, .. }
+        ));
+        assert!(matches!(
+            dec_lea[1].op,
+            DecodedOp::Ulea { hi: true, neg_b: true, x_mode: true, carry_in: PredGuard { id: 1, neg: false }, .. }
+        ));
+        let lea_code = [
+            uldc_u64(4, 0, 0x160),
+            lea_hi_x,
+            ulea_hi_x,
+            stg_ur(4, 255, 4, 0),
+            exit_insn(7, false),
+        ];
+        let lea_out = compile_shader(&default_compute_input(&lea_code));
+        assert!(lea_out.fallback.is_none(), "lea/ulea failed: {:?}", lea_out.fallback);
+        let lea_ops = assert_valid_spirv_1_6(&lea_out.spirv_words, [32, 1, 1]);
+        assert!(lea_ops.iter().any(|o| o.opcode == 200)); // OpNot
+
+        // 10. RED with bit 91 set and base_reg != 255 decodes uniform_reg.
+        let red_ur = sm86(0x98e | (7 << 12) | (2 << 24), 3, 4 | (1 << 27), 0);
+        let dec_red = decode_program(&[red_ur]);
+        assert!(matches!(dec_red[0].op, DecodedOp::Red { base_reg: 2, uniform_reg: Some(4), .. }));
+
+        // 11. ISETP.LE.X and ISETP.GE.X lower cleanly.
+        let isetp_le_x = sm86(
+            0x20c | (7 << 12) | (2 << 24),
+            3,
+            (7 << 20) | (3 << 12) | (1 << 10) | (1 << 23), // cmp=Le(3), extended=1, low_pred=P1
+            0,
+        );
+        let isetp_ge_x = sm86(
+            0x20c | (7 << 12) | (2 << 24),
+            3,
+            (1 << 17) | (7 << 20) | (6 << 12) | (1 << 10) | (1 << 23), // cmp=Ge(6), extended=1, low_pred=P1
+            0,
+        );
+        let isetp_out = compile_shader(&default_compute_input(&[isetp_le_x, isetp_ge_x, exit_insn(7, false)]));
+        assert!(isetp_out.fallback.is_none(), "isetp.x le/ge failed: {:?}", isetp_out.fallback);
+        let _ = assert_valid_spirv_1_6(&isetp_out.spirv_words, [32, 1, 1]);
+
+        // 12. Nested backedge targeting outer loop header does not infinite-recurse in structure_range.
+        let bra_inner = sm86(0x947, -16i32 as u32, 0x3_ffff, 0); // at idx 1 -> target 1
+        let bra_outer = sm86(0x947, (-2i32 * 16) as u32, 0x3_ffff, 0); // at idx 2 -> target 1
+        let loop_code = [mov_imm(2, 0), bra_inner, bra_outer, exit_insn(7, false)];
+        let loop_in = default_compute_input(&loop_code);
+        let loop_ssa = lower_to_ssa(&loop_in);
+        assert!(loop_ssa.is_ok(), "nested loop backedge failed: {:?}", loop_ssa.err());
+
+        // 13 & 14. Predicated cbuf_lo invalidation and IADD3.X carry-in pointer propagation.
+        let ldc_r4_b64 = sm86(0xb82 | (7 << 12) | (4 << 16) | (255 << 24), 0x160 << 6, 5 << 9, 0);
+        let pred_mov_r4 = sm86(0x802 | (4 << 16), 0x10, 0, 0);
+        let iadd3_x_ptr = sm86(
+            0x210 | (7 << 12) | (6 << 16) | (2 << 24),
+            255,
+            255 | (1 << 10) | (15 << 13), // x_mode=1, carry_in0=P0, carry_in1=15
+            0,
+        );
+        let mix_code = [
+            ldc_r2_b64,
+            ldc_r4_b64,
+            pred_mov_r4,
+            iadd3_x_ptr,
+            stg_ur(2, 6, 255, 0),
+            exit_insn(7, false),
+        ];
+        let mix_in = default_compute_input(&mix_code);
+        let mix_out = compile_shader(&mix_in);
+        assert!(mix_out.fallback.is_none(), "cbuf_lo / iadd3.x failed: {:?}", mix_out.fallback);
     }
 }

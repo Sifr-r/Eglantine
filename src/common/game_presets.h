@@ -31,7 +31,7 @@ struct RecommendedSetting {
         if constexpr (std::is_same_v<T, bool>) {
             value = value_ ? "true" : "false";
         } else if constexpr (std::is_enum_v<T>) {
-            value = std::to_string(static_cast<std::underlying_type_t<T>>(value_));
+            value = std::to_string(std::to_underlying(value_));
         } else {
             value = std::to_string(value_);
         }

@@ -87,6 +87,7 @@ private:
         std::uint32_t fill = 0;
         std::uint32_t internal_src = 0;
         std::uint32_t internal_dst = 0;
+        bool active = false;
     };
 
     std::uint32_t ExecuteChannel(std::size_t ch, bool is_arm9, const BusCallbacks& bus);

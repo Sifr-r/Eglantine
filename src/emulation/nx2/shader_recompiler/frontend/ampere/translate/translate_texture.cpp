@@ -404,7 +404,14 @@ TranslateOutcome AmpereTranslator::TranslateTld(const Instruction& insn, u32 opc
         for (u32 i = 0; i < ncoords; ++i) {
             coord_regs[i] = ReadReg(slot_reg(i));
         }
-        handle = ReadReg(slot_reg(ncoords));
+        u32 next_slot = ncoords;
+        handle = ReadReg(slot_reg(next_slot++));
+        if (has_level) {
+            lod = ReadReg(slot_reg(next_slot++));
+        }
+        if (has_offsets) {
+            offset = MakePackedOffset(ir, ReadReg(slot_reg(next_slot++)), dimension, 4U, 4U);
+        }
     } else {
         handle = opcode == 0xf66
                      ? IR::Value{ReadReg(insn.Bits(40, 6), true)}
@@ -444,8 +451,18 @@ TranslateOutcome AmpereTranslator::TranslateTld(const Instruction& insn, u32 opc
         } else if (dimension == 2) { // 3D
             coord_regs[0] = ReadReg(source_a);
             coord_regs[1] = ReadReg(source_a + 1);
-            coord_regs[2] = ReadReg(source_b);
-        } else { // Array1D (4) or Array2D (5)
+            u32 b_idx = 0;
+            coord_regs[2] = ReadReg(source_b + b_idx++);
+            if (has_level) {
+                lod = ReadReg(source_b + b_idx++);
+            }
+            if (has_offsets) {
+                offset = MakePackedOffset(ir, ReadReg(source_b + b_idx++), dimension, 4U, 4U);
+            }
+        } else if (dimension == 4 && !has_level && !has_offsets) { // Array1D without extra args
+            coord_regs[0] = ReadReg(source_a);
+            coord_regs[1] = ReadReg(source_b);
+        } else { // Array1D (with level/offsets) or Array2D (5)
             coord_regs[0] = ReadReg(source_a);
             coord_regs[1] = ReadReg(source_a + 1);
             u32 b_idx = 0;
@@ -466,15 +483,16 @@ TranslateOutcome AmpereTranslator::TranslateTld(const Instruction& insn, u32 opc
     info.type.Assign(*tex_type);
     const IR::Value sample = ir.ImageFetch(handle, coords, offset, lod, ms_sample, info);
 
-    std::array<IR::U32, 4> results{};
+    std::array<IR::F32, 4> f_results{};
     u32 out_idx = 0;
     for (u32 elem = 0; elem < 4; ++elem) {
         if (((mask >> elem) & 1U) != 0) {
-            results[out_idx++] = ir.BitCast<IR::U32>(IR::F32{ir.CompositeExtract(sample, elem)});
+            f_results[out_idx++] = IR::F32{ir.CompositeExtract(sample, elem)};
         }
     }
-    WriteSplitResults(insn.Bits(16, 8), insn.Bits(64, 8), results, out_idx,
-                      [&](u32 reg, const IR::U32& val) { WriteReg(reg, val, guard); });
+    WriteFloatTexResults(ir, insn.Bits(16, 8), insn.Bits(64, 8), f_results, out_idx,
+                         insn.Bits(79, 1) != 0,
+                         [&](u32 reg, const IR::U32& val) { WriteReg(reg, val, guard); });
     return {};
 }
 

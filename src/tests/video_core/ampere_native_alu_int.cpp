@@ -375,4 +375,147 @@ TEST_CASE("Native SM86 integer & bitfield ALU translation",
         };
         (void)TranslateAndEmitCompute(body);
     }
+
+    SECTION("Uniform 6-bit destination register masking (UMOV/UIADD3/ULDC)") {
+        const std::vector<Instruction> body{
+            // UMOV UR8 with bit 22 set (0x48 in Bits(16, 8))
+            MakeSm86(0x882U | (7U << 12) | (0x48U << 16), 0x1234U, 0U),
+            // UIADD3 UR9 with bit 23 set (0x89 in Bits(16, 8)): UR9 = UR8 + 1 + URZ
+            MakeSm86(0x890U | (7U << 12) | (0x89U << 16) | (8U << 24), 1U, 63U | (7U << 17)),
+            // ULDC.U32 UR10 with bit 22 set (0x4a in Bits(16, 8)), idx=URZ (0xff -> &63 == 63)
+            MakeSm86(0xab9U | (7U << 12) | (0x4aU << 16) | (0xffU << 24),
+                     (2U << 22) | (0x10U << 6), 4U << 9),
+            // MOV R2, UR9; MOV R3, UR10
+            MakeSm86(0xc02U | (7U << 12) | (2U << 16), 9U, 0U),
+            MakeSm86(0xc02U | (7U << 12) | (3U << 16), 10U, 0U),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(2U, 0U, 4U, 0U),
+            Sm86StgUr(3U, 0U, 4U, 4U),
+        };
+        const auto spirv = TranslateAndEmitCompute(body);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpIAdd));
+    }
+
+    SECTION("Uniform predication, 6-bit uniform source decode, and UIADD3 neg_c") {
+        const std::vector<Instruction> body{
+            // LDC.U32 R1, c[0x0][0x20]; R2UR UR9, R1 (non-constant runtime value)
+            MakeSm86(0xb82U | (7U << 12) | (1U << 16) | (255U << 24), 0x20U << 6, 4U << 9),
+            MakeSm86(0x3c2U | (7U << 12) | (9U << 16) | (1U << 24), 0U, 0x000e0000U),
+            // UISETP.EQ UP0, UR9 == URZ, UPT
+            MakeSm86(0x28cU | (7U << 12) | (9U << 24), 63U,
+                     (2U << 12) | (0U << 17) | (7U << 20) | (7U << 23)),
+            // @UP0 UMOV UR8, UR9 (with bit 30 set on source: 0x49 in Bits(32, 8))
+            MakeSm86(0x282U | (0U << 12) | (8U << 16), 0x49U, 0U),
+            // @!UP0 UIADD3 UR10, UR8, UR9, -URZ (neg_c=1, 6-bit sources with upper bits set)
+            MakeSm86(0xa90U | (8U << 12) | (10U << 16) | (0x48U << 24), 0x49U,
+                     0xffU | (1U << 11) | (7U << 17)),
+            MakeSm86(0xc02U | (7U << 12) | (2U << 16), 10U, 0U),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(2U, 0U, 4U, 0U),
+        };
+        const auto spirv = TranslateAndEmitCompute(body);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpSelect));
+    }
+
+    SECTION("ISETP.X LE/GE/NE, IDP2A, ULEA.HI, LEA.HI.SX32, and IMAD.WIDE.X neg_c") {
+        const std::vector<Instruction> body{
+            // LDC.U32 R2, c[0x0][0x20] (non-constant runtime value so LEA.HI.SX32 isn't folded)
+            MakeSm86(0xb82U | (7U << 12) | (2U << 16) | (255U << 24), 0x20U << 6, 4U << 9),
+            Sm86MovImm(3U, 20U),
+            Sm86UmovImm(8U, 5U),
+            Sm86UmovImm(9U, 7U),
+            // ISETP.LE P0, R2 <= R3
+            MakeSm86(0x20cU | (7U << 12) | (2U << 24), 3U,
+                     (3U << 12) | (0U << 17) | (7U << 20) | (7U << 23)),
+            // ISETP.LE.X P1, R2, R3, PT, P0
+            MakeSm86(0x20cU | (7U << 12) | (2U << 24), 3U,
+                     (0U << 4) | (1U << 8) | (3U << 12) | (1U << 17) | (7U << 20) | (7U << 23)),
+            // ISETP.GE.X P2, R2, R3, PT, P0
+            MakeSm86(0x20cU | (7U << 12) | (2U << 24), 3U,
+                     (0U << 4) | (1U << 8) | (6U << 12) | (2U << 17) | (7U << 20) | (7U << 23)),
+            // ISETP.NE.X P3, R2, R3, PT, P0
+            MakeSm86(0x20cU | (7U << 12) | (2U << 24), 3U,
+                     (0U << 4) | (1U << 8) | (5U << 12) | (3U << 17) | (7U << 20) | (7U << 23)),
+            // IDP2A.S32 R5, R2, R3, R2
+            MakeSm86(0x226U | (7U << 12) | (5U << 16) | (2U << 24), 3U, 2U | (1U << 9)),
+            // LEA.HI.SX32 R6, R2, R3, RZ, 4
+            MakeSm86(0x211U | (7U << 12) | (6U << 16) | (2U << 24), 3U,
+                     255U | (1U << 9) | (4U << 11) | (1U << 16) | (7U << 23)),
+            // ULEA.HI UR10, UR8, UR9, UR8, 4
+            MakeSm86(0x291U | (7U << 12) | (10U << 16) | (8U << 24), 9U,
+                     8U | (4U << 11) | (1U << 16) | (7U << 23)),
+            // IMAD.WIDE.X R8, R2, R3, -R6, P0
+            MakeSm86(0x225U | (7U << 12) | (8U << 16) | (2U << 24), 3U,
+                     6U | (1U << 10) | (1U << 11) | (7U << 17) | (0U << 23)),
+            MakeSm86(0xc02U | (7U << 12) | (7U << 16), 10U, 0U),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(5U, 0U, 4U, 0U),
+            Sm86StgUr(6U, 0U, 4U, 4U),
+            Sm86StgUr(7U, 0U, 4U, 8U),
+            Sm86StgUr(8U, 0U, 4U, 12U),
+        };
+        const auto spirv = TranslateAndEmitCompute(body);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpShiftRightArithmetic));
+    }
+
+    SECTION("LDC.IS (mode 2) translates and unsupported LDC mode fails cleanly") {
+        const std::vector<Instruction> ldc_is_body{
+            Sm86MovImm(2U, 0x00010010U),
+            // LDC.IS R5, c[0x0][R2 + 0x4] (mode = 2 in Bits(78, 2))
+            MakeSm86(0xb82U | (7U << 12) | (5U << 16) | (2U << 24), 0x4U << 6,
+                     (4U << 9) | (2U << 14)),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(5U, 0U, 4U, 0U),
+        };
+        (void)TranslateAndEmitCompute(ldc_is_body);
+
+        const std::vector<Instruction> bad_ldc_code{
+            Sm86MovImm(2U, 0U),
+            // LDC with unsupported mode = 1 in Bits(78, 2)
+            MakeSm86(0xb82U | (7U << 12) | (5U << 16) | (2U << 24), 0U, (4U << 9) | (1U << 14)),
+            Sm86Exit(),
+        };
+        AluIntTestEnv bad_env{bad_ldc_code};
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        const auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, bad_env,
+                                                             bad_ldc_code, MakeHostInfo());
+        CHECK_FALSE(res.program.has_value());
+    }
+
+    SECTION("0xc10 IADD3 and 0xc12 LOP3 with bit 91 read operand C from GPR, not UR") {
+        const auto spirv_has_const = [](const std::vector<u32>& words, u32 val) {
+            for (size_t i = 5; i < words.size();) {
+                const u32 wc = words[i] >> 16;
+                const auto op = static_cast<spv::Op>(words[i] & 0xffffU);
+                if (wc == 0) {
+                    break;
+                }
+                if (op == spv::Op::OpConstant && wc >= 4 && words[i + 3] == val) {
+                    return true;
+                }
+                i += wc;
+            }
+            return false;
+        };
+        const std::vector<Instruction> body{
+            Sm86MovImm(2U, 0x0f0f0f0fU),
+            Sm86MovImm(3U, 0x11111111U),
+            Sm86UmovImm(3U, 0x22222222U),
+            Sm86UmovImm(8U, 0U),
+            // LOP3.LUT R5, R2, UR8, R3, 0xaa (0xc12, bit 91=1 -> op B is UR8, op C is R3; LUT 0xaa = C)
+            MakeSm86(0xc12U | (7U << 12) | (5U << 16) | (2U << 24), 8U,
+                     3U | (0xaaU << 8) | (7U << 17) | (7U << 23) | (1U << 27)),
+            // IADD3 R6, R2, UR8, R3 (0xc10, bit 91=1 -> op B is UR8, op C is R3)
+            MakeSm86(0xc10U | (7U << 12) | (6U << 16) | (2U << 24), 8U,
+                     3U | (7U << 17) | (7U << 20) | (1U << 27)),
+            Sm86MovImm(0U, 0U),
+            Sm86StgUr(5U, 0U, 4U, 0U),
+            Sm86StgUr(6U, 0U, 4U, 4U),
+        };
+        const auto spirv = TranslateAndEmitCompute(body);
+        CHECK(spirv_has_const(spirv, 0x11111111U));
+        CHECK(spirv_has_const(spirv, 0x20202020U));
+        CHECK_FALSE(spirv_has_const(spirv, 0x22222222U));
+    }
 }

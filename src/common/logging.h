@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <fmt/ranges.h>
 #include "common/swap.h"
 
@@ -25,7 +26,7 @@ struct fmt::formatter<T, std::enable_if_t<std::is_enum_v<T>, char>>
     template <typename FormatContext>
     auto format(const T& value, FormatContext& ctx) const -> decltype(ctx.out()) {
         return fmt::formatter<std::underlying_type_t<T>>::format(
-            static_cast<std::underlying_type_t<T>>(value), ctx);
+            std::to_underlying(value), ctx);
     }
 };
 #endif

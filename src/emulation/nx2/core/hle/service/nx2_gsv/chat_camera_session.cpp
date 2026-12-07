@@ -13,8 +13,8 @@ namespace Service {
 INx2ChatGsvSession::INx2ChatGsvSession(Core::System& system_)
     : ServiceFramework{system_, "nx2:chat:gsv"}, m_context{system_, "nx2:chat:gsv"} {
     RegisterHandlersTipc({
-        {1, &INx2ChatGsvSession::GetEventId, "GetEventId (guessed)"},
-        {11, &INx2ChatGsvSession::GetEvent, "GetEvent (guessed)"},
+        {1, &INx2ChatGsvSession::GetEventId, "AcquireEventId"},
+        {11, &INx2ChatGsvSession::GetEvent, "GetEvent"},
         {103, &INx2ChatGsvSession::Stub, "Unknown103"},
         {121, &INx2ChatGsvSession::Stub, "Unknown121"},
     });
@@ -28,7 +28,8 @@ INx2ChatGsvSession::~INx2ChatGsvSession() {
 
 void INx2ChatGsvSession::Stub(HLERequestContext& ctx) {
     const u32 command = ctx.GetCommand();
-    if (m_logged.insert(command).second) {
+    if (!m_logged.contains(command)) {
+        m_logged.insert(command);
         LOG_WARNING(Service, "(STUBBED) nx2:chat:gsv TIPC {} [2]={:#x} [3]={:#x}, returning success",
                     command, ctx.CommandBuffer()[2], ctx.CommandBuffer()[3]);
     }

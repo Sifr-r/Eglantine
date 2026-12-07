@@ -3,9 +3,9 @@
 
 #include "gpui_ipc/gpui_wire.h"
 
-#include <cerrno>
+#include <charconv>
 #include <cstdio>
-#include <cstdlib>
+#include <system_error>
 
 namespace GpuiIpc {
 namespace {
@@ -95,16 +95,12 @@ std::optional<std::int64_t> ParseIntField(std::string_view json, std::string_vie
         return std::nullopt;
     }
     const char* end = json.data() + json.size();
-    if (p >= end || (*p != '-' && (*p < '0' || *p > '9'))) {
+    std::int64_t val{};
+    const auto [parse_end, ec] = std::from_chars(p, end, val);
+    if (ec != std::errc{} || parse_end == p || !IsJsonValueTerminator(parse_end, end)) {
         return std::nullopt;
     }
-    errno = 0;
-    char* parse_end = nullptr;
-    const long long val = std::strtoll(p, &parse_end, 10);
-    if (parse_end == p || parse_end > end || errno == ERANGE || !IsJsonValueTerminator(parse_end, end)) {
-        return std::nullopt;
-    }
-    return static_cast<std::int64_t>(val);
+    return val;
 }
 
 std::optional<std::uint64_t> ParseUintField(std::string_view json, std::string_view key) {
@@ -113,16 +109,12 @@ std::optional<std::uint64_t> ParseUintField(std::string_view json, std::string_v
         return std::nullopt;
     }
     const char* end = json.data() + json.size();
-    if (p >= end || *p < '0' || *p > '9') {
+    std::uint64_t val{};
+    const auto [parse_end, ec] = std::from_chars(p, end, val);
+    if (ec != std::errc{} || parse_end == p || !IsJsonValueTerminator(parse_end, end)) {
         return std::nullopt;
     }
-    errno = 0;
-    char* parse_end = nullptr;
-    const unsigned long long val = std::strtoull(p, &parse_end, 10);
-    if (parse_end == p || parse_end > end || errno == ERANGE || !IsJsonValueTerminator(parse_end, end)) {
-        return std::nullopt;
-    }
-    return static_cast<std::uint64_t>(val);
+    return val;
 }
 
 std::optional<bool> ParseBoolField(std::string_view json, std::string_view key) {
@@ -184,14 +176,18 @@ std::string EscapeJson(std::string_view input) {
 }
 
 std::string FormatStateEvent(SessionState state) {
-    std::string msg = "{\"version\":1,\"event\":\"state\",\"state\":\"";
+    std::string msg = "{\"version\":";
+    msg += std::to_string(ProtocolVersion);
+    msg += ",\"event\":\"state\",\"state\":\"";
     msg += StateName(state);
     msg += "\"}\n";
     return msg;
 }
 
 std::string FormatReply(std::uint64_t id, SessionState state, std::string_view error) {
-    std::string msg = "{\"version\":1,\"event\":\"reply\",\"id\":";
+    std::string msg = "{\"version\":";
+    msg += std::to_string(ProtocolVersion);
+    msg += ",\"event\":\"reply\",\"id\":";
     msg += std::to_string(id);
     if (error.empty()) {
         msg += ",\"ok\":true,\"state\":\"";
@@ -208,14 +204,18 @@ std::string FormatReply(std::uint64_t id, SessionState state, std::string_view e
 }
 
 std::string FormatError(std::string_view message) {
-    std::string msg = "{\"version\":1,\"event\":\"error\",\"message\":\"";
+    std::string msg = "{\"version\":";
+    msg += std::to_string(ProtocolVersion);
+    msg += ",\"event\":\"error\",\"message\":\"";
     msg += EscapeJson(message);
     msg += "\"}\n";
     return msg;
 }
 
 std::string FormatEvent(std::string_view event) {
-    std::string msg = "{\"version\":1,\"event\":\"";
+    std::string msg = "{\"version\":";
+    msg += std::to_string(ProtocolVersion);
+    msg += ",\"event\":\"";
     msg += EscapeJson(event);
     msg += "\"}\n";
     return msg;

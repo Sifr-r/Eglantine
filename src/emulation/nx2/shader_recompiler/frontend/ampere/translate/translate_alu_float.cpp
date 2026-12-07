@@ -57,7 +57,8 @@ IR::U32 ConvertFloatToByte(IR::IREmitter& ir, const IR::F32& value, u32 round_mo
     return IR::U32{ir.ConvertFToI(32, false, rounded)};
 }
 
-IR::U1 EvaluateFloatCmp(IR::IREmitter& ir, u32 cmp, const IR::F32& a, const IR::F32& b) {
+IR::U1 EvaluateFloatCmp(IR::IREmitter& ir, u32 cmp, const IR::F32& a, const IR::F32& b,
+                          IR::FpControl control = {}) {
     if (cmp == 0) {
         return ir.Imm1(false);
     }
@@ -73,17 +74,17 @@ IR::U1 EvaluateFloatCmp(IR::IREmitter& ir, u32 cmp, const IR::F32& a, const IR::
     const bool ordered = cmp < 8;
     switch (cmp > 8 ? cmp - 8 : cmp) {
     case 1:
-        return ir.FPLessThan(a, b, {}, ordered);
+        return ir.FPLessThan(a, b, control, ordered);
     case 2:
-        return ir.FPEqual(a, b, {}, ordered);
+        return ir.FPEqual(a, b, control, ordered);
     case 3:
-        return ir.FPLessThanEqual(a, b, {}, ordered);
+        return ir.FPLessThanEqual(a, b, control, ordered);
     case 4:
-        return ir.FPGreaterThan(a, b, {}, ordered);
+        return ir.FPGreaterThan(a, b, control, ordered);
     case 5:
-        return ir.FPNotEqual(a, b, {}, ordered);
+        return ir.FPNotEqual(a, b, control, ordered);
     case 6:
-        return ir.FPGreaterThanEqual(a, b, {}, ordered);
+        return ir.FPGreaterThanEqual(a, b, control, ordered);
     default:
         return ir.Imm1(false);
     }
@@ -183,6 +184,12 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
         const IR::U1 p_min = ReadPred(insn.Bits(87, 4));
         const IR::FpControl mnx_ctrl{.fmz_mode = ftz ? IR::FmzMode::FTZ : IR::FmzMode::None};
         res = IR::F32{ir.Select(p_min, ir.FPMin(a, b, mnx_ctrl), ir.FPMax(a, b, mnx_ctrl))};
+        if (insn.Bits(81, 1) != 0) {
+            const IR::U1 a_nan = ir.FPUnordered(a, a);
+            const IR::U1 b_nan = ir.FPUnordered(b, b);
+            res = IR::F32{ir.Select(b_nan, b, res)};
+            res = IR::F32{ir.Select(a_nan, a, res)};
+        }
         WriteReg(dst, ir.BitCast<IR::U32>(res), guard);
         return {};
     }
@@ -199,13 +206,14 @@ TranslateOutcome AmpereTranslator::TranslateFloatAlu(const Instruction& insn, u3
     case 0x20a:
     case 0x80a:
     case 0xa0a:
-    case 0xc0a: { // FSET
+    case 0xc0a: { // FSET (bit 80 is FTZ; SM86 FSET is always .BF -> 1.0f)
         const IR::F32 b = ReadFloatAluOperand(insn, 1);
-        const IR::U1 cmp_res = EvaluateFloatCmp(ir, insn.Bits(76, 4), a, b);
+        const bool fset_ftz = insn.Bits(80, 1) != 0;
+        const IR::U1 cmp_res =
+            EvaluateFloatCmp(ir, insn.Bits(76, 4), a, b, MakeFpControl(0U, fset_ftz));
         const IR::U1 accum = ReadPred(insn.Bits(87, 4));
         const IR::U1 pred = EvaluateBoolComb(insn.Bits(74, 2), cmp_res, accum);
-        const bool bool_float = insn.Bits(80, 1) != 0;
-        const IR::U32 true_val = ir.Imm32(bool_float ? 0x3f800000U : 0xffffffffU);
+        const IR::U32 true_val = ir.Imm32(0x3f800000U);
         WriteReg(dst, IR::U32{ir.Select(pred, true_val, ir.Imm32(0U))}, guard);
         return {};
     }
@@ -274,7 +282,7 @@ TranslateOutcome AmpereTranslator::TranslateMufu(const Instruction& insn, u32 op
         const IR::F32 extracted{ir.CompositeExtract(vec, insn.Bits(60, 1))};
         src = IR::F32{ir.FPAbsNeg(extracted, insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0)};
     } else if (opcode == 0xd08) {
-        src = IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(32, 8), true)),
+        src = IR::F32{ir.FPAbsNeg(ir.BitCast<IR::F32>(ReadReg(insn.Bits(32, 6), true)),
                                   insn.Bits(62, 1) != 0, insn.Bits(63, 1) != 0)};
     } else {
         src = ReadFloatAluOperand(insn, 1);
@@ -351,14 +359,33 @@ TranslateOutcome AmpereTranslator::TranslateConvert(const Instruction& insn, u32
         if (dst_bits_enc == 0 && !is_signed) {
             res = ConvertFloatToByte(ir, f, round_mode);
         } else {
-            if (!is_signed) {
-                f = IR::F32{ir.Select(ir.FPOrdered(f, f), f, ir.Imm32(0.0f))};
+            const IR::F32 zero_f = ir.Imm32(0.0f);
+            const IR::F32 non_nan = IR::F32{ir.Select(ir.FPOrdered(f, f), f, zero_f)};
+            const IR::F32 rounded = ApplyRoundMode(ir, non_nan, round_mode);
+            IR::F32 min_f = zero_f;
+            IR::F32 max_f = ir.Imm32(4294967040.0f);
+            if (dst_bits_enc == 0) { // S8
+                min_f = ir.Imm32(-128.0f);
+                max_f = ir.Imm32(127.0f);
+            } else if (dst_bits_enc == 1) { // U16 / S16
+                min_f = is_signed ? ir.Imm32(-32768.0f) : zero_f;
+                max_f = ir.Imm32(is_signed ? 32767.0f : 65535.0f);
+            } else if (is_signed) { // S32
+                min_f = ir.Imm32(-2147483648.0f);
+                max_f = ir.Imm32(2147483520.0f);
             }
-            const IR::F32 rounded = ApplyRoundMode(ir, f, round_mode);
-            res = IR::U32{ir.ConvertFToI(32, is_signed, rounded)};
-            if (dst_bits_enc < 2) {
-                const u32 width = dst_bits_enc == 0 ? 8U : 16U;
-                res = ir.BitFieldExtract(res, ir.Imm32(0U), ir.Imm32(width), is_signed);
+            const IR::F32 clamped = IR::F32{ir.FPClamp(rounded, min_f, max_f)};
+            res = IR::U32{ir.ConvertFToI(32, is_signed, clamped)};
+            if (dst_bits_enc == 2) {
+                if (is_signed) {
+                    const IR::U1 overflow =
+                        ir.FPGreaterThanEqual(rounded, ir.Imm32(2147483648.0f));
+                    res = IR::U32{ir.Select(overflow, ir.Imm32(0x7fffffffU), res)};
+                } else {
+                    const IR::U1 overflow =
+                        ir.FPGreaterThanEqual(non_nan, ir.Imm32(4294967296.0f));
+                    res = IR::U32{ir.Select(overflow, ir.Imm32(0xffffffffU), res)};
+                }
             }
         }
         WriteReg(dst, res, guard);
@@ -405,15 +432,17 @@ TranslateOutcome AmpereTranslator::TranslateConvert(const Instruction& insn, u32
     case 0x245:
     case 0x845:
     case 0xa45:
-    case 0xc45: { // I2FP
+    case 0xc45: { // I2F (32-bit scalar form)
+        const u32 dst_fmt = insn.Bits(75, 2);
+        if (dst_fmt != 1 && dst_fmt != 2) {
+            return Fail("unsupported I2F format");
+        }
         const IR::U32 raw = ReadAluOperand(insn, 1, false);
         const bool is_signed = insn.Bits(74, 1) != 0;
         const IR::FpControl fp_ctrl = MakeFpControl(insn.Bits(78, 2), false);
-        const IR::U32 lo_i = ir.BitFieldExtract(raw, ir.Imm32(0U), ir.Imm32(16U), is_signed);
-        const IR::U32 hi_i = ir.BitFieldExtract(raw, ir.Imm32(16U), ir.Imm32(16U), is_signed);
-        const IR::F32 lo_f{ir.ConvertIToF(32, 32, is_signed, lo_i, fp_ctrl)};
-        const IR::F32 hi_f{ir.ConvertIToF(32, 32, is_signed, hi_i, fp_ctrl)};
-        WriteReg(dst, PackF16Pair(ir, lo_f, hi_f), guard);
+        const IR::F32 f{ir.ConvertIToF(32, 32, is_signed, raw, fp_ctrl)};
+        WriteReg(dst, dst_fmt == 1 ? PackF16Pair(ir, f, ir.Imm32(0.0f)) : ir.BitCast<IR::U32>(f),
+                 guard);
         return {};
     }
     case 0x243: { // F2IP
@@ -554,14 +583,22 @@ TranslateOutcome AmpereTranslator::TranslateHalfAlu(const Instruction& insn, u32
     case 0xa31: { // HFMA2
         HalfOperand b = read_half(1);
         if (insn.Bits(86, 1) != 0) {
-            b.hi = IR::F32{ir.FPNeg(b.hi)};
+            std::swap(b.lo, b.hi);
+            b.lo = IR::F32{ir.FPNeg(b.lo)};
         }
         const HalfOperand c = read_half(2);
         r0 = ir.FPFma(a.lo, b.lo, c.lo);
         r1 = ir.FPFma(a.hi, b.hi, c.hi);
         if (insn.Bits(79, 1) != 0) {
-            r0 = IR::F32{ir.FPMax(r0, ir.Imm32(0.0f))};
-            r1 = IR::F32{ir.FPMax(r1, ir.Imm32(0.0f))};
+            const u32 relu_bits = insn.Bits(87, 4);
+            if (relu_bits == 7U) {
+                r0 = IR::F32{ir.FPMax(r0, ir.Imm32(0.0f))};
+                r1 = IR::F32{ir.FPMax(r1, ir.Imm32(0.0f))};
+            } else if (relu_bits != 15U) {
+                const IR::U1 relu_pred = ReadPred(relu_bits);
+                r0 = IR::F32{ir.Select(relu_pred, ir.FPMax(r0, ir.Imm32(0.0f)), r0)};
+                r1 = IR::F32{ir.Select(relu_pred, ir.FPMax(r1, ir.Imm32(0.0f)), r1)};
+            }
         }
         break;
     }
@@ -589,8 +626,14 @@ TranslateOutcome AmpereTranslator::TranslateHalfAlu(const Instruction& insn, u32
         const IR::U1 accum = ReadPred(insn.Bits(87, 4));
         const IR::U1 p0 = EvaluateBoolComb(comb, EvaluateFloatCmp(ir, cmp, a.lo, b.lo), accum);
         const IR::U1 p1 = EvaluateBoolComb(comb, EvaluateFloatCmp(ir, cmp, a.hi, b.hi), accum);
-        WritePred(insn.Bits(81, 3), p0, guard);
-        WritePred(insn.Bits(84, 3), p1, guard);
+        if (insn.Bits(71, 1) != 0) {
+            const IR::U1 both = ir.LogicalAnd(p0, p1);
+            WritePred(insn.Bits(81, 3), both, guard);
+            WritePred(insn.Bits(84, 3), ir.LogicalNot(both), guard);
+        } else {
+            WritePred(insn.Bits(81, 3), p0, guard);
+            WritePred(insn.Bits(84, 3), p1, guard);
+        }
         return {};
     }
     case 0x240:

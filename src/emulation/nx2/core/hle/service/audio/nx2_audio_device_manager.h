@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -128,15 +129,19 @@ private:
     static constexpr std::string_view PhysicalDeviceName = DevmgrPolicy::DefaultPhysicalOutputName;
 
     static void CopyName(u8* out, std::string_view name) {
-        std::memcpy(out, name.data(), std::min(name.size(), NameSize - 1));
+        if (!name.empty()) {
+            std::memcpy(out, name.data(), std::min(name.size(), NameSize - 1));
+        }
     }
 
     void ListVirtualDeviceNames(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         [[maybe_unused]] const auto include_unavailable = rp.Pop<u32>();
         const auto functionality = rp.Pop<u32>();
-        const u32 count =
-            DevmgrPolicy::ListVirtualDeviceCount(functionality, ctx.GetWriteBufferSize());
+        const u32 count = ctx.CanWriteBuffer()
+                              ? DevmgrPolicy::ListVirtualDeviceCount(functionality,
+                                                                     ctx.GetWriteBufferSize())
+                              : 0;
         if (count > 0) {
             if (const auto dev_name = DevmgrPolicy::DefaultVirtualDeviceName(functionality)) {
                 std::array<u8, NameSize> names{};
@@ -178,37 +183,70 @@ private:
     }
 
     void IsStreamFormatSupported(HLERequestContext& ctx) {
-        LOG_DEBUG(Service_Audio, "called");
+        IPC::RequestParser rp{ctx};
+        const auto format = rp.PopRaw<DevmgrPolicy::StreamFormat>();
+        const auto functionality = rp.Pop<u32>();
+        const auto name = Common::StringFromBuffer(ctx.ReadBuffer(0));
+        LOG_DEBUG(Service_Audio,
+                  "called name={}, functionality={}, sample_type={}, channels={}, rate={}", name,
+                  functionality, format.sample_type, format.channels, format.sample_rate);
+        Result res = ResultSuccess;
+        if (!DevmgrPolicy::IsSupportedFunctionality(functionality) ||
+            (!name.empty() && !DevmgrPolicy::IsKnownVirtualDevice(functionality, name))) {
+            res = ResultNotFound;
+        } else if (!DevmgrPolicy::IsValidStreamFormat(format)) {
+            res = ResultNotSupported;
+        }
         IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
+        rb.Push(res);
     }
 
     // Property block: name (0x000), u32 type (0x100, 3), u32 (0x104, 2), u32 channel count
-    // (0x108), u32 sample rate (0x10c), physical output name (0x110), its id (0x210), u64 latency
+    // (0x108), u32 sample rate (0x10c), physical device name (0x110), its id (0x210), u64 latency
     // in ns (0x218), u32 device id (0x220). The sdk's output streams pass the device id to
     // sysmix CreateStream, which refuses 0 (Switch Sports failed with 2153-1604 on a zero there).
     void GetVirtualOutputDeviceProperties(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto functionality = rp.Pop<u32>();
+        const auto name_buf = ctx.ReadBuffer(0);
+        const std::string virtual_name = Common::StringFromBuffer(name_buf);
+        const auto physical_name =
+            DevmgrPolicy::ResolvePhysicalDeviceName(functionality, virtual_name);
+        if (!physical_name || !ctx.CanWriteBuffer() || ctx.GetWriteBufferSize() < 0x228) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(physical_name ? ResultInvalidArgument : ResultNotFound);
+            return;
+        }
         std::array<u8, 0x228> block{};
-        const auto name = ctx.ReadBuffer(0);
-        std::memcpy(block.data(), name.data(), std::min(name.size(), NameSize - 1));
-        const auto put32 = [&](std::size_t offset, u32 value) {
+        if (!virtual_name.empty()) {
+            CopyName(block.data(), virtual_name);
+        } else if (const auto default_name =
+                       DevmgrPolicy::DefaultVirtualDeviceName(functionality)) {
+            CopyName(block.data(), *default_name);
+        }
+        const auto put32 = [&](std::size_t offset, u32 value) noexcept {
             std::memcpy(block.data() + offset, &value, sizeof(value));
         };
         put32(0x100, 3);
         put32(0x104, 2);
-        put32(0x108, 2);     // stereo
-        put32(0x10c, 48000); // Hz
-        CopyName(block.data() + 0x110, PhysicalDeviceName);
+        put32(0x108, DevmgrPolicy::DefaultVirtualDeviceChannels(functionality));
+        put32(0x10c, DevmgrPolicy::DefaultOutputStreamFormat.sample_rate);
+        CopyName(block.data() + 0x110, *physical_name);
         const u64 latency_ns = 10'000'000;
         std::memcpy(block.data() + 0x218, &latency_ns, sizeof(latency_ns));
         put32(0x220, 1);
         ctx.WriteBuffer(block);
-        LOG_DEBUG(Service_Audio, "called for {}", Common::StringFromBuffer(name));
+        LOG_DEBUG(Service_Audio, "called for {} (functionality={})", virtual_name, functionality);
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
 
     void AcquireStateChangeEvent(HLERequestContext& ctx) {
+        if (!state_event) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
         IPC::ResponseBuilder rb{ctx, 2, 1};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, state_event->GetReadableEvent());
@@ -240,14 +278,15 @@ private:
         IPC::RequestParser rp{ctx};
         const auto functionality = rp.Pop<u32>();
         [[maybe_unused]] const auto name = ctx.ReadBuffer(0);
-        if (!DevmgrPolicy::IsOutputFunctionality(functionality)) {
+        const auto format = DevmgrPolicy::DefaultStreamFormat(functionality);
+        if (!format) {
             IPC::ResponseBuilder rb{ctx, 2};
             rb.Push(ResultNotFound);
             return;
         }
         IPC::ResponseBuilder rb{ctx, 5};
         rb.Push(ResultSuccess);
-        rb.PushRaw(DevmgrPolicy::DefaultOutputStreamFormat);
+        rb.PushRaw(*format);
     }
 
     void AttachStream(HLERequestContext& ctx) {
@@ -419,7 +458,9 @@ private:
             }
             stream->owed_frames = 0;
             stream->open = true;
-            stream->state_event->Signal(system.Kernel());
+            if (stream->state_event) {
+                stream->state_event->Signal(system.Kernel());
+            }
         }
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
@@ -433,7 +474,9 @@ private:
                 system.AudioCore().GetOutputSink().CloseStream(stream->output);
                 stream->output = nullptr;
             }
-            stream->state_event->Signal(system.Kernel());
+            if (stream->state_event) {
+                stream->state_event->Signal(system.Kernel());
+            }
         }
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
@@ -470,6 +513,11 @@ private:
     }
 
     void AcquireStateChangeEvent(HLERequestContext& ctx) {
+        if (!stream->state_event) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
         IPC::ResponseBuilder rb{ctx, 2, 1};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, stream->state_event->GetReadableEvent());
@@ -479,6 +527,11 @@ private:
         IPC::RequestParser rp{ctx};
         const auto mode = rp.Pop<u32>();
         const auto threshold = rp.Pop<s32>();
+        if (!stream->data_event) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
         LOG_INFO(Service_Audio, "stream {} data event: mode {}, threshold {}", stream->id, mode,
                  threshold);
         {
@@ -674,10 +727,12 @@ private:
     void SetEngaged(HLERequestContext& ctx, bool engaged) {
         const auto buffer = ctx.ReadBuffer(0);
         std::vector<u32> ids(buffer.size() / sizeof(u32));
-        std::memcpy(ids.data(), buffer.data(), ids.size() * sizeof(u32));
+        if (!ids.empty()) {
+            std::memcpy(ids.data(), buffer.data(), ids.size() * sizeof(u32));
+        }
         {
             std::scoped_lock lk{streams->mutex};
-            for (const u32 id : ids) {
+            for (const u32 id : std::span<const u32>{ids}) {
                 if (const auto it = streams->streams.find(id); it != streams->streams.end()) {
                     it->second->engaged = engaged;
                     it->second->owed_frames = 0;

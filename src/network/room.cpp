@@ -25,6 +25,10 @@ namespace Network {
 
 /// Maximum length of a game name or version string accepted in a game info packet.
 constexpr std::size_t MaxGameInfoStringSize = 256;
+/// Maximum size of an incoming join request packet.
+constexpr std::size_t MaxJoinPacketSize = 16384;
+/// Maximum size of an incoming chat packet.
+constexpr std::size_t MaxChatPacketSize = 4096;
 
 static_assert(ProxyPacketHeaderSize ==
               sizeof(u8) + sizeof(u8) + sizeof(IPv4Address) + sizeof(u16) + sizeof(u8) +
@@ -391,6 +395,13 @@ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
             enet_peer_disconnect_later(event->peer, 0);
             return;
         }
+    }
+    if (event->packet->dataLength > MaxJoinPacketSize) {
+        LOG_WARNING(Network,
+                    "Received a join request packet of {} bytes, which exceeds the maximum of "
+                    "{} bytes. Ignoring it.",
+                    event->packet->dataLength, MaxJoinPacketSize);
+        return;
     }
     Packet packet;
     packet.Append(event->packet->data, event->packet->dataLength);
@@ -864,8 +875,13 @@ void Room::RoomImpl::SendCloseMessage() {
     if (!members.empty()) {
         ENetPacket* enet_packet =
             enet_packet_create(packet.GetData(), packet.GetDataSize(), ENET_PACKET_FLAG_RELIABLE);
-        for (auto& member : members) {
-            enet_peer_send(member.peer, 0, enet_packet);
+        if (enet_packet != nullptr) {
+            for (auto& member : members) {
+                enet_peer_send(member.peer, 0, enet_packet);
+            }
+            if (enet_packet->referenceCount == 0) {
+                enet_packet_destroy(enet_packet);
+            }
         }
     }
     enet_host_flush(server);
@@ -885,8 +901,13 @@ void Room::RoomImpl::SendStatusMessage(StatusMessageTypes type, const std::strin
     if (!members.empty()) {
         ENetPacket* enet_packet =
             enet_packet_create(packet.GetData(), packet.GetDataSize(), ENET_PACKET_FLAG_RELIABLE);
-        for (auto& member : members) {
-            enet_peer_send(member.peer, 0, enet_packet);
+        if (enet_packet != nullptr) {
+            for (auto& member : members) {
+                enet_peer_send(member.peer, 0, enet_packet);
+            }
+            if (enet_packet->referenceCount == 0) {
+                enet_packet_destroy(enet_packet);
+            }
         }
     }
     enet_host_flush(server);
@@ -1067,15 +1088,12 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
     const auto& destination_address = remote_ip;
     if (broadcast) { // Send the data to everyone except the sender
         std::lock_guard lock(member_mutex);
-        bool sent_packet = false;
         for (const auto& member : members) {
             if (member.peer != event->peer) {
-                sent_packet = true;
                 enet_peer_send(member.peer, 0, enet_packet);
             }
         }
-
-        if (!sent_packet) {
+        if (enet_packet->referenceCount == 0) {
             enet_packet_destroy(enet_packet);
         }
     } else { // Send the data only to the destination client
@@ -1092,6 +1110,8 @@ void Room::RoomImpl::HandleProxyPacket(const ENetEvent* event) {
                       "{}.{}.{}.{}",
                       destination_address[0], destination_address[1], destination_address[2],
                       destination_address[3]);
+        }
+        if (enet_packet->referenceCount == 0) {
             enet_packet_destroy(enet_packet);
         }
     }
@@ -1183,15 +1203,12 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
     const auto& destination_address = remote_ip;
     if (broadcast) { // Send the data to everyone except the sender
         std::lock_guard lock(member_mutex);
-        bool sent_packet = false;
         for (const auto& member : members) {
             if (member.peer != event->peer) {
-                sent_packet = true;
                 enet_peer_send(member.peer, 0, enet_packet);
             }
         }
-
-        if (!sent_packet) {
+        if (enet_packet->referenceCount == 0) {
             enet_packet_destroy(enet_packet);
         }
     } else {
@@ -1208,6 +1225,8 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
                       "{}.{}.{}.{}",
                       destination_address[0], destination_address[1], destination_address[2],
                       destination_address[3]);
+        }
+        if (enet_packet->referenceCount == 0) {
             enet_packet_destroy(enet_packet);
         }
     }
@@ -1215,6 +1234,13 @@ void Room::RoomImpl::HandleLdnPacket(const ENetEvent* event) {
 }
 
 void Room::RoomImpl::HandleChatPacket(const ENetEvent* event) {
+    if (event->packet->dataLength > MaxChatPacketSize) {
+        LOG_WARNING(Network,
+                    "Received a chat packet of {} bytes, which exceeds the maximum of {} bytes. "
+                    "Ignoring it.",
+                    event->packet->dataLength, MaxChatPacketSize);
+        return;
+    }
     Packet in_packet;
     in_packet.Append(event->packet->data, event->packet->dataLength);
 
@@ -1247,16 +1273,15 @@ void Room::RoomImpl::HandleChatPacket(const ENetEvent* event) {
 
     ENetPacket* enet_packet = enet_packet_create(out_packet.GetData(), out_packet.GetDataSize(),
                                                  ENET_PACKET_FLAG_RELIABLE);
-    bool sent_packet = false;
-    for (const auto& member : members) {
-        if (member.peer != event->peer) {
-            sent_packet = true;
-            enet_peer_send(member.peer, 0, enet_packet);
+    if (enet_packet != nullptr) {
+        for (const auto& member : members) {
+            if (member.peer != event->peer) {
+                enet_peer_send(member.peer, 0, enet_packet);
+            }
         }
-    }
-
-    if (!sent_packet) {
-        enet_packet_destroy(enet_packet);
+        if (enet_packet->referenceCount == 0) {
+            enet_packet_destroy(enet_packet);
+        }
     }
 
     enet_host_flush(server);
@@ -1356,6 +1381,10 @@ bool Room::Create(const std::string& name, const std::string& description,
                   const GameInfo preferred_game,
                   std::unique_ptr<VerifyUser::Backend> verify_backend,
                   const Room::BanList& ban_list) {
+    if (room_impl->state != State::Closed || room_impl->server != nullptr) {
+        LOG_WARNING(Network, "Room::Create called while room is already open");
+        return false;
+    }
     ENetAddress address;
     address.host = ENET_HOST_ANY;
     if (!server_address.empty()) {

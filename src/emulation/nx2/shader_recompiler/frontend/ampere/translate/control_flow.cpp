@@ -240,7 +240,8 @@ struct CFContext {
         }
         u32 idx = begin;
         while (idx < end) {
-            const u32 loop_tail = loop_tail_by_header[idx];
+            const u32 loop_tail =
+                idx < loop_tail_by_header.size() ? loop_tail_by_header[idx] : 0U;
             if (loop_tail > idx && loop_tail < end && idx != loop_header) {
                 IR::Block* loop_header_blk = NewBlock();
                 IR::Block* body_blk = NewBlock();
@@ -291,7 +292,7 @@ struct CFContext {
                     bt.target_insn > static_cast<s64>(end)) {
                     return Fail(idx, opcode, "unstructured predicated CALL.REL.NOINC", true);
                 }
-                const IR::U1 cond = EvalCombinedGuard(cur_block, insn.Bits(12, 4), 7U);
+                const IR::U1 cond = EvalCombinedGuard(cur_block, insn.Bits(12, 4), 7U, true);
                 const u32 target = static_cast<u32>(bt.target_insn);
                 if (!EmitStructuredIf(cur_block, cond, [&](IR::Block*& then_tail) {
                         return EmitRange(idx + 1U, target, then_tail, loop_header, loop_end,
@@ -582,7 +583,7 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
         return std::nullopt;
     }
     const bool is_uniform = brx_opcode == 0x958U;
-    const u32 brx_src_reg = brx_insn.Bits(24, 8);
+    const u32 brx_src_reg = is_uniform ? brx_insn.Bits(24, 6) : brx_insn.Bits(24, 8);
     const s64 relative = detail::DecodeBranchRelative(brx_insn, false);
     const s64 branch_base = s64{brx_idx} * 16 + 16 + relative;
     if (branch_base < std::numeric_limits<s32>::min() ||
@@ -676,7 +677,7 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
                 return true;
             }
         }
-        if (op == 0x824U && insn.words[1] == 4U) {
+        if (op == 0x824U && insn.words[1] == 4U && insn.Bits(64, 8) == 255U) {
             out_src_reg = insn.Bits(24, 8);
             return true;
         }
@@ -766,19 +767,30 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(std::span<const 
         }
         return std::nullopt;
     }
-    cbuf_offset = static_cast<u32>(static_cast<s32>(cbuf_offset) + scale_extra_offset);
+    const s64 total_off = s64{cbuf_offset} + scale_extra_offset;
+    if (total_off < 0 || total_off > 0xffff) {
+        return std::nullopt;
+    }
+    cbuf_offset = static_cast<u32>(total_off);
 
     u32 tracked_clamp_reg = table_idx_reg;
+    bool clamp_is_uniform = is_uniform;
     u32 max_val = 0U;
     bool found_imnmx = false;
     while (pos > search_floor) {
         --pos;
-        if (match_imnmx_imm(code[pos], tracked_clamp_reg, max_val)) {
+        if (!clamp_is_uniform && match_imnmx_imm(code[pos], tracked_clamp_reg, max_val)) {
             found_imnmx = true;
             break;
         }
+        if (clamp_is_uniform && code[pos].Bits(0, 12) == 0x3c2U &&
+            code[pos].Bits(16, 6) == tracked_clamp_reg) {
+            tracked_clamp_reg = code[pos].Bits(24, 8);
+            clamp_is_uniform = false;
+            continue;
+        }
         u32 next_reg = 0;
-        if (match_mov(code[pos], tracked_clamp_reg, false, next_reg)) {
+        if (match_mov(code[pos], tracked_clamp_reg, clamp_is_uniform, next_reg)) {
             tracked_clamp_reg = next_reg;
         }
     }
@@ -2379,7 +2391,7 @@ ControlFlowResult BuildNativeSyntaxList(ObjectPool<IR::Inst>& inst_pool,
 
     // Task and Mesh shaders converge all EXITs to a single epilogue via GotoPass.
     if (stage != Stage::Task && stage != Stage::Mesh) {
-        std::vector<u32> loop_tail_by_header(code.size(), 0U);
+        std::vector<u32> loop_tail_by_header;
         for (u32 i = 0; i < static_cast<u32>(code.size()); ++i) {
             if (code[i].Bits(0, 12) != 0x947U) {
                 continue;
@@ -2392,6 +2404,9 @@ ControlFlowResult BuildNativeSyntaxList(ObjectPool<IR::Inst>& inst_pool,
             }
             const auto bt = DecodeBranchTarget(code[i], i, true);
             if (bt.valid && bt.target_insn >= 0 && bt.target_insn < static_cast<s64>(i)) {
+                if (loop_tail_by_header.empty()) {
+                    loop_tail_by_header.resize(code.size(), 0U);
+                }
                 const u32 target = static_cast<u32>(bt.target_insn);
                 loop_tail_by_header[target] = (std::max)(loop_tail_by_header[target], i);
             }

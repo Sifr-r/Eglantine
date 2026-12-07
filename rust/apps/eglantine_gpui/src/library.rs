@@ -437,10 +437,12 @@ fn cache_cover(cache: &Path, game: &Path, hex: &str) -> Result<PathBuf, String> 
         cache,
         game,
         &bytes,
-        "",
-        1024,
-        8 * 1024 * 1024,
-        &err,
+        crate::cover_art::ImageCacheLimits {
+            prefix: "",
+            max_dim: 1024,
+            max_alloc: 8 * 1024 * 1024,
+            format_err: &err,
+        },
         |_| invalid(),
     )
 }

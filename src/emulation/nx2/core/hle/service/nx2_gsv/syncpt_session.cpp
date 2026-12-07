@@ -18,12 +18,12 @@ INx2SyncptSession::INx2SyncptSession(Core::System& system_)
     : ServiceFramework{system_, "nx2:syncpt"}, m_context{system_, "nx2:syncpt"} {
     RegisterHandlersTipc({
         {0, &INx2SyncptSession::Handshake, "Ping"},
-        {1, &INx2SyncptSession::GetCount, "GetCount (guessed)"},
-        {22, &INx2SyncptSession::GetSlotEvent, "GetSlotEvent (guessed)"},
-        {103, &INx2SyncptSession::QueryCounter, "QueryCounter"},
-        {201, &INx2SyncptSession::RequestSlotEvent, "RequestSlotEvent (guessed)"},
-        {202, &INx2SyncptSession::CancelSlotEvent, "CancelSlotEvent (guessed)"},
-        // Firmware commands without a known meaning: zeroed replies.
+        {1, &INx2SyncptSession::GetCount, "GetEventSlotCount"},
+        {22, &INx2SyncptSession::GetSlotEvent, "GetSlotEvent"},
+        {103, &INx2SyncptSession::QueryCounter, "QuerySyncCounterValue"},
+        {201, &INx2SyncptSession::RequestSlotEvent, "RequestSlotEvent"},
+        {202, &INx2SyncptSession::CancelSlotEvent, "CancelSlotEvent"},
+        // Decomp-verified firmware command (DKBananza update.sdk): zeroed reply.
         {21, &INx2SyncptSession::StubReplyZeroed, "ConfigureEventSlotCount"},
     });
 }
@@ -102,7 +102,15 @@ void INx2SyncptSession::RequestSlotEvent(HLERequestContext& ctx) {
     const u32 slot = cmd_buf[2];
     const u32 syncpoint = ~cmd_buf[3];
     const u64 value = u64{cmd_buf[4]} | (u64{cmd_buf[5]} << 32);
-    const u32 mode = cmd_buf[6];
+    // nn::syncpt::sdk marshals SyncValueMode as a 1-byte u8 (strb into [TPIDRRO_EL0 + 0x18]),
+    // leaving bytes 1..3 of cmd_buf[6] with stale TLS IPC buffer data.
+    const u8 mode = DecodeNx2SyncptMode(cmd_buf[6]);
+    if (!IsValidNx2SyncptMode(mode)) {
+        LOG_ERROR(Service, "nx2:syncpt TIPC 201 invalid mode {} (raw {:#x})", mode, cmd_buf[6]);
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.PushRaw<u32>(Kernel::ResultInvalidEnumValue.raw);
+        return;
+    }
     LOG_DEBUG(Service, "nx2:syncpt TIPC 201 slot={:#x} syncpoint={} value={:#x} mode={}", slot,
               syncpoint, value, mode);
     Result result = ResultSuccess;
@@ -123,17 +131,22 @@ void INx2SyncptSession::RequestSlotEvent(HLERequestContext& ctx) {
     // A new request starts unsignalled. Slots are reused by different client objects: title 1's
     // movie player got slot 0 after NVN's fence waits had left it signalled, took that as a
     // decoded frame and aborted when the decoder had none.
-    event->Clear(system.Kernel());
-    request.syncpoint = syncpoint;
-    request.pending = true;
+    u64 gen{};
+    {
+        std::scoped_lock lk{m_shared->mutex};
+        gen = ++request.generation;
+        event->Clear(system.Kernel());
+        request.syncpoint = syncpoint;
+        request.pending = true;
+    }
     auto& manager = system.Host1x().GetSyncpointManager();
     // The action runs on the GPU thread under the manager's lock, or inline if the value is
     // already reached.
     request.handle = manager.RegisterGuestAction(
         syncpoint, static_cast<u32>(value),
-        [shared = m_shared, &kernel = system.Kernel(), &request, event] {
+        [shared = m_shared, &kernel = system.Kernel(), &request, event, gen] {
             std::scoped_lock lk{shared->mutex};
-            if (!shared->alive) {
+            if (!shared->alive || request.generation != gen) {
                 return;
             }
             request.pending = false;
@@ -167,6 +180,10 @@ void INx2SyncptSession::CancelSlotEvent(HLERequestContext& ctx) {
 
 bool INx2SyncptSession::Cancel(SlotRequest& request) {
     if (request.pending.exchange(false)) {
+        {
+            std::scoped_lock lk{m_shared->mutex};
+            ++request.generation;
+        }
         system.Host1x().GetSyncpointManager().DeregisterGuestAction(request.syncpoint,
                                                                     request.handle);
         return true;

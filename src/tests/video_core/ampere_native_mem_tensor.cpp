@@ -401,4 +401,48 @@ TEST_CASE("Native SM86 IR translates HMMA, LDSM, MOVM, LDGSTS, LDL/STL, ATOMS, a
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicOr));
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicXor));
     }
+
+    SECTION("ATOMG (0x9a8) and RED (0x98e) with UR base + GPR offset, and LDS/STS 6-bit UR base") {
+        // ATOMG.E.ADD.U32 R5, [UR4 + R2], R3 (0x9a8: uniform=UR4 at 64..69, base=R2 at 24..31, src=R3 at 32..39)
+        const Instruction atomg_ur_gpr =
+            MakeSm86(0x9a8U | (7U << 12) | (5U << 16) | (2U << 24), 3U,
+                     4U | 0x081ee140U);
+        // RED.E.ADD.U32 [UR4 + R2], R3 (0x98e: uniform bit 91, base=R2 at 24..31, src=R3 at 32..39, ur=UR4)
+        const Instruction red_ur_gpr =
+            MakeSm86(0x98eU | (7U << 12) | (2U << 24), 3U, 4U | (1U << 27));
+        // LDS R6, [R2 + UR8] with bit 38 set on UR field (0x48 in Bits(32, 8)), bit 91=1
+        const Instruction lds_ur =
+            MakeSm86(0x984U | (7U << 12) | (6U << 16) | (2U << 24), 0x48U, (4U << 9) | (1U << 27));
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            MakeSm86(0x882U | (7U << 12) | (8U << 16), 0U, 0U), // UMOV UR8, 0
+            Sm86MovImm(2U, 16U),
+            Sm86MovImm(3U, 1U),
+            atomg_ur_gpr,
+            red_ur_gpr,
+            lds_ur,
+            Sm86StgUr(5U, 2U, 4U, 0U),
+            Sm86StgUr(6U, 2U, 4U, 4U),
+            Sm86Exit(),
+        };
+        const auto spirv = CompileToSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicIAdd));
+    }
+
+    SECTION("Global RED (0x98e) F16x2 Add/Min/Max (type == 4)") {
+        const auto make_red_f16x2 = [](u32 ur, u32 src, u32 op) {
+            return MakeSm86(0x98eU | (7U << 12) | (255U << 24), src,
+                            (ur & 0x3fU) | (4U << 9) | ((op & 7U) << 23));
+        };
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86MovImm(2U, 0x3c003c00U),
+            make_red_f16x2(4U, 2U, 0U), // F16x2 Add
+            make_red_f16x2(4U, 2U, 1U), // F16x2 Min
+            make_red_f16x2(4U, 2U, 2U), // F16x2 Max
+            Sm86Exit(),
+        };
+        const auto spirv = CompileToSpirv(code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpAtomicCompareExchange));
+    }
 }

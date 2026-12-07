@@ -129,4 +129,9 @@ TEST_CASE("NX2 frame interval follows whether 60 fps holds", "[core][nx2_frame_i
         REQUIRE(Run(controller, now, 20ms, 31) == 1);
         REQUIRE(Run(controller, now, 20ms, 1) == 2);
     }
+
+    SECTION("Initial interval starts at 1") {
+        Controller fresh;
+        REQUIRE(fresh.Interval() == 1);
+    }
 }

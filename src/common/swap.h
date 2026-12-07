@@ -30,49 +30,20 @@ namespace Common {
 #undef swap64
 #endif
 
-#if defined(_MSC_VER)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
-    return _byteswap_ushort(data);
+[[nodiscard]] constexpr u16 swap16(u16 data) noexcept {
+    return std::byteswap(data);
 }
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
-    return _byteswap_ulong(data);
+[[nodiscard]] constexpr u32 swap32(u32 data) noexcept {
+    return std::byteswap(data);
 }
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
-    return _byteswap_uint64(data);
+[[nodiscard]] constexpr u64 swap64(u64 data) noexcept {
+    return std::byteswap(data);
 }
-#elif defined(__clang__) || defined(__GNUC__)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
-    return __builtin_bswap16(data);
-}
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
-    return __builtin_bswap32(data);
-}
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
-    return __builtin_bswap64(data);
-}
-#else
-// Generic implementation - compiler will optimise these into their respective
-// __builtin_byteswapXX() and such; if not, the compiler is stupid and we probably
-// have bigger problems to worry about :)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
-    return (data >> 8) | (data << 8);
-}
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
-    return ((data & 0xFF000000U) >> 24) | ((data & 0x00FF0000U) >> 8) |
-           ((data & 0x0000FF00U) << 8) | ((data & 0x000000FFU) << 24);
-}
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
-    return ((data & 0xFF00000000000000ULL) >> 56) | ((data & 0x00FF000000000000ULL) >> 40) |
-           ((data & 0x0000FF0000000000ULL) >> 24) | ((data & 0x000000FF00000000ULL) >> 8) |
-           ((data & 0x00000000FF000000ULL) << 8) | ((data & 0x0000000000FF0000ULL) << 24) |
-           ((data & 0x000000000000FF00ULL) << 40) | ((data & 0x00000000000000FFULL) << 56);
-}
-#endif
 
 template <typename T>
     requires (std::is_trivially_copyable_v<T> &&
               (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8))
-[[nodiscard]] inline T ByteSwap(T value) noexcept {
+[[nodiscard]] constexpr T ByteSwap(T value) noexcept {
     if constexpr (sizeof(T) == 1) {
         return value;
     } else if constexpr (sizeof(T) == 2) {
@@ -84,11 +55,11 @@ template <typename T>
     }
 }
 
-[[nodiscard]] inline float swapf(float f) noexcept {
+[[nodiscard]] constexpr float swapf(float f) noexcept {
     return ByteSwap(f);
 }
 
-[[nodiscard]] inline double swapd(double f) noexcept {
+[[nodiscard]] constexpr double swapd(double f) noexcept {
     return ByteSwap(f);
 }
 

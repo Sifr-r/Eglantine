@@ -73,7 +73,7 @@ private:
         IR::U1 cond;
     };
 
-    [[nodiscard]] GuardState DecodeGuard(const Instruction& insn) const;
+    [[nodiscard]] GuardState DecodeGuard(const Instruction& insn, bool uniform = false) const;
     [[nodiscard]] IR::U32 ReadReg(u32 reg, bool uniform = false) const;
     void WriteReg(u32 reg, const IR::U32& value, const GuardState& guard, bool uniform = false);
     void WritePred(u32 pred_id, const IR::U1& value, const GuardState& guard, bool uniform = false);
@@ -164,7 +164,7 @@ private:
     TranslateOutcome TranslateCsmtest(const Instruction& insn, u32 opcode, const GuardState& guard);
 
     // Geometry stubs
-    TranslateOutcome TranslateGeometry(const Instruction& insn, u32 opcode,
+    TranslateOutcome TranslateGeometry(const Instruction& insn, u32 opcode, u32 index,
                                        const GuardState& guard);
 
     IR::IREmitter& ir;

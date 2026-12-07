@@ -46,9 +46,15 @@ bool GpuiSession::Poll(std::vector<Request>& requests) {
 
 void GpuiSession::ParseLine(std::string_view line, std::vector<Request>& requests) {
     GpuiIpc::WireRequest wire{};
-    if (GpuiIpc::ParseCommonRequest(line, wire) != GpuiIpc::WireParseStatus::Ok) {
+    switch (GpuiIpc::ParseCommonRequest(line, wire)) {
+    case GpuiIpc::WireParseStatus::InvalidFrame:
         Error("Invalid GPUI request frame");
         return;
+    case GpuiIpc::WireParseStatus::UnsupportedVersion:
+        Reply(wire.id, "Unsupported GPUI protocol version");
+        return;
+    case GpuiIpc::WireParseStatus::Ok:
+        break;
     }
 
     Request req{};
@@ -81,11 +87,21 @@ void GpuiSession::ParseLine(std::string_view line, std::vector<Request>& request
         req.enabled = wire.enabled.value_or(false);
         break;
     case GpuiIpc::CommonCommand::SetViewport:
+        if (!wire.viewport_x || !wire.viewport_y || !wire.viewport_width || !wire.viewport_height) {
+            Reply(wire.id, "Invalid viewport rectangle");
+            return;
+        }
+        if (*wire.viewport_x < -16384 || *wire.viewport_x > 16384 || *wire.viewport_y < -16384 ||
+            *wire.viewport_y > 16384 || *wire.viewport_width <= 0 || *wire.viewport_height <= 0 ||
+            *wire.viewport_width > 16384 || *wire.viewport_height > 16384) {
+            Reply(wire.id, "Invalid viewport rectangle");
+            return;
+        }
         req.command = Command::SetViewport;
-        req.viewport_x = static_cast<int>(wire.viewport_x.value_or(0));
-        req.viewport_y = static_cast<int>(wire.viewport_y.value_or(0));
-        req.viewport_width = static_cast<int>(wire.viewport_width.value_or(1280));
-        req.viewport_height = static_cast<int>(wire.viewport_height.value_or(720));
+        req.viewport_x = static_cast<int>(*wire.viewport_x);
+        req.viewport_y = static_cast<int>(*wire.viewport_y);
+        req.viewport_width = static_cast<int>(*wire.viewport_width);
+        req.viewport_height = static_cast<int>(*wire.viewport_height);
         break;
     case GpuiIpc::CommonCommand::Unknown:
         req.command = Command::Unknown;

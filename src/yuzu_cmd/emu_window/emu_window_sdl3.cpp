@@ -42,20 +42,27 @@ EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Co
     }
     titlebar_timer = SDL_AddTimer(2000, [](void *userdata, SDL_TimerID, Uint32) -> Uint32 {
         auto* this_ = (EmuWindow_SDL3*)userdata;
+        std::scoped_lock lock{this_->timer_mutex};
+        if (this_->timers_stopped) {
+            return 0;
+        }
         auto const results = this_->system.GetAndResetPerfStats();
         this_->last_fps.store(results.average_game_fps, std::memory_order_relaxed);
         this_->last_emulation_speed.store(results.emulation_speed, std::memory_order_relaxed);
-        auto* const title = new std::string(fmt::format(
-            "{} | {}-{} | FPS: {:.0f} ({:.0f}%){}", Common::g_build_fullname, Common::g_scm_branch,
-            Common::g_scm_desc, results.average_game_fps, results.emulation_speed * 100.0f,
-            YuzuCmd::Tas::FormatTitleSuffix(*this_->input_subsystem)));
         // Timers run on their own thread and AppKit throws when a title is set off the main
         // thread: ApplyPendingTitle sets it from the main loop.
-        delete this_->pending_title.exchange(title);
+        this_->pending_title = fmt::format(
+            "{} | {}-{} | FPS: {:.0f} ({:.0f}%){}", Common::g_build_fullname, Common::g_scm_branch,
+            Common::g_scm_desc, results.average_game_fps, results.emulation_speed * 100.0f,
+            YuzuCmd::Tas::FormatTitleSuffix(*this_->input_subsystem));
         return 2000;
     }, this);
     mouse_timer = SDL_AddTimer(100, [](void *userdata, SDL_TimerID, Uint32) -> Uint32 {
         auto* this_ = (EmuWindow_SDL3*)userdata;
+        std::scoped_lock lock{this_->timer_mutex};
+        if (this_->timers_stopped) {
+            return 0;
+        }
         // The timer can fire before the input subsystem has created its mouse driver.
         if (auto* const mouse = this_->input_subsystem->GetMouse()) {
             mouse->NotifyChanged();
@@ -65,9 +72,13 @@ EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Co
 }
 
 EmuWindow_SDL3::~EmuWindow_SDL3() {
+    {
+        std::scoped_lock lock{timer_mutex};
+        timers_stopped = true;
+        pending_title.reset();
+    }
     SDL_RemoveTimer(titlebar_timer);
     SDL_RemoveTimer(mouse_timer);
-    delete pending_title.exchange(nullptr);
     if (embedded_parent && render_window) {
         GpuiEmbed::Detach(render_window);
     }
@@ -133,6 +144,9 @@ InputCommon::MouseButton EmuWindow_SDL3::SDLButtonToMouseButton(u32 button) cons
 EmuWindow_SDL3::FloatPairNonHFA EmuWindow_SDL3::MouseToTouchPos(s32 touch_x, s32 touch_y) const {
     int w = 0, h = 0;
     SDL_GetWindowSize(render_window, &w, &h);
+    if (w <= 0 || h <= 0) {
+        return {0.0f, 0.0f, 0};
+    }
     const float fx = float(touch_x) / w;
     const float fy = float(touch_y) / h;
     return {
@@ -212,22 +226,28 @@ bool EmuWindow_SDL3::IsOpen() const {
 }
 
 void EmuWindow_SDL3::ApplyPendingTitle() {
-    if (std::string* const title = pending_title.exchange(nullptr)) {
-        if (!IsEmbedded()) {
-            SDL_SetWindowTitle(render_window, title->c_str());
-        }
-        delete title;
+    std::optional<std::string> title;
+    {
+        std::scoped_lock lock{timer_mutex};
+        title = std::move(pending_title);
+        pending_title.reset();
+    }
+    if (title && !IsEmbedded()) {
+        SDL_SetWindowTitle(render_window, title->c_str());
     }
 }
 
 void EmuWindow_SDL3::RequestTitleRefresh() {
     const double fps = last_fps.load(std::memory_order_relaxed);
     const float speed = last_emulation_speed.load(std::memory_order_relaxed);
-    auto* const title = new std::string(fmt::format(
+    auto title = fmt::format(
         "{} | {}-{} | FPS: {:.0f} ({:.0f}%){}", Common::g_build_fullname, Common::g_scm_branch,
         Common::g_scm_desc, fps, speed * 100.0f,
-        YuzuCmd::Tas::FormatTitleSuffix(*input_subsystem)));
-    delete pending_title.exchange(title);
+        YuzuCmd::Tas::FormatTitleSuffix(*input_subsystem));
+    std::scoped_lock lock{timer_mutex};
+    if (!timers_stopped) {
+        pending_title = std::move(title);
+    }
 }
 
 bool EmuWindow_SDL3::IsShown() const {
@@ -317,7 +337,7 @@ void EmuWindow_SDL3::OnEvent(SDL_Event& event) {
         return OnKeyEvent(int(event.key.scancode), event.key.down ? 1 : 0);
     case SDL_EVENT_MOUSE_MOTION:
         // ignore if it came from touch
-        if (event.button.which != SDL_TOUCH_MOUSEID)
+        if (event.motion.which != SDL_TOUCH_MOUSEID)
             OnMouseMotion(event.motion.x, event.motion.y);
         return;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:

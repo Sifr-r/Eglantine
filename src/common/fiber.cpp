@@ -65,7 +65,13 @@ Fiber::Fiber(std::function<void()>&& entry_point_func) : impl{std::make_unique<F
 
 Fiber::Fiber() : impl{std::make_unique<FiberImpl>()} {}
 
+Fiber::Fiber(Fiber&&) noexcept = default;
+Fiber& Fiber::operator=(Fiber&&) noexcept = default;
+
 Fiber::~Fiber() {
+    if (!impl) {
+        return;
+    }
     if (!impl->released) {
         // Make sure the Fiber is not being used
         const bool locked = impl->guard.try_lock();

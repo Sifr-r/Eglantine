@@ -459,3 +459,48 @@ TEST_CASE("CTR CoreTiming, PICA200 SubmitCmdList, and BLZ decompression work", "
     const std::string_view expected = "ABCABCABCABCABCA";
     REQUIRE(std::memcmp(decompressed.data(), expected.data(), expected.size()) == 0);
 }
+
+TEST_CASE("CTR shared memory CloseHandle unmaps all mappings and owned memory is capped", "[ctr]") {
+    using namespace Emulation::Ctr;
+
+    MemorySystem memory;
+    KernelSystem kernel;
+    CoreTiming timing;
+
+    const KernelHandle shmem = kernel.CreateSharedMemory(PageSize, "test:shmem");
+    REQUIRE(shmem != InvalidHandle);
+
+    std::array<std::uint32_t, 16> regs{};
+    SvcCpuContext ctx{regs};
+
+    // MapMemoryBlock twice at different vaddrs
+    regs[0] = shmem;
+    regs[1] = 0x1000'0000u;
+    regs[2] = 0x3u;
+    kernel.HandleSvc(0x1Fu, ctx, memory, timing);
+    REQUIRE(regs[0] == ResultSuccess.raw);
+
+    regs[0] = shmem;
+    regs[1] = 0x1001'0000u;
+    regs[2] = 0x3u;
+    kernel.HandleSvc(0x1Fu, ctx, memory, timing);
+    REQUIRE(regs[0] == ResultSuccess.raw);
+    REQUIRE(memory.IsValidVirtualAddress(0x1000'0000u));
+    REQUIRE(memory.IsValidVirtualAddress(0x1001'0000u));
+
+    // CloseHandle via SVC 0x23 must unmap both ranges
+    regs[0] = shmem;
+    kernel.HandleSvc(0x23u, ctx, memory, timing);
+    REQUIRE(regs[0] == ResultSuccess.raw);
+    REQUIRE_FALSE(memory.IsValidVirtualAddress(0x1000'0000u));
+    REQUIRE_FALSE(memory.IsValidVirtualAddress(0x1001'0000u));
+
+    // Owned-memory size cap & reclamation on UnmapRange
+    REQUIRE_FALSE(memory.MapOwnedMemory(HeapVAddr, FcramSize + PageSize, PagePermission::ReadWrite,
+                                        MemoryState::Private));
+    REQUIRE(memory.MapOwnedMemory(HeapVAddr, FcramSize, PagePermission::ReadWrite,
+                                  MemoryState::Private));
+    memory.UnmapRange(HeapVAddr, FcramSize);
+    REQUIRE(memory.MapOwnedMemory(HeapVAddr, FcramSize, PagePermission::ReadWrite,
+                                  MemoryState::Private));
+}

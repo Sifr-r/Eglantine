@@ -15,37 +15,41 @@ const MIN_CANDIDATE_SCORE: i32 = 300;
 const MAX_ICON_DOWNLOADS: usize = 3;
 const LIBRETRO_FORBIDDEN: [char; 11] = ['&', '*', '/', ':', '`', '<', '>', '?', '\\', '|', '"'];
 
+pub(crate) struct ImageCacheLimits<'a> {
+    pub prefix: &'a str,
+    pub max_dim: u32,
+    pub max_alloc: u64,
+    pub format_err: &'a str,
+}
+
 pub(crate) fn cache_validated_image(
     cache_dir: &Path,
     game_path: &Path,
     bytes: &[u8],
-    prefix: &str,
-    max_dim: u32,
-    max_alloc: u64,
-    format_err: &str,
+    limits_spec: ImageCacheLimits<'_>,
     decode_err: impl FnOnce(&image::ImageError) -> String,
 ) -> Result<PathBuf, String> {
     let ext = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => "png",
         Ok(image::ImageFormat::Jpeg) => "jpg",
         Ok(image::ImageFormat::WebP) => "webp",
-        _ => return Err(format_err.to_owned()),
+        _ => return Err(limits_spec.format_err.to_owned()),
     };
     let mut reader = image::ImageReader::new(io::Cursor::new(bytes));
     let format = image::ImageFormat::from_extension(ext)
-        .ok_or_else(|| format_err.to_owned())?;
+        .ok_or_else(|| limits_spec.format_err.to_owned())?;
     reader.set_format(format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(max_dim);
-    limits.max_image_height = Some(max_dim);
-    limits.max_alloc = Some(max_alloc);
+    limits.max_image_width = Some(limits_spec.max_dim);
+    limits.max_image_height = Some(limits_spec.max_dim);
+    limits.max_alloc = Some(limits_spec.max_alloc);
     reader.limits(limits);
     reader.decode().map_err(|error| decode_err(&error))?;
 
     let mut hash = DefaultHasher::new();
     game_path.hash(&mut hash);
     bytes.hash(&mut hash);
-    let path = cache_dir.join(format!("{prefix}{:016x}.{ext}", hash.finish()));
+    let path = cache_dir.join(format!("{}{:016x}.{ext}", limits_spec.prefix, hash.finish()));
     if !path.is_file() {
         replace(&path, bytes)?;
     }
@@ -67,10 +71,12 @@ pub fn validate_and_cache_cover(
         cache_dir,
         game_path,
         bytes,
-        "custom-",
-        4096,
-        96 * 1024 * 1024,
-        "Unsupported cover image format (expected PNG, JPG, or WebP).",
+        ImageCacheLimits {
+            prefix: "custom-",
+            max_dim: 4096,
+            max_alloc: 96 * 1024 * 1024,
+            format_err: "Unsupported cover image format (expected PNG, JPG, or WebP).",
+        },
         |error| format!("Could not decode cover image: {error}"),
     )
 }
@@ -459,9 +465,10 @@ pub fn candidate_urls(
     urls
 }
 
-fn build_curl_args<'a>(url: &'a str, max_size: &'a str) -> [&'a str; 15] {
+fn build_curl_args<'a>(url: &'a str, max_size: &'a str) -> [&'a str; 16] {
     [
         "-fsSL",
+        "-g",
         "--proto",
         "=https",
         "--proto-redir",
@@ -479,23 +486,56 @@ fn build_curl_args<'a>(url: &'a str, max_size: &'a str) -> [&'a str; 15] {
     ]
 }
 
+fn read_bounded(reader: impl io::Read, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    reader.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
 fn http_get(url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    use std::process::Stdio;
+
     let max_size = max_bytes.to_string();
     let mut command = Command::new("curl");
-    command.args(build_curl_args(url, &max_size));
+    command
+        .args(build_curl_args(url, &max_size))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("Could not run curl to fetch cover art: {error}"))?;
-    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > max_bytes {
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Could not capture curl stdout for cover art".into());
+    };
+    let bytes = match read_bounded(stdout, max_bytes) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) | Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+    };
+    let status = child
+        .wait()
+        .map_err(|error| format!("Could not wait for curl cover art fetch: {error}"))?;
+    if !status.success() || bytes.is_empty() {
         return Ok(None);
     }
-    Ok(Some(output.stdout))
+    Ok(Some(bytes))
 }
 
 fn try_fetch_cover(
@@ -819,6 +859,7 @@ mod tests {
             args,
             [
                 "-fsSL",
+                "-g",
                 "--proto",
                 "=https",
                 "--proto-redir",
@@ -835,5 +876,14 @@ mod tests {
                 "https://example.com/box.png",
             ]
         );
+    }
+
+    #[test]
+    fn read_bounded_rejects_streams_exceeding_cap() {
+        let exact = read_bounded(io::Cursor::new(vec![1u8; 8]), 8).unwrap();
+        assert_eq!(exact.as_deref(), Some(&[1u8; 8][..]));
+
+        let oversized = read_bounded(io::Cursor::new(vec![1u8; 9]), 8).unwrap();
+        assert_eq!(oversized, None);
     }
 }

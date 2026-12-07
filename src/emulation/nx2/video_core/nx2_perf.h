@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <string_view>
+#include <utility>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -104,7 +105,7 @@ enum class Opt : unsigned {
     Count,
 };
 
-inline constexpr std::array<std::string_view, static_cast<size_t>(Opt::Count)> opt_names{
+inline constexpr std::array<std::string_view, std::to_underlying(Opt::Count)> opt_names{
     "bounds", "method", "cb_batch", "clean_words", "index_rebind", "usage_tracker", "front_sleep",
     "submit_budget", "fragment_barrier", "fence_flush", "pipeline_retention", "sorted_page_batches",
     "qmd_scratch", "query_diagnostics", "query_upload_scratch", "macro_read_early",
@@ -117,7 +118,7 @@ inline constexpr std::array<std::string_view, static_cast<size_t>(Opt::Count)> o
     "geometry_consistency", "build_order_priority", "replay_disk_recordings",
 };
 
-static_assert(static_cast<size_t>(Opt::Count) <= 64, "the off-mask is 64 bits");
+static_assert(std::to_underlying(Opt::Count) <= 64, "the off-mask is 64 bits");
 static_assert(
     [] {
         for (const std::string_view name : opt_names) {
@@ -129,17 +130,17 @@ static_assert(
     }(),
     "every switch needs a name in opt_names");
 
-constexpr u64 Bit(Opt opt) {
-    return u64{1} << static_cast<unsigned>(opt);
+constexpr u64 Bit(Opt opt) noexcept {
+    return u64{1} << std::to_underlying(opt);
 }
 
 /// Bit i of an off-mask is opt_names[i]: set means off.
-constexpr bool IsOff(u64 mask, size_t index) {
+constexpr bool IsOff(u64 mask, size_t index) noexcept {
     return ((mask >> index) & 1) != 0;
 }
 
 /// Off under EDEN_NX2_PERF_SAFE unless EDEN_NX2_PERF_ON names them: the experimental switches.
-inline constexpr u64 DefaultOffMask() {
+inline constexpr u64 DefaultOffMask() noexcept {
     u64 mask = 0;
     for (const Opt opt : {Opt::MacroReadCbOverlay, Opt::MacroReadWriterSet, Opt::PreflushAging,
                           Opt::EagerPublish, Opt::FrontSameFirst, Opt::FrontClassTable,

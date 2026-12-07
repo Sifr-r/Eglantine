@@ -15,7 +15,7 @@ namespace Common {
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T AlignUp(T value_, size_t size) {
+[[nodiscard]] constexpr T AlignUp(T value_, size_t size) noexcept {
     using U = typename std::make_unsigned_t<T>;
     auto value{static_cast<U>(value_)};
     auto mod{static_cast<T>(value % size)};
@@ -25,13 +25,13 @@ template <typename T>
 
 template <typename T>
     requires std::is_unsigned_v<T>
-[[nodiscard]] constexpr T AlignUpLog2(T value, size_t align_log2) {
+[[nodiscard]] constexpr T AlignUpLog2(T value, size_t align_log2) noexcept {
     return static_cast<T>((value + ((1ULL << align_log2) - 1)) >> align_log2 << align_log2);
 }
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T AlignDown(T value_, size_t size) {
+[[nodiscard]] constexpr T AlignDown(T value_, size_t size) noexcept {
     using U = typename std::make_unsigned_t<T>;
     const auto value{static_cast<U>(value_)};
     return static_cast<T>(value - value % size);
@@ -39,7 +39,7 @@ template <typename T>
 
 template <typename T>
     requires std::is_unsigned_v<T>
-[[nodiscard]] constexpr bool IsWordAligned(T value) {
+[[nodiscard]] constexpr bool IsWordAligned(T value) noexcept {
     return (value & 0b11) == 0;
 }
 
@@ -53,32 +53,38 @@ template <typename T>
 
 template <typename T, typename U>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T DivideUp(T x, U y) {
+[[nodiscard]] constexpr T DivideUp(T x, U y) noexcept {
     return (x + (y - 1)) / y;
 }
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T LeastSignificantOneBit(T x) {
+[[nodiscard]] constexpr T LeastSignificantOneBit(T x) noexcept {
     return x & ~(x - 1);
 }
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T ResetLeastSignificantOneBit(T x) {
+[[nodiscard]] constexpr T ResetLeastSignificantOneBit(T x) noexcept {
     return x & (x - 1);
 }
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr bool IsPowerOfTwo(T x) {
-    return x > 0 && ResetLeastSignificantOneBit(x) == 0;
+[[nodiscard]] constexpr bool IsPowerOfTwo(T x) noexcept {
+    if (x <= T{0}) {
+        return false;
+    }
+    return std::has_single_bit(static_cast<std::make_unsigned_t<T>>(x));
 }
 
 template <typename T>
     requires std::is_integral_v<T>
-[[nodiscard]] constexpr T FloorPowerOfTwo(T x) {
-    return T{1} << (sizeof(T) * 8 - std::countl_zero(x) - 1);
+[[nodiscard]] constexpr T FloorPowerOfTwo(T x) noexcept {
+    if (x <= T{0}) {
+        return T{0};
+    }
+    return static_cast<T>(std::bit_floor(static_cast<std::make_unsigned_t<T>>(x)));
 }
 
 template <typename T, size_t Align = 16>

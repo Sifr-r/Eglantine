@@ -257,6 +257,12 @@ bool VisitState(Archive& ar, CpuT& cpu, BusT& bus) {
         return false;
     }
     if constexpr (!Archive::IsSaving) {
+        if (bus.ppu.cycle_in_line >= HdrawCycles + HblankCycles) {
+            ar.error = "Invalid GBA save state: cycle_in_line out of range";
+            return false;
+        }
+    }
+    if constexpr (!Archive::IsSaving) {
         bus.ppu.raw_frame.resize(ScreenWidth * ScreenHeight);
     }
     for (auto& px : bus.ppu.raw_frame) {
@@ -306,6 +312,11 @@ bool VisitState(Archive& ar, CpuT& cpu, BusT& bus) {
         return false;
     }
     if constexpr (!Archive::IsSaving) {
+        if (psg.ch1_phase >= 8u || psg.ch2_phase >= 8u || psg.ch3_phase >= 32u ||
+            psg.sample_acc >= CpuClockHz) {
+            ar.error = "Invalid GBA save state: APU PSG state out of range";
+            return false;
+        }
         bus.apu.RestorePsg(psg);
     }
 
@@ -314,6 +325,12 @@ bool VisitState(Archive& ar, CpuT& cpu, BusT& bus) {
             !ar.Scalar(ch.control) || !ar.Scalar(ch.internal_sad) ||
             !ar.Scalar(ch.internal_dad) || !ar.Scalar(ch.internal_count)) {
             return false;
+        }
+        if constexpr (!Archive::IsSaving) {
+            if (ch.internal_count > 0x10000u) {
+                ar.error = "Invalid GBA save state: DMA internal_count out of range";
+                return false;
+            }
         }
     }
 

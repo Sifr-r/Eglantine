@@ -67,7 +67,7 @@ def main():
                 with open(os.path.join(work, "include", "common", "thread_worker.h"), "wb") as file:
                     file.write(show.stdout)
                 includes.append("-I" + os.path.join(work, "include"))
-            build = subprocess.run([args.cxx, "-std=c++20", "-O2", "-pthread", *WARNINGS,
+            build = subprocess.run([args.cxx, "-std=c++23", "-O2", "-pthread", *WARNINGS,
                                     *includes, "-I" + os.path.join(ROOT, "src"), SOURCE, "-ldl",
                                     "-o", binary],
                                    capture_output=True, text=True)

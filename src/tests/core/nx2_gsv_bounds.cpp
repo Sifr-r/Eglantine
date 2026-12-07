@@ -474,3 +474,26 @@ TEST_CASE("NX2 decoder image layout clamps dimensions and checks backing memory"
     oversized.size = Service::Nx2MaxDecoderImageBytes + 1;
     CHECK_FALSE(Service::Nx2DecoderImageWriteFits(oversized, 0, oversized.size));
 }
+
+TEST_CASE("NX2 syncpt TIPC 201 masks 1-byte SyncValueMode from cmd_buf[6]",
+          "[nx2_gsv][nx2_syncpt]") {
+    // nn::syncpt::sdk writes SyncValueMode as a single byte (strb), so upper 24 bits may hold
+    // stale TLS IPC buffer contents such as 0x00000200 (512).
+    CHECK(Service::DecodeNx2SyncptMode(0x00000000U) == 0);
+    CHECK(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0x00000000U)));
+
+    CHECK(Service::DecodeNx2SyncptMode(0x00000001U) == 1);
+    CHECK(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0x00000001U)));
+
+    CHECK(Service::DecodeNx2SyncptMode(0x00000200U) == 0);
+    CHECK(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0x00000200U)));
+
+    CHECK(Service::DecodeNx2SyncptMode(0xABCDEF01U) == 1);
+    CHECK(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0xABCDEF01U)));
+
+    CHECK(Service::DecodeNx2SyncptMode(0x00000202U) == 2);
+    CHECK_FALSE(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0x00000202U)));
+
+    CHECK(Service::DecodeNx2SyncptMode(0x000000FFU) == 0xFF);
+    CHECK_FALSE(Service::IsValidNx2SyncptMode(Service::DecodeNx2SyncptMode(0x000000FFU)));
+}

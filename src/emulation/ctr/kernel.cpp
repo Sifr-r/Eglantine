@@ -171,13 +171,20 @@ const KernelObject* KernelSystem::GetObject(KernelHandle handle) const {
     return &(*handles_[index]);
 }
 
-ResultCode KernelSystem::CloseHandle(KernelHandle handle) {
+ResultCode KernelSystem::CloseHandle(KernelHandle handle, MemorySystem* memory) {
     if (handle == InvalidHandle) {
         return ErrInvalidHandle;
     }
     const std::size_t index = static_cast<std::size_t>(handle - 1u);
     if (index >= handles_.size() || !handles_[index].has_value()) {
         return ErrInvalidHandle;
+    }
+    if (memory != nullptr && handles_[index]->type == KernelObjectType::SharedMemory) {
+        for (const auto& mapping : handles_[index]->shared_mem_mappings) {
+            memory->UnmapRange(mapping.vaddr, mapping.size);
+        }
+        handles_[index]->shared_mem_mappings.clear();
+        handles_[index]->shared_mem_vaddr = 0u;
     }
     handles_[index].reset();
     return ResultSuccess;
@@ -251,6 +258,9 @@ ResultCode KernelSystem::ControlMemory(std::uint32_t& out_addr, std::uint32_t ad
             if ((target_addr & PageMask) != 0u || HasRangeOverflow(target_addr, size)) {
                 return ErrInvalidAddress;
             }
+            if (size > FcramSize) {
+                return ErrOutOfMemory;
+            }
             if (!memory.MapOwnedMemory(target_addr, size, page_perm, state)) {
                 return ErrInvalidAddress;
             }
@@ -289,6 +299,9 @@ ResultCode KernelSystem::ControlMemory(std::uint32_t& out_addr, std::uint32_t ad
         }
         if (addr1 == 0u || (addr1 & PageMask) != 0u || HasRangeOverflow(addr1, size)) {
             return ErrInvalidAddress;
+        }
+        if (size > FcramSize) {
+            return ErrOutOfMemory;
         }
         if (!memory.MapOwnedMemory(addr0, size, page_perm, MemoryState::Alias)) {
             return ErrInvalidAddress;
@@ -552,6 +565,7 @@ void KernelSystem::HandleSvc(std::uint32_t swi, SvcCpuContext& ctx, MemorySystem
             break;
         }
         obj->shared_mem_vaddr = target_addr;
+        obj->shared_mem_mappings.push_back({target_addr, obj->shared_mem_size});
         r[0] = ResultSuccess.raw;
         break;
     }
@@ -565,8 +579,12 @@ void KernelSystem::HandleSvc(std::uint32_t swi, SvcCpuContext& ctx, MemorySystem
         const std::uint32_t unmap_addr = (r[1] != 0u) ? r[1] : obj->shared_mem_vaddr;
         if (unmap_addr != 0u && obj->shared_mem_size != 0u) {
             memory.UnmapRange(unmap_addr, obj->shared_mem_size);
+            std::erase_if(obj->shared_mem_mappings, [unmap_addr](const auto& m) {
+                return m.vaddr == unmap_addr;
+            });
         }
-        obj->shared_mem_vaddr = 0u;
+        obj->shared_mem_vaddr =
+            obj->shared_mem_mappings.empty() ? 0u : obj->shared_mem_mappings.back().vaddr;
         r[0] = ResultSuccess.raw;
         break;
     }
@@ -593,7 +611,7 @@ void KernelSystem::HandleSvc(std::uint32_t swi, SvcCpuContext& ctx, MemorySystem
     }
 
     case 0x23u: { // CloseHandle
-        r[0] = CloseHandle(r[0]).raw;
+        r[0] = CloseHandle(r[0], &memory).raw;
         break;
     }
 

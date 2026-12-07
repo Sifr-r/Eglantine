@@ -19,8 +19,25 @@ inline constexpr u64 ModeCapabilityVrrBit = u64{1} << 63;
 inline constexpr u64 ModeCapabilitySdrBit = u64{1} << 1;
 inline constexpr u32 HdrOutputFormatSdr = 0;
 inline constexpr u32 HdrOutputFormatHdr = 1;
+inline constexpr u16 DefaultHdrPaperWhiteNits = 203;
+inline constexpr u16 DefaultHdrPeakLuminanceNits = 400;
+inline constexpr u32 MaxTimestampRecorderCount = 7;
+inline constexpr u32 MaxNativeEventSlots = 8;
 inline constexpr u64 MaxTimestampHistoryEntries =
     (std::numeric_limits<u64>::max)() / sizeof(u64);
+
+[[nodiscard]] constexpr bool IsValidRefreshRate(u32 refresh_rate_hz) noexcept {
+    return refresh_rate_hz == 60 || refresh_rate_hz == 120 || refresh_rate_hz == ~0U;
+}
+
+[[nodiscard]] constexpr bool IsValidBufferMaxResolution(u64 mode) noexcept {
+    return mode == 1 || mode == 2 || mode == 4 || mode == 8;
+}
+
+[[nodiscard]] constexpr std::array<u32, 3> PackHdrStatusReply(
+    u32 format = HdrOutputFormatSdr, u16 peak_luminance_nits = DefaultHdrPeakLuminanceNits) noexcept {
+    return {format, 0U, peak_luminance_nits};
+}
 
 struct AvailableRefreshRateEntry {
     u32 refresh_rate_hz{};

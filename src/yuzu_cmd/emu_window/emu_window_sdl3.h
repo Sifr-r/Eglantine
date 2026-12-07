@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -118,7 +119,9 @@ protected:
 
     /// Periodic changer of titlebar (independent of event loop)
     SDL_TimerID titlebar_timer;
-    std::atomic<std::string*> pending_title{};
+    std::mutex timer_mutex;
+    bool timers_stopped{false};
+    std::optional<std::string> pending_title;
     std::atomic<double> last_fps{0.0};
     std::atomic<float> last_emulation_speed{0.0f};
 

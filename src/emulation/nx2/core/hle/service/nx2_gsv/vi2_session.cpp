@@ -65,11 +65,11 @@ INx2Vi2Session::INx2Vi2Session(Core::System& system_, std::shared_ptr<Nx2NativeO
       m_objects{std::move(objects_)} {
     RegisterHandlersTipc({
         {0, &INx2Vi2Session::Handshake, "Handshake"},
-        {1, &INx2Vi2Session::ReturnOne, "Unknown1"},
-        {3, &INx2Vi2Session::ReturnOne, "GetDisplayCount (guessed)"},
-        {5, &INx2Vi2Session::GetTimestampRecorderCount, "GetTimestampRecorderCount (guessed)"},
-        {11, &INx2Vi2Session::ReturnEvent, "Unknown11"},
-        {21, &INx2Vi2Session::StubReplyZeroed, "UnregisterLayerBuffer21"},
+        {1, &INx2Vi2Session::ReturnOne, "AcquireEventSlot"},
+        {3, &INx2Vi2Session::ReturnOne, "GetDisplayCount"},
+        {5, &INx2Vi2Session::GetTimestampRecorderCount, "GetTimestampRecorderCount"},
+        {11, &INx2Vi2Session::ReturnEvent, "GetResourceEvent"},
+        {21, &INx2Vi2Session::StubReplyZeroed, "RegisterSharedBuffer"},
         {31, &INx2Vi2Session::AcquireNativeEvent, "AcquireNativeEvent"},
         {32, &INx2Vi2Session::DuplicateNativeEvent, "DuplicateNativeEvent"},
         {53, &INx2Vi2Session::QueryTimestampHistory, "QueryTimestampHistory"},
@@ -100,24 +100,24 @@ INx2Vi2Session::INx2Vi2Session(Core::System& system_, std::shared_ptr<Nx2NativeO
         {355, &INx2Vi2Session::BindChange, "BindDisplayAvailableRefreshRatesEvent"},
         {356, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayAvailableRefreshRatesEvent"},
         {357, &INx2Vi2Session::QueryAvailableRefreshRates, "QueryAvailableRefreshRates"},
-        // Firmware commands without a known meaning: zeroed replies.
-        {13, &INx2Vi2Session::StubReplyZeroed, "Unknown13"},
-        {51, &INx2Vi2Session::StubReplyZeroed, "Unknown51"},
-        {101, &INx2Vi2Session::StubReplyZeroed, "Unknown101"},
-        {102, &INx2Vi2Session::StubReplyZeroed, "Unknown102"},
-        {111, &INx2Vi2Session::StubReplyZeroed, "Unknown111"},
-        {112, &INx2Vi2Session::StubReplyZeroed, "Unknown112"},
-        {113, &INx2Vi2Session::StubReplyZeroed, "Unknown113"},
-        {201, &INx2Vi2Session::StubReplyZeroed, "Unknown201"},
-        {202, &INx2Vi2Session::StubReplyZeroed, "Unknown202"},
+        // Decomp-verified firmware commands (DKBananza update.sdk): zeroed replies.
+        {13, &INx2Vi2Session::StubReplyZeroed, "ReleaseEventSlot"},
+        {51, &INx2Vi2Session::StubReplyZeroed, "ConfigureTimestampRecorders"},
+        {101, &INx2Vi2Session::StubReplyZeroed, "OpenDisplay"},
+        {102, &INx2Vi2Session::StubReplyZeroed, "CloseDisplay"},
+        {111, &INx2Vi2Session::StubReplyZeroed, "CreateEndpoint"},
+        {112, &INx2Vi2Session::StubReplyZeroed, "CreateLayer"},
+        {113, &INx2Vi2Session::StubReplyZeroed, "DestroyLayer"},
+        {201, &INx2Vi2Session::StubReplyZeroed, "RegisterLayerBuffer"},
+        {202, &INx2Vi2Session::StubReplyZeroed, "UnregisterLayerBuffer"},
         {230, &INx2Vi2Session::StubReplyZeroed, "Unknown230"},
         {231, &INx2Vi2Session::StubReplyZeroed, "Unknown231"},
         {232, &INx2Vi2Session::StubReplyZeroed, "Unknown232"},
-        {251, &INx2Vi2Session::StubReplyZeroed, "Unknown251"},
-        {252, &INx2Vi2Session::StubReplyZeroed, "Unknown252"},
+        {251, &INx2Vi2Session::StubReplyZeroed, "AttachLayerEvent"},
+        {252, &INx2Vi2Session::StubReplyZeroed, "DetachLayerEvent"},
         {301, &INx2Vi2Session::StubReplyZeroed, "SetDisplayRefreshRateCapability"},
         {302, &INx2Vi2Session::StubReplyZeroed, "SetDisplayHdrOutputFormatCapability"},
-        {351, &INx2Vi2Session::StubReplyZeroed, "Unknown351"},
+        {351, &INx2Vi2Session::StubReplyZeroed, "CommitLayerState"},
         {352, &INx2Vi2Session::StubReplyZeroed, "SetLayerNextHdrAdjustableBezierMetadata"},
         {353, &INx2Vi2Session::StubReplyZeroed, "ClearLayerNextHdrAdjustableBezierMetadata"},
         {354, &INx2Vi2Session::QueryDisplayRefreshRate2, "QueryDisplayRefreshRate2"},
@@ -1026,18 +1026,36 @@ void INx2Vi2Session::CancelClientBuffer(HLERequestContext& ctx) {
                          static_cast<u32>(AvailableSlots >> 32), 0, 0, 0, 0});
 }
 
+bool INx2Vi2Session::ValidateDefaultDisplayName(HLERequestContext& ctx,
+                                              std::size_t word_offset) const {
+    const auto* packet = ctx.CommandBuffer();
+    const u64 name = u64{packet[word_offset]} | (u64{packet[word_offset + 1]} << 32);
+    if (Nx2Vi2Display::IsDefaultDisplayName(name)) {
+        return true;
+    }
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+    return false;
+}
+
 // nn::vi2::QueryDisplayRefreshRate(display name): u32 refresh rate in Hz, then a bool (a u64
 // in all). nn::vi::detail::DefaultDisplay::QueryRefreshRate takes only -1, 60 or 120 and fails
 // on anything else; Minecraft polls it and never draws while it fails. A one-word reply left
 // the bool to whatever the message buffer held.
 void INx2Vi2Session::QueryDisplayRefreshRate(HLERequestContext& ctx) {
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
+        return;
+    }
     TipcReplyWords(ctx, {60, 0});
 }
 
 // nn::vi2::QueryDisplayHdrPaperWhite(display name): u16 paper white in nits. The empty reply
 // left it to the message buffer's leftovers; answer the BT.2408 reference white.
 void INx2Vi2Session::QueryDisplayHdrPaperWhite(HLERequestContext& ctx) {
-    TipcReplyWords(ctx, {203});
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
+        return;
+    }
+    TipcReplyWords(ctx, {Nx2Vi2Display::DefaultHdrPaperWhiteNits});
 }
 
 // nn::vi2::QueryDisplayHdrStatus(display name): u64 HdrOutputFormat, u16 peak luminance.
@@ -1046,18 +1064,17 @@ void INx2Vi2Session::QueryDisplayHdrPaperWhite(HLERequestContext& ctx) {
 // words as the format; Kirby Air Riders re-queries whenever its HDR status event fires and
 // rebuilt its window images every few frames, which showed black. Report SDR output.
 void INx2Vi2Session::QueryDisplayHdrStatus(HLERequestContext& ctx) {
-    TipcReplyWords(ctx, {Nx2Vi2Display::HdrOutputFormatSdr, 0, 400});
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
+        return;
+    }
+    TipcReplyWords(ctx, Nx2Vi2Display::PackHdrStatusReply());
 }
 
 // nn::vi2::QueryDisplayModeCapability(display name): 7-word TIPC reply (result + three u64
 // bitflag sets: supported_refresh_rates with bit 63 = VRR, supported_hdr_formats with bit 1 =
 // SDR, extra).
 void INx2Vi2Session::QueryDisplayModeCapability(HLERequestContext& ctx) {
-    const auto* packet = ctx.CommandBuffer();
-    const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
-    if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
         return;
     }
     const auto words = Nx2Vi2Display::PackDisplayModeCapabilityWords(
@@ -1068,11 +1085,7 @@ void INx2Vi2Session::QueryDisplayModeCapability(HLERequestContext& ctx) {
 // nn::vi2::QueryDisplayPanelIdentifier(display name): 7-word TIPC reply (result + 24-byte
 // PanelIdentifier).
 void INx2Vi2Session::QueryDisplayPanelIdentifier(HLERequestContext& ctx) {
-    const auto* packet = ctx.CommandBuffer();
-    const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
-    if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
         return;
     }
     TipcReplyWords(ctx, {0, 0, 0, 0, 0, 0});
@@ -1082,11 +1095,7 @@ void INx2Vi2Session::QueryDisplayPanelIdentifier(HLERequestContext& ctx) {
 // 1 B-descriptor (w[2..4]) followed by u64 display_name at w[5..6]; replies with result + u8
 // count.
 void INx2Vi2Session::QueryAvailableRefreshRates(HLERequestContext& ctx) {
-    const auto* packet = ctx.CommandBuffer();
-    const u64 name = u64{packet[5]} | (u64{packet[6]} << 32);
-    if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+    if (!ValidateDefaultDisplayName(ctx, 5)) {
         return;
     }
     const auto& desc_b = ctx.BufferDescriptorB();
@@ -1106,11 +1115,7 @@ void INx2Vi2Session::QueryTimestampHistory(HLERequestContext& ctx) {
 }
 
 void INx2Vi2Session::QueryDisplayRefreshRate2(HLERequestContext& ctx) {
-    const auto* packet = ctx.CommandBuffer();
-    const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
-    if (!Nx2Vi2Display::IsDefaultDisplayName(name)) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.PushRaw<u32>(Result{ErrorModule::VI, 7}.raw);
+    if (!ValidateDefaultDisplayName(ctx, 2)) {
         return;
     }
     TipcReplyWords(ctx, {60, 0});
@@ -1153,8 +1158,9 @@ void INx2Vi2Session::GetBufferMaxResolution(HLERequestContext& ctx) {
 
 // Must be < 8; nn::vi::detail::LayerHistory creates 7 timestamp recorders per layer.
 void INx2Vi2Session::GetTimestampRecorderCount(HLERequestContext& ctx) {
-    LOG_WARNING(Service, "(STUBBED) nx2:vi2 TIPC 5, returning 7");
-    TipcReplyWords(ctx, {7});
+    LOG_WARNING(Service, "(STUBBED) nx2:vi2 TIPC 5, returning {}",
+                Nx2Vi2Display::MaxTimestampRecorderCount);
+    TipcReplyWords(ctx, {Nx2Vi2Display::MaxTimestampRecorderCount});
 }
 
 void INx2Vi2Session::ReturnEvent(HLERequestContext& ctx) {

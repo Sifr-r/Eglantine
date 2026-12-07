@@ -864,8 +864,20 @@ public:
     }
 
     void Stop() override {
-        std::lock_guard lifecycle_lock(m_lifecycle_mutex);
-        const bool was_running = m_state->running.exchange(false, std::memory_order_acq_rel);
+        bool was_running = false;
+        std::thread worker_to_join;
+        {
+            std::lock_guard lifecycle_lock(m_lifecycle_mutex);
+            was_running = m_state->running.exchange(false, std::memory_order_acq_rel);
+            worker_to_join = std::move(m_worker_thread);
+        }
+
+        StopWatcher();
+        m_state->queue_cv.notify_all();
+
+        if (worker_to_join.joinable()) {
+            worker_to_join.join();
+        }
 
         std::vector<PendingDevice> cancelled;
         {
@@ -874,13 +886,6 @@ public:
         }
         for (const auto& item : cancelled) {
             m_state->ReleaseAddress(item.bluetooth_addr);
-        }
-        m_state->queue_cv.notify_all();
-
-        StopWatcher();
-
-        if (m_worker_thread.joinable()) {
-            m_worker_thread.join();
         }
 
         if (was_running) {
@@ -1087,6 +1092,10 @@ private:
 
             {
                 std::lock_guard queue_lock(state->queue_mutex);
+                if (!state->running.load(std::memory_order_acquire)) {
+                    state->ReleaseAddress(bluetooth_addr);
+                    return;
+                }
                 state->pending_queue.push_back(PendingDevice{
                     .bluetooth_addr = bluetooth_addr,
                     .adv = *adv,

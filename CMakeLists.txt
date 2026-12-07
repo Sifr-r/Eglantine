@@ -405,7 +405,15 @@ endif()
 # Configure C++ standard
 # ===========================
 
-set(CMAKE_CXX_STANDARD 20)
+# Single source of truth for the project C++ standard. Bump this default (or pass
+# -DEGLANTINE_CXX_STANDARD=26 to test the next standard) instead of hardcoding
+# /std:c++* or cxx_std_* flags in subdirectories.
+set(EGLANTINE_CXX_STANDARD "23" CACHE STRING "C++ standard version for Eglantine (e.g. 23, 26)")
+set_property(CACHE EGLANTINE_CXX_STANDARD PROPERTY STRINGS 23 26)
+if (EGLANTINE_CXX_STANDARD LESS 23)
+    message(FATAL_ERROR "EGLANTINE_CXX_STANDARD must be at least 23 (got ${EGLANTINE_CXX_STANDARD})")
+endif()
+set(CMAKE_CXX_STANDARD ${EGLANTINE_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Output binaries to bin/

@@ -10,11 +10,12 @@ TranslateOutcome AmpereTranslator::TranslatePlop3(const Instruction& insn, u32 o
     const bool is_uniform = opcode == 0x89c;
     const u32 p0 = insn.Bits(81, 3);
     const u32 p1 = insn.Bits(84, 3);
-    const u32 lut0 = insn.Bits(16, 8);
-    const auto read_p = [&](u32 bits) -> IR::U1 { return ReadPred(bits, is_uniform); };
-    const IR::U1 a = read_p(insn.Bits(87, 4));
-    const IR::U1 b = read_p(insn.Bits(77, 4));
-    const IR::U1 c = read_p(insn.Bits(64, 4));
+    const u32 lut0 = insn.Bits(64, 3) | (insn.Bits(72, 5) << 3);
+    const u32 lut1 = insn.Bits(16, 8);
+    const bool c_uniform = is_uniform || insn.Bits(67, 1) != 0;
+    const IR::U1 a = ReadPred(insn.Bits(87, 4), is_uniform);
+    const IR::U1 b = ReadPred(insn.Bits(77, 4), is_uniform);
+    const IR::U1 c = ReadPred(insn.Bits(68, 4), c_uniform);
 
     auto eval_lut = [&](u32 lut) -> IR::U1 {
         IR::U1 acc = ir.Imm1(false);
@@ -33,9 +34,8 @@ TranslateOutcome AmpereTranslator::TranslatePlop3(const Instruction& insn, u32 o
     if (p0 < 7) {
         WritePred(p0, eval_lut(lut0), guard, is_uniform);
     }
-    if (p1 < 7) {
-        const u32 lut1 = insn.Bits(72, 5) | (insn.Bits(68, 3) << 5);
-        WritePred(p1, eval_lut(lut1), guard, is_uniform);
+    if (!is_uniform && p1 < 7) {
+        WritePred(p1, eval_lut(lut1), guard, false);
     }
     return {};
 }
@@ -48,7 +48,8 @@ TranslateOutcome AmpereTranslator::TranslateVote(const Instruction& insn, const 
         return Fail("unsupported VOTE mode");
     }
     const IR::U1 pred = ReadPred(insn.Bits(87, 4));
-    WriteReg(insn.Bits(16, 8), ir.SubgroupBallot(pred), guard, is_uniform);
+    WriteReg(is_uniform ? insn.Bits(16, 6) : insn.Bits(16, 8), ir.SubgroupBallot(pred), guard,
+             is_uniform);
     const u32 pout = insn.Bits(81, 3);
     if (pout < 7) {
         IR::U1 res;
@@ -193,10 +194,10 @@ TranslateOutcome AmpereTranslator::TranslateR2p(const Instruction& insn, u32,
 TranslateOutcome AmpereTranslator::TranslateUp2ur(const Instruction& insn, u32,
                                                   const GuardState& guard) {
     const u32 mask = insn.words[1];
-    if (insn.Bits(24, 8) != 63U || insn.words[2] != 0x08000000U || mask > 0x7fU) {
+    if (insn.Bits(24, 6) != 63U || insn.words[2] != 0x08000000U || mask > 0x7fU) {
         return Fail("unsupported UP2UR mode");
     }
-    const u32 dst_ur = insn.Bits(16, 8);
+    const u32 dst_ur = insn.Bits(16, 6);
     if (dst_ur >= 63U) {
         return {};
     }
@@ -217,16 +218,20 @@ TranslateOutcome AmpereTranslator::TranslateR2ur(const Instruction& insn, u32 op
     if (opcode == 0x3c2 && (insn.words[1] != 0 || insn.words[2] != 0x000e0000U)) {
         return Fail("unsupported R2UR mode");
     }
-    const u32 dst_ur = insn.Bits(16, 8);
+    const u32 dst_ur = insn.Bits(16, 6);
     if (dst_ur >= 63U) {
         return {};
     }
-    const IR::U32 ballot = ir.SubgroupBallot(ir.Imm1(true));
+    const IR::U1 active = guard.always_true ? ir.Imm1(true) : guard.cond;
+    const IR::U32 ballot = ir.SubgroupBallot(active);
     const IR::U32 lsb = ir.BitwiseAnd(ballot, ir.INeg(ballot));
     const IR::U32 first_lane = ir.FindUMsb(lsb);
     const IR::U32 val =
         ir.ShuffleIndex(ReadReg(insn.Bits(24, 8)), first_lane, ir.Imm32(31U), ir.Imm32(0U));
-    WriteReg(dst_ur, val, guard, true);
+    const GuardState write_guard =
+        guard.always_true ? guard
+                          : GuardState{.always_true = false, .cond = ir.VoteAny(guard.cond)};
+    WriteReg(dst_ur, val, write_guard, true);
     return {};
 }
 
@@ -256,7 +261,7 @@ TranslateOutcome AmpereTranslator::TranslateMatchAll(const Instruction& insn, u3
 
 TranslateOutcome AmpereTranslator::TranslateRedux(const Instruction& insn, u32,
                                                   const GuardState& guard) {
-    const u32 dst_ur = insn.Bits(16, 8);
+    const u32 dst_ur = insn.Bits(16, 6);
     const u32 mode = insn.words[2] & ~0x200U;
     const bool maximum = mode == 0x14000U;
     const bool minimum = mode == 0x10000U;

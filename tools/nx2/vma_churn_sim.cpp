@@ -5,7 +5,7 @@
 // uses) different block sizes, strategies and dedicated-allocation thresholds leave.
 //
 // build (header-only VMA from the CPM cache; run from the repository root):
-//   g++ -std=c++20 -O2 -w -I .cache/cpm/vulkanmemoryallocator/v3.3.0/include \
+//   g++ -std=c++23 -O2 -w -I .cache/cpm/vulkanmemoryallocator/v3.3.0/include \
 //       -o vma_churn_sim tools/nx2/vma_churn_sim.cpp
 // usage: ./vma_churn_sim [working set MiB (12000)] [eviction rounds (300)] [evicted share (0.10)]
 //
@@ -43,6 +43,10 @@ static u64 sample_size(std::mt19937_64& g) {
 }
 static double g_evict = 0.10; // fraction of the live bytes evicted per round
 static void run(const Cfg& c, u64 working_set, int churn_rounds, unsigned seed) {
+    if (churn_rounds <= 0) {
+        std::fprintf(stderr, "churn_rounds must be > 0\n");
+        return;
+    }
     std::mt19937_64 g(seed);
     std::vector<VmaVirtualBlock> blocks;
     std::vector<u64> used; // allocated bytes per block
@@ -64,7 +68,8 @@ static void run(const Cfg& c, u64 working_set, int churn_rounds, unsigned seed) 
                 used[i] += size; live.push_back({i, a, size, false}); live_bytes += size; return;
             }
         }
-        VmaVirtualBlockCreateInfo bi{}; bi.size = c.block; VmaVirtualBlock b; vmaCreateVirtualBlock(&bi, &b);
+        VmaVirtualBlockCreateInfo bi{}; bi.size = c.block; VmaVirtualBlock b = nullptr;
+        if (vmaCreateVirtualBlock(&bi, &b) != VK_SUCCESS || b == nullptr) { ++failures; return; }
         blocks.push_back(b); used.push_back(0);
         VmaVirtualAllocationCreateInfo ci{}; ci.size = size; ci.alignment = 65536; ci.flags = c.strategy;
         VmaVirtualAllocation a; VkDeviceSize off;
@@ -97,12 +102,16 @@ static void run(const Cfg& c, u64 working_set, int churn_rounds, unsigned seed) 
     u64 blocks_bytes = 0; for (size_t i = 0; i < blocks.size(); ++i) if (used[i]) blocks_bytes += c.block;
     std::printf("%-34s slack MiB p50 %6.0f  p90 %6.0f  max %6.0f   of blocks %6.0f MiB   dedicated %5.0f MiB (%zu live, %llu fails)  blocks %zu + dedicated %llu allocations; %llu dedicated allocs/round\n",
                 c.name, q(0.5), q(0.9), q(1.0), blocks_bytes / 1048576.0, dedicated_bytes / 1048576.0, live.size(), failures, (size_t)(blocks_bytes / c.block), dedicated_live, dedicated_allocs / std::max<u64>(rounds_done, 1));
+    for (VmaVirtualBlock b : blocks) {
+        vmaClearVirtualBlock(b);
+        vmaDestroyVirtualBlock(b);
+    }
 
 }
 int main(int argc, char** argv) {
     const u64 W = (argc > 1 ? std::atoll(argv[1]) : 12000) * 1048576ULL;
-    const int rounds = argc > 2 ? std::atoi(argv[2]) : 300;
-    if (argc > 3) g_evict = std::atof(argv[3]);
+    const int rounds = std::max(argc > 2 ? std::atoi(argv[2]) : 300, 1);
+    if (argc > 3) g_evict = std::clamp(std::atof(argv[3]), 0.0, 1.0);
     const u64 MiB = 1048576ULL, none = ~0ULL;
     Cfg cfgs[] = {
         {"64 MiB blocks, default (today)", 64 * MiB, 0, none},

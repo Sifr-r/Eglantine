@@ -53,6 +53,11 @@ struct KernelObject {
     std::uint32_t session_id = 0;
     std::uint32_t shared_mem_vaddr = 0;
     std::uint32_t shared_mem_size = 0;
+    struct SharedMemMapping {
+        std::uint32_t vaddr = 0;
+        std::uint32_t size = 0;
+    };
+    std::vector<SharedMemMapping> shared_mem_mappings;
     std::vector<std::uint8_t> shared_mem_storage;
 };
 
@@ -92,7 +97,7 @@ public:
 
     [[nodiscard]] KernelObject* GetObject(KernelHandle handle);
     [[nodiscard]] const KernelObject* GetObject(KernelHandle handle) const;
-    [[nodiscard]] ResultCode CloseHandle(KernelHandle handle);
+    [[nodiscard]] ResultCode CloseHandle(KernelHandle handle, MemorySystem* memory = nullptr);
     [[nodiscard]] ResultCode SignalEvent(KernelHandle handle);
     [[nodiscard]] ResultCode ClearEvent(KernelHandle handle);
 

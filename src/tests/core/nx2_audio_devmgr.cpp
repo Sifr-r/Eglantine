@@ -53,3 +53,33 @@ TEST_CASE("NX2 audio devmgr policy distinguishes output and input functionalitie
                                           Policy::DefaultVirtualInputName)
             .has_value());
 }
+
+TEST_CASE("NX2 audio devmgr policy validates StreamFormat and defaults",
+          "[core][nx2_audio_devmgr]") {
+    REQUIRE(Policy::IsValidStreamFormat(Policy::DefaultOutputStreamFormat));
+    REQUIRE(Policy::IsValidStreamFormat(Policy::DefaultInputStreamFormat));
+    REQUIRE(Policy::IsValidStreamFormat({.sample_type = 5, .channels = 6, .sample_rate = 44100}));
+    REQUIRE(Policy::IsValidStreamFormat({.sample_type = 3, .channels = 1, .sample_rate = 16000}));
+    REQUIRE(Policy::IsValidStreamFormat({.sample_type = 4, .channels = 2, .sample_rate = 32000}));
+
+    REQUIRE_FALSE(
+        Policy::IsValidStreamFormat({.sample_type = 1, .channels = 2, .sample_rate = 48000}));
+    REQUIRE_FALSE(
+        Policy::IsValidStreamFormat({.sample_type = 6, .channels = 2, .sample_rate = 48000}));
+    REQUIRE_FALSE(
+        Policy::IsValidStreamFormat({.sample_type = 2, .channels = 3, .sample_rate = 48000}));
+    REQUIRE_FALSE(
+        Policy::IsValidStreamFormat({.sample_type = 2, .channels = 2, .sample_rate = 96000}));
+
+    const auto out_fmt = Policy::DefaultStreamFormat(Policy::FunctionalityOutput);
+    REQUIRE(out_fmt.has_value());
+    REQUIRE(out_fmt->channels == 2);
+    const auto in_fmt = Policy::DefaultStreamFormat(Policy::FunctionalityInput);
+    REQUIRE(in_fmt.has_value());
+    REQUIRE(in_fmt->channels == 1);
+    REQUIRE_FALSE(Policy::DefaultStreamFormat(99).has_value());
+
+    REQUIRE(Policy::DefaultVirtualDeviceChannels(Policy::FunctionalityOutput) == 2);
+    REQUIRE(Policy::DefaultVirtualDeviceChannels(Policy::FunctionalityInput) == 1);
+    REQUIRE(Policy::DefaultVirtualDeviceChannels(99) == 0);
+}

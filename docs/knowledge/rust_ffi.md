@@ -27,13 +27,13 @@ Retire a duplicate only after identical outputs, failure behavior, and acceptabl
 
 ## Nintendo DS and Nintendo 3DS
 
-First-party native C++20 cores live in `src/emulation/ds/` (`ds_core`, namespace `Emulation::Ds`) and `src/emulation/ctr/` (`ctr_core`, namespace `Emulation::Ctr`), both modeled on Citra's core architecture and powered by Eglantine's in-tree `dynarmic::dynarmic` A32 JIT:
+First-party native C++23 cores live in `src/emulation/ds/` (`ds_core`, namespace `Emulation::Ds`) and `src/emulation/ctr/` (`ctr_core`, namespace `Emulation::Ctr`), both modeled on Citra's core architecture and powered by Eglantine's in-tree `dynarmic::dynarmic` A32 JIT:
 
 - **`ds_core` (`src/emulation/ds/`):** Dual `Dynarmic::A32::Jit` CPUs (`ARM946E-S` v5TE with CP15 TCM/cache control and `ARM7TDMI` v4T), unified ARM7-tick `Timing` scheduler, NDS cartridge header/CRC16/direct-boot & Gamecard `ROMCTRL` model, dual-bus `MemoryBus` (4 MiB Main RAM, `WRAMCNT` Shared WRAM, ARM7 WRAM, ITCM/DTCM, HLE BIOS SWIs), hardware `IPCSYNC`/`IPCFIFO`, 4-channel timers/DMA per CPU, ARM9 `DIV`/`SQRT` accelerators, and dual-engine 2D `Ppu` (VRAM Banks A–I, Mode 0/1/2, Text/Affine/Extended BGs, OAM sprites, `POWCNT1` screen swap).
 - **`ctr_core` (`src/emulation/ctr/`):** Citra-guided `CoreTiming` event scheduler, 4 KiB page-table `MemorySystem` (VRAM, ConfigMem, SharedPage, TLS, physical-to-virtual translation), `Dynarmic::A32::Jit` ARM11 MPCore (`ArchVersion::v6K`) with `ARM11_CP15` (`TPIDRURO` TLS, `CPUID`/`MPIDR`, barriers), 3DSX loader with full absolute & relative relocation tables plus unencrypted NCSD/NCCH ExHeader & BLZ `.code` decompression, Horizon HLE `KernelSystem` (HandleTable, `ControlMemory`, `QueryMemory`, sync objects, `ConnectToPort`, `SendSyncRequest`, `GetSystemTick`, `OutputDebugString`, `ExitProcess`), HLE `ServiceManager` (`srv:`, `gsp::Gpu`, `hid:USER`, `apt:U`, `cfg:u`, `dsp::DSP`, `fs:USER`), and `VideoCore` (PICA200 command lists, GSP `MemoryFill`/`DisplayTransfer`/`TextureCopy`, 90°-rotated top/bottom RGBA8888 presentation).
 - Verify C++ cores with `./build/bin/tests "[ds-core],[ctr-core]"`.
 
-DS and 3DS cores live in native C++20 (`src/emulation/ds` and `src/emulation/ctr`); frontend worker integration and playable title milestones build on top of them.
+DS and 3DS cores live in native C++23 (`src/emulation/ds` and `src/emulation/ctr`); frontend worker integration and playable title milestones build on top of them.
 
 ## ISPC Kernels & Runtime Switches
 

@@ -23,8 +23,8 @@ public:
     Stream(const Stream&) = delete;
     Stream& operator=(const Stream&) = delete;
 
-    Stream(Stream&&) = default;
-    Stream& operator=(Stream&&) = default;
+    Stream(Stream&&) noexcept = default;
+    Stream& operator=(Stream&&) noexcept = default;
 
     /// Reposition bitstream "cursor" to the specified offset from origin
     void Seek(s32 offset, SeekOrigin origin);
@@ -35,15 +35,15 @@ public:
     /// Writes byte at current position
     void WriteByte(u8 byte);
 
-    [[nodiscard]] std::size_t GetPosition() const {
+    [[nodiscard]] std::size_t GetPosition() const noexcept {
         return position;
     }
 
-    [[nodiscard]] std::vector<u8>& GetBuffer() {
+    [[nodiscard]] std::vector<u8>& GetBuffer() noexcept {
         return buffer;
     }
 
-    [[nodiscard]] const std::vector<u8>& GetBuffer() const {
+    [[nodiscard]] const std::vector<u8>& GetBuffer() const noexcept {
         return buffer;
     }
 

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -72,22 +73,37 @@ TEST_CASE("Uniform stream reuse preserves data through mutation and session rese
     using VideoCommon::BindSmallUniformReusing;
     Memory memory;
     Runtime runtime;
-    VideoCommon::ResetUniformStreamReuse<Runtime>();
+#ifdef EGLANTINE_CORE_NX2
+    auto reuse = std::make_unique<VideoCommon::UniformStreamReuse<Runtime::StreamUniformRef>>();
+    auto reset_reuse = [&] { reuse->Reset(); };
+    auto bind_uniform = [&](size_t stage, u32 slot, u64 address, u32 size) {
+        return BindSmallUniformReusing(*reuse, runtime, memory, stage, slot, slot, address, size);
+    };
+    auto bind_compute_uniform = [&](u32 slot, u64 address, u32 size) {
+        return BindSmallComputeUniformReusing(*reuse, runtime, memory, slot, slot, address, size);
+    };
+#else
+    auto reset_reuse = [] { VideoCommon::ResetUniformStreamReuse<Runtime>(); };
+    auto bind_uniform = [&](size_t stage, u32 slot, u64 address, u32 size) {
+        return BindSmallUniformReusing(runtime, memory, stage, slot, slot, address, size);
+    };
+    auto bind_compute_uniform = [&](u32 slot, u64 address, u32 size) {
+        return BindSmallComputeUniformReusing(runtime, memory, slot, slot, address, size);
+    };
+#endif
+    reset_reuse();
     auto bind = [&](size_t stage, u32 slot, u64 address, u32 size) {
-        Check(BindSmallUniformReusing(runtime, memory, stage, slot, slot, address, size),
-              "valid small uniform rejected");
+        Check(bind_uniform(stage, slot, address, size), "valid small uniform rejected");
         CheckBound(runtime, memory, address, size);
     };
     bind(0, 0, 0, 64);
     bind(0, 0, 0, 64);
     Check(runtime.allocations.size() == 1, "identical bytes were copied twice");
-    Check(BindSmallComputeUniformReusing(runtime, memory, 0, 0, 0, 64),
-          "valid compute uniform rejected");
+    Check(bind_compute_uniform(0, 0, 64), "valid compute uniform rejected");
     Check(runtime.allocations.size() == 2, "compute slot shared graphics allocation");
-    Check(BindSmallComputeUniformReusing(runtime, memory, 0, 0, 0, 64),
-          "valid compute uniform rejected on repeat");
+    Check(bind_compute_uniform(0, 0, 64), "valid compute uniform rejected on repeat");
     Check(runtime.allocations.size() == 2, "identical compute bytes were copied twice");
-    VideoCommon::ResetUniformStreamReuse<Runtime>();
+    reset_reuse();
     runtime.allocations.clear();
     bind(0, 0, 0, 64);
     bind(0, 0, 0, 64);
@@ -101,14 +117,14 @@ TEST_CASE("Uniform stream reuse preserves data through mutation and session rese
     runtime.NextTick();
     bind(0, 0, 0, 64);
     Check(runtime.allocations.size() == 1, "a new command buffer reused an old allocation");
-    VideoCommon::ResetUniformStreamReuse<Runtime>();
+    reset_reuse();
     bind(0, 0, 0, 64);
     Check(runtime.allocations.size() == 2, "session reset retained an old allocation");
     bind(4, 17, 0, 4096);
     const auto before = runtime.allocations.size();
     for (auto [stage, slot, size] :
          {std::array<u32, 3>{5, 0, 64}, {0, 18, 64}, {0, 0, 0}, {0, 0, 4097}}) {
-        Check(!BindSmallUniformReusing(runtime, memory, stage, slot, slot, 0, size),
+        Check(!bind_uniform(stage, slot, 0, size),
               "invalid uniform range did not use the fallback");
     }
     Check(runtime.allocations.size() == before, "fallback allocated stream memory");
@@ -119,7 +135,7 @@ TEST_CASE("Uniform stream reuse preserves data through mutation and session rese
         if (index % 37 == 0)
             runtime.NextTick();
         if (index % 503 == 0)
-            VideoCommon::ResetUniformStreamReuse<Runtime>();
+            reset_reuse();
         const u32 size = 1 + random % 4096;
         const u64 address = (random >> 12) % (memory.bytes.size() - 4096);
         if (index % 3 == 0)

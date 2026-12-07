@@ -9,9 +9,12 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <catch2/catch_test_macros.hpp>
+#include "common/alignment.h"
 #include "common/bit_field.h"
+#include "common/bit_util.h"
 
 TEST_CASE("BitField", "[common]") {
     enum class TestEnum : u32 {
@@ -92,4 +95,70 @@ TEST_CASE("BitField", "[common]") {
                        0b00111111,
                        0b11000111,
                    }});
+}
+
+TEST_CASE("BitUtil", "[common]") {
+    static_assert(Common::BitSize<u8>() == 8);
+    static_assert(Common::BitSize<u16>() == 16);
+    static_assert(Common::BitSize<u32>() == 32);
+    static_assert(Common::BitSize<u64>() == 64);
+
+    static_assert(Common::MostSignificantBit(u32{0}) == 0U);
+    static_assert(Common::MostSignificantBit(u32{1}) == 0U);
+    static_assert(Common::MostSignificantBit(u32{0x8000'0000U}) == 31U);
+    static_assert(Common::MostSignificantBit(u64{1ULL << 63}) == 63U);
+
+    static_assert(Common::Log2Floor(u32{0}) == 0U);
+    static_assert(Common::Log2Floor(u32{1}) == 0U);
+    static_assert(Common::Log2Floor(u32{8}) == 3U);
+    static_assert(Common::Log2Floor(u32{15}) == 3U);
+    static_assert(Common::Log2Floor(u64{1ULL << 40}) == 40ULL);
+
+    static_assert(Common::Log2Ceil(u32{0}) == 0U);
+    static_assert(Common::Log2Ceil(u32{1}) == 0U);
+    static_assert(Common::Log2Ceil(u32{2}) == 1U);
+    static_assert(Common::Log2Ceil(u32{3}) == 2U);
+    static_assert(Common::Log2Ceil(u32{4}) == 2U);
+    static_assert(Common::Log2Ceil(u32{5}) == 3U);
+    static_assert(Common::Log2Ceil((std::numeric_limits<u64>::max)()) == 64ULL);
+
+    static_assert(Common::NextPow2(u8{0}) == u8{1});
+    static_assert(Common::NextPow2(u8{1}) == u8{1});
+    static_assert(Common::NextPow2(u8{2}) == u8{2});
+    static_assert(Common::NextPow2(u8{3}) == u8{4});
+    static_assert(Common::NextPow2(u8{128}) == u8{128});
+    static_assert(Common::NextPow2(u8{129}) == u8{0});
+    static_assert(Common::NextPow2(u32{0}) == 1U);
+    static_assert(Common::NextPow2(u32{1}) == 1U);
+    static_assert(Common::NextPow2(u32{5}) == 8U);
+    static_assert(Common::NextPow2(u64{0}) == 1ULL);
+    static_assert(Common::NextPow2(u64{1}) == 1ULL);
+    static_assert(Common::NextPow2(u64{1ULL << 63}) == (1ULL << 63));
+    static_assert(Common::NextPow2(u64{(1ULL << 63) + 1ULL}) == 0ULL);
+    static_assert(Common::NextPow2(s8{64}) == s8{64});
+    static_assert(Common::NextPow2(s8{65}) == s8{0});
+    static_assert(Common::NextPow2(s32{0x4000'0000}) == s32{0x4000'0000});
+    static_assert(Common::NextPow2(s32{0x4000'0001}) == s32{0});
+
+    static_assert(Common::Bit<0>(u32{1}));
+    static_assert(!Common::Bit<1>(u32{1}));
+    static_assert(Common::Bit<63>(u64{1ULL << 63}));
+
+    static_assert(!Common::IsPowerOfTwo(0));
+    static_assert(Common::IsPowerOfTwo(1));
+    static_assert(Common::IsPowerOfTwo(64));
+    static_assert(!Common::IsPowerOfTwo(63));
+    static_assert(!Common::IsPowerOfTwo(-4));
+    static_assert(Common::FloorPowerOfTwo(u32{0}) == 0U);
+    static_assert(Common::FloorPowerOfTwo(u32{1}) == 1U);
+    static_assert(Common::FloorPowerOfTwo(u32{15}) == 8U);
+
+    REQUIRE(Common::NextPow2(u64{0}) == 1ULL);
+    REQUIRE(Common::NextPow2(u64{1}) == 1ULL);
+    REQUIRE(Common::NextPow2(u64{0x100000001ULL}) == 0x200000000ULL);
+    REQUIRE(Common::Log2Ceil(u64{0}) == 0ULL);
+    REQUIRE(Common::Log2Ceil(u64{1}) == 0ULL);
+    REQUIRE(Common::Log2Ceil(u64{0x100000001ULL}) == 33ULL);
+    REQUIRE(Common::MostSignificantBit(u64{0}) == 0U);
+    REQUIRE(Common::MostSignificantBit(u64{1ULL << 47}) == 47U);
 }

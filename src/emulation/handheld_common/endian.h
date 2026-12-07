@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <type_traits>
 
@@ -13,48 +15,70 @@ namespace Emulation::Handheld {
 template <typename T>
 [[nodiscard]] constexpr T ReadLe(const std::uint8_t* data) noexcept {
     static_assert(std::is_unsigned_v<T> && (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8));
-    if constexpr (sizeof(T) == 1) {
-        return static_cast<T>(data[0]);
-    } else if constexpr (sizeof(T) == 2) {
-        return static_cast<T>(static_cast<std::uint16_t>(data[0]) |
-                              (static_cast<std::uint16_t>(data[1]) << 8u));
-    } else if constexpr (sizeof(T) == 4) {
-        return static_cast<T>(static_cast<std::uint32_t>(data[0]) |
-                              (static_cast<std::uint32_t>(data[1]) << 8u) |
-                              (static_cast<std::uint32_t>(data[2]) << 16u) |
-                              (static_cast<std::uint32_t>(data[3]) << 24u));
+    if consteval {
+        if constexpr (sizeof(T) == 1) {
+            return static_cast<T>(data[0]);
+        } else if constexpr (sizeof(T) == 2) {
+            return static_cast<T>(static_cast<std::uint16_t>(data[0]) |
+                                  (static_cast<std::uint16_t>(data[1]) << 8u));
+        } else if constexpr (sizeof(T) == 4) {
+            return static_cast<T>(static_cast<std::uint32_t>(data[0]) |
+                                  (static_cast<std::uint32_t>(data[1]) << 8u) |
+                                  (static_cast<std::uint32_t>(data[2]) << 16u) |
+                                  (static_cast<std::uint32_t>(data[3]) << 24u));
+        } else {
+            return static_cast<T>(static_cast<std::uint64_t>(ReadLe<std::uint32_t>(data)) |
+                                  (static_cast<std::uint64_t>(ReadLe<std::uint32_t>(data + 4)) << 32u));
+        }
     } else {
-        return static_cast<T>(static_cast<std::uint64_t>(ReadLe<std::uint32_t>(data)) |
-                              (static_cast<std::uint64_t>(ReadLe<std::uint32_t>(data + 4)) << 32u));
+        T value{};
+        std::memcpy(&value, data, sizeof(T));
+        if constexpr (sizeof(T) > 1 && std::endian::native == std::endian::big) {
+            value = std::byteswap(value);
+        }
+        return value;
     }
 }
 
 template <typename T>
 [[nodiscard]] constexpr T ReadLe(std::span<const std::uint8_t> data, std::size_t offset = 0u) noexcept {
+    if (offset > data.size() || (data.size() - offset) < sizeof(T)) {
+        return T{0};
+    }
     return ReadLe<T>(data.data() + offset);
 }
 
 template <typename T>
 constexpr void WriteLe(std::uint8_t* data, T value) noexcept {
     static_assert(std::is_unsigned_v<T> && (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8));
-    if constexpr (sizeof(T) == 1) {
-        data[0] = static_cast<std::uint8_t>(value);
-    } else if constexpr (sizeof(T) == 2) {
-        data[0] = static_cast<std::uint8_t>(value & 0xFFu);
-        data[1] = static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
-    } else if constexpr (sizeof(T) == 4) {
-        data[0] = static_cast<std::uint8_t>(value & 0xFFu);
-        data[1] = static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
-        data[2] = static_cast<std::uint8_t>((value >> 16u) & 0xFFu);
-        data[3] = static_cast<std::uint8_t>((value >> 24u) & 0xFFu);
+    if consteval {
+        if constexpr (sizeof(T) == 1) {
+            data[0] = static_cast<std::uint8_t>(value);
+        } else if constexpr (sizeof(T) == 2) {
+            data[0] = static_cast<std::uint8_t>(value & 0xFFu);
+            data[1] = static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
+        } else if constexpr (sizeof(T) == 4) {
+            data[0] = static_cast<std::uint8_t>(value & 0xFFu);
+            data[1] = static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
+            data[2] = static_cast<std::uint8_t>((value >> 16u) & 0xFFu);
+            data[3] = static_cast<std::uint8_t>((value >> 24u) & 0xFFu);
+        } else {
+            WriteLe<std::uint32_t>(data, static_cast<std::uint32_t>(value & 0xFFFF'FFFFu));
+            WriteLe<std::uint32_t>(data + 4, static_cast<std::uint32_t>(value >> 32u));
+        }
     } else {
-        WriteLe<std::uint32_t>(data, static_cast<std::uint32_t>(value & 0xFFFF'FFFFu));
-        WriteLe<std::uint32_t>(data + 4, static_cast<std::uint32_t>(value >> 32u));
+        if constexpr (sizeof(T) > 1 && std::endian::native == std::endian::big) {
+            value = std::byteswap(value);
+        }
+        std::memcpy(data, &value, sizeof(T));
     }
 }
 
 template <typename T>
 constexpr void WriteLe(std::span<std::uint8_t> data, std::size_t offset, T value) noexcept {
+    if (offset > data.size() || (data.size() - offset) < sizeof(T)) {
+        return;
+    }
     WriteLe<T>(data.data() + offset, value);
 }
 

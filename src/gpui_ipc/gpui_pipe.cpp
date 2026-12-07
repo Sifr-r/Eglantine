@@ -7,6 +7,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <limits>
 
 #ifdef _WIN32
 #include <io.h>
@@ -64,10 +65,16 @@ struct PipeTransport::Impl {
     }
 
     bool Write(std::string_view message) const {
-        DWORD written{};
-        return WriteFile(output, message.data(), static_cast<DWORD>(message.size()), &written,
-                         nullptr) &&
-               written == message.size();
+        while (!message.empty()) {
+            const DWORD chunk = static_cast<DWORD>(
+                (std::min<std::size_t>)(message.size(), (std::numeric_limits<DWORD>::max)()));
+            DWORD written{};
+            if (!WriteFile(output, message.data(), chunk, &written, nullptr) || written == 0) {
+                return false;
+            }
+            message.remove_prefix(written);
+        }
+        return true;
     }
 #else
     int output{-1};
@@ -153,17 +160,22 @@ PollStatus PipeTransport::PollLines(const std::function<void(std::string_view)>&
         if (received == 0) {
             return PollStatus::Ok;
         }
-        if (pending_.size() + received > MaxLine) {
-            return PollStatus::FrameTooLarge;
-        }
         pending_.append(chunk.data(), received);
         std::size_t newline = std::string::npos;
         while ((newline = pending_.find('\n')) != std::string::npos) {
+            if (newline > MaxLine) {
+                pending_.clear();
+                return PollStatus::FrameTooLarge;
+            }
             const std::string line = pending_.substr(0, newline);
             pending_.erase(0, newline + 1);
             if (!line.empty()) {
                 on_line(line);
             }
+        }
+        if (pending_.size() > MaxLine) {
+            pending_.clear();
+            return PollStatus::FrameTooLarge;
         }
     }
 }

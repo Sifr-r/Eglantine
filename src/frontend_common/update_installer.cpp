@@ -475,11 +475,24 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
     std::set<fs::path> new_files;
     for (fs::recursive_directory_iterator it{staging, ec}, end; !ec && it != end;
          it.increment(ec)) {
-        if (!it->is_regular_file(ec)) {
+        std::error_code entry_ec;
+        if (it->is_symlink(entry_ec)) {
+            ec = std::make_error_code(std::errc::invalid_argument);
+            return false;
+        }
+        if (entry_ec) {
+            ec = entry_ec;
+            return false;
+        }
+        if (!it->is_regular_file(entry_ec) || entry_ec) {
             continue;
         }
-        const auto relative = fs::relative(it->path(), staging, ec);
-        if (!ec && !IsProtected(relative) && relative != fs::path{ManifestName}) {
+        const auto relative = fs::relative(it->path(), staging, entry_ec);
+        if (entry_ec) {
+            ec = entry_ec;
+            return false;
+        }
+        if (!IsProtected(relative) && relative != fs::path{ManifestName}) {
             new_files.insert(relative);
         }
     }
@@ -547,23 +560,28 @@ bool Install(const fs::path& staging, const fs::path& install_dir, std::error_co
             if (!IsAscii(name) || name.native().front() == '.' || IsProtected(name)) {
                 continue;
             }
-            if (entry->is_regular_file(ec)) {
+            std::error_code entry_ec;
+            if (entry->is_regular_file(entry_ec)) {
                 stream << name.generic_string() << '\n';
                 continue;
             }
-            if (!shipped_folders.contains(name)) {
+            if (entry_ec || !shipped_folders.contains(name)) {
                 continue;
             }
-            for (fs::recursive_directory_iterator it{entry->path(), ec}, it_end;
-                 !ec && it != it_end; it.increment(ec)) {
+            for (fs::recursive_directory_iterator it{entry->path(), entry_ec}, it_end;
+                 !entry_ec && it != it_end; it.increment(entry_ec)) {
                 const auto relative = it->path().lexically_relative(install_dir);
-                if (it->is_regular_file(ec) && IsAscii(relative)) {
+                std::error_code file_ec;
+                if (it->is_regular_file(file_ec) && !file_ec && IsAscii(relative)) {
                     stream << relative.generic_string() << '\n';
                 }
             }
         }
-        if (ec || !stream.good()) {
-            fs::remove_all(pending_backup, ec);
+        const bool write_ok = !ec && stream.good();
+        stream.close();
+        if (!write_ok) {
+            std::error_code remove_ec;
+            fs::remove_all(pending_backup, remove_ec);
             ec = std::make_error_code(std::errc::io_error);
             return false;
         }

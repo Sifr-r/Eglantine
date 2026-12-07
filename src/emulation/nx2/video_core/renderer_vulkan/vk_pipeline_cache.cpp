@@ -1445,7 +1445,21 @@ PipelineCache::~PipelineCache() {
         }
         translated_graphics.clear();
     }
+    {
+        // Kept until retired_compute_pipelines goes, after the driver compile workers they may be
+        // queued on.
+        std::scoped_lock lock{translated_compute_mutex};
+        for (auto& translated : translated_compute) {
+            if (translated.entry.pipeline) {
+                retired_compute_pipelines.emplace_back(0, std::move(translated.entry.pipeline));
+            }
+        }
+        translated_compute.clear();
+    }
     StopBackgroundPipelines();
+    disk_replay_workers.ClearRequests();
+    disk_replay_workers.WaitForRequests();
+    serialization_thread.WaitForRequests();
     SaveUsedPipelines();
     if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
         if (!device.CanReadPipelineCacheDuringBuilds()) {

@@ -325,8 +325,14 @@ void HleSwi(std::uint8_t comment, CpuRegs& regs, Bus& bus) {
             const auto pb = static_cast<std::int16_t>(std::llround(-static_cast<double>(sx) * sin_a));
             const auto pc = static_cast<std::int16_t>(std::llround(static_cast<double>(sy) * sin_a));
             const auto pd = static_cast<std::int16_t>(std::llround(static_cast<double>(sy) * cos_a));
-            const std::int32_t rx = cx - (static_cast<std::int32_t>(pa) * dx + static_cast<std::int32_t>(pb) * dy);
-            const std::int32_t ry = cy - (static_cast<std::int32_t>(pc) * dx + static_cast<std::int32_t>(pd) * dy);
+            const std::int64_t rx64 =
+                static_cast<std::int64_t>(cx) -
+                (static_cast<std::int64_t>(pa) * dx + static_cast<std::int64_t>(pb) * dy);
+            const std::int64_t ry64 =
+                static_cast<std::int64_t>(cy) -
+                (static_cast<std::int64_t>(pc) * dx + static_cast<std::int64_t>(pd) * dy);
+            const auto rx = static_cast<std::int32_t>(rx64);
+            const auto ry = static_cast<std::int32_t>(ry64);
 
             bus.WriteU16(dst, static_cast<std::uint16_t>(pa));
             bus.WriteU16(dst + 2u, static_cast<std::uint16_t>(pb));
@@ -395,8 +401,16 @@ void HleSwi(std::uint8_t comment, CpuRegs& regs, Bus& bus) {
         const auto mk = static_cast<std::int32_t>(regs.r[1]);
         const std::uint32_t fp = regs.r[2];
         const std::uint32_t base = bus.ReadU32(wave + 4u);
-        const double exp = (static_cast<double>(mk - 69) + static_cast<double>(fp) / 256.0) / 12.0;
-        regs.r[0] = static_cast<std::uint32_t>(static_cast<double>(base) * std::pow(2.0, exp));
+        const double exp =
+            (static_cast<double>(mk) - 69.0 + static_cast<double>(fp) / 256.0) / 12.0;
+        const double freq = static_cast<double>(base) * std::pow(2.0, exp);
+        if (!std::isfinite(freq) || freq <= 0.0) {
+            regs.r[0] = (freq > 0.0) ? (std::numeric_limits<std::uint32_t>::max)() : 0u;
+        } else {
+            const double clamped = std::clamp(
+                freq, 0.0, static_cast<double>((std::numeric_limits<std::uint32_t>::max)()));
+            regs.r[0] = static_cast<std::uint32_t>(clamped);
+        }
         break;
     }
     default:

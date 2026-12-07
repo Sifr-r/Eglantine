@@ -614,7 +614,7 @@ public:
             }
         }
 
-        std::scoped_lock lock{command_mutex, intr_out_mutex, bulk_in_mutex};
+        std::scoped_lock lock{command_mutex, intr_out_mutex, intr_in_mutex, bulk_in_mutex};
         if (handle != nullptr) {
             if (claimed_iface_0) {
                 libusb_release_interface(handle, 0);
@@ -668,6 +668,10 @@ private:
             int res = LIBUSB_ERROR_OTHER;
 
             if (use_interrupt) {
+                std::scoped_lock intr_in_lk{intr_in_mutex};
+                if (!connected.load() || handle == nullptr) {
+                    break;
+                }
                 res = libusb_interrupt_transfer(handle, in_endpoint, buffer.data(),
                                                 static_cast<int>(buffer.size()), &transferred,
                                                 InputReadTimeoutMs);
@@ -753,6 +757,7 @@ private:
     std::atomic<bool> disconnect_notified{false};
     std::mutex command_mutex;
     std::mutex intr_out_mutex;
+    std::mutex intr_in_mutex;
     std::mutex bulk_in_mutex;
     std::mutex callback_mutex;
     std::mutex reader_mutex;

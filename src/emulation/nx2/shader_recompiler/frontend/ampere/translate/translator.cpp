@@ -5,6 +5,57 @@
 
 namespace Shader::Ampere::Translate {
 
+namespace {
+
+
+bool IsUniformPredicatedOpcode(u32 opcode) noexcept {
+    switch (opcode) {
+    case 0x282:
+    case 0x882:
+    case 0xa82:
+    case 0xc82: // UMOV
+    case 0x2bd: // UFLO
+    case 0x2be: // UBREV
+    case 0x2bf: // UPOPC
+    case 0x287:
+    case 0x887:
+    case 0xa87: // USEL
+    case 0x9c3: // US2R
+    case 0xab9:
+    case 0xabb: // ULDC
+    case 0x290:
+    case 0x890:
+    case 0xa90: // UIADD3
+    case 0x2a4:
+    case 0x4a4:
+    case 0x8a4:
+    case 0xaa4:
+    case 0x2a5:
+    case 0x8a5: // UIMAD
+    case 0x291:
+    case 0x891:
+    case 0xa91: // ULEA
+    case 0x292:
+    case 0x892:
+    case 0xa92: // ULOP3
+    case 0x299:
+    case 0x499:
+    case 0x899:
+    case 0xa99: // USHF
+    case 0x28c:
+    case 0x88c:
+    case 0xa8c: // UISETP
+    case 0x89c: // UPLOP3
+    case 0x896: // UPRMT
+    case 0x883: // UP2UR
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
 u32 AmpereTranslator::RemapCbufBank(u32 bank) noexcept {
     return bank == 24 ? 17U : bank;
 }
@@ -38,7 +89,8 @@ IR::U1 AmpereTranslator::ReadGuard(u32 pred_bits) const {
     return ReadPred(pred_bits);
 }
 
-AmpereTranslator::GuardState AmpereTranslator::DecodeGuard(const Instruction& insn) const {
+AmpereTranslator::GuardState AmpereTranslator::DecodeGuard(const Instruction& insn,
+                                                             bool uniform) const {
     const u32 bits = insn.Bits(12, 4);
     if (bits == 7) {
         return {.always_true = true};
@@ -46,7 +98,7 @@ AmpereTranslator::GuardState AmpereTranslator::DecodeGuard(const Instruction& in
     if (bits == 15) {
         return {.always_true = false, .always_false = true};
     }
-    return {.always_true = false, .always_false = false, .cond = ReadPred(bits)};
+    return {.always_true = false, .always_false = false, .cond = ReadPred(bits, uniform)};
 }
 
 IR::U32 AmpereTranslator::ReadReg(u32 reg, bool uniform) const {
@@ -118,9 +170,6 @@ IR::U32 AmpereTranslator::ReadPackedSrc(const Instruction& insn, u32 bit_offset)
     if (sel == 255) {
         return ir.Imm32(0U);
     }
-    if (insn.Bits(91, 1) != 0 && bit_offset == 64 && sel < 63) {
-        return ReadReg(sel, true);
-    }
     return ReadReg(sel);
 }
 
@@ -131,7 +180,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
     bool abs_bit = false;
     bool neg_bit = false;
     if (which == 0) {
-        raw = ReadReg(insn.Bits(24, 8), uniform_op);
+        raw = ReadReg(insn.Bits(24, uniform_op ? 6U : 8U), uniform_op);
         if (is_float) {
             abs_bit = insn.Bits(73, 1) != 0;
             neg_bit = insn.Bits(72, 1) != 0;
@@ -151,7 +200,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
                     neg_bit = insn.Bits(63, 1) != 0;
                 }
             } else {
-                raw = ReadReg(insn.Bits(32, 8), true);
+                raw = ReadReg(insn.Bits(32, 6), true);
                 if (is_float) {
                     abs_bit = insn.Bits(62, 1) != 0;
                     neg_bit = insn.Bits(63, 1) != 0;
@@ -159,7 +208,7 @@ IR::U32 AmpereTranslator::ReadAluOperand(const Instruction& insn, u32 which, boo
             }
         } else {
             const bool upper = (which == 1) ? (form == 2 || form == 3 || form == 7) : true;
-            const u32 reg = insn.Bits(upper ? 64 : 32, 8);
+            const u32 reg = insn.Bits(upper ? 64 : 32, uniform_op ? 6U : 8U);
             raw = ReadReg(reg, uniform_op);
             if (is_float) {
                 abs_bit = insn.Bits(upper ? 74 : 62, 1) != 0;
@@ -178,13 +227,13 @@ IR::F32 AmpereTranslator::ReadFloatAluOperand(const Instruction& insn, u32 which
     return ir.BitCast<IR::F32>(ReadAluOperand(insn, which, true, false));
 }
 
-TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
-    const GuardState guard = DecodeGuard(insn);
+TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32 index) {
+    const u32 opcode = insn.Bits(0, 12);
+    const GuardState guard = DecodeGuard(insn, IsUniformPredicatedOpcode(opcode));
     if (guard.always_false) {
         return {};
     }
 
-    const u32 opcode = insn.Bits(0, 12);
     switch (opcode) {
     case 0x918: // NOP
     case 0x91a: // DEPBAR
@@ -514,7 +563,7 @@ TranslateOutcome AmpereTranslator::Translate(const Instruction& insn, u32) {
     case 0x34e:
     case 0x357:
     case 0x957:
-        return TranslateGeometry(insn, opcode, guard);
+        return TranslateGeometry(insn, opcode, index, guard);
 
     case 0x803:
         return TranslateP2r(insn, opcode, guard);

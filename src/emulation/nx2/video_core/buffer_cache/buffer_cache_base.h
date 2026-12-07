@@ -43,6 +43,7 @@
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/buffer_dependency_trace.h"
 #include "video_core/buffer_cache/list_copy_demand.h"
+#include "video_core/buffer_cache/uniform_stream_reuse.h"
 #include "video_core/buffer_cache/list_writer_trace.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
@@ -870,6 +871,8 @@ public:
     std::array<std::array<BindMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_bind_memo{};
     std::array<std::array<BindMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_bind_memo{};
     u64 bind_memo_mismatches = 0;
+    [[no_unique_address]] typename VideoCommon::UniformStreamReuseType<Runtime>::Type
+        uniform_stream_reuse{};
 
     static constexpr size_t ResolvedStorageAddrCacheSize = 4096;
     struct ResolvedStorageAddrCacheEntry {

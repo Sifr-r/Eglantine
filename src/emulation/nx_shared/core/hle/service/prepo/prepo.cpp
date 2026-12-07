@@ -7,6 +7,7 @@
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/uuid.h"
+#include <array>
 #include <cstring>
 
 #include "core/core.h"
@@ -43,10 +44,17 @@ public:
             {30100, &PlayReport::ClearStorage, "ClearStorage"},
             {30200, &PlayReport::ClearStatistics, "ClearStatistics"},
             {30300, &PlayReport::GetStorageUsage, "GetStorageUsage"},
+#ifdef EGLANTINE_CORE_NX2
+            {30400, &PlayReport::GetStatistics, "GetStatistics"},
+            {30401, &PlayReport::GetThroughputHistory, "GetThroughputHistory"},
+            {30500, &PlayReport::GetLastUploadError, "GetLastUploadError"},
+            {30600, &PlayReport::GetApplicationUploadSummary, "GetApplicationUploadSummary"},
+#else
             {30400, nullptr, "GetStatistics"},
             {30401, nullptr, "GetThroughputHistory"},
             {30500, &PlayReport::GetLastUploadError, "GetLastUploadError"},
             {30600, nullptr, "GetApplicationUploadSummary"},
+#endif
             {40100, &PlayReport::IsUserAgreementCheckEnabled, "IsUserAgreementCheckEnabled"},
             {40101, &PlayReport::SetUserAgreementCheckEnabled, "SetUserAgreementCheckEnabled"},
             {50100, nullptr, "ReadAllApplicationReportFiles"},
@@ -254,6 +262,38 @@ private:
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
+
+#ifdef EGLANTINE_CORE_NX2
+    void GetStatistics(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        constexpr std::size_t StatisticsSize = 0x198;
+        if (ctx.CanWriteBuffer()) {
+            std::array<u8, StatisticsSize> stats{};
+            ctx.WriteBuffer(stats);
+        }
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void GetThroughputHistory(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 3};
+        rb.Push(ResultSuccess);
+        rb.Push<s32>(0);
+    }
+
+    void GetApplicationUploadSummary(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        IPC::ResponseBuilder rb{ctx, 6};
+        rb.Push(ResultSuccess);
+        rb.Push<u64>(0);
+        rb.Push<u64>(0);
+    }
+#endif
 
     void IsUserAgreementCheckEnabled(HLERequestContext& ctx) {
         LOG_DEBUG(Service_PREPO, "called, enabled={}", user_agreement_check_enabled);

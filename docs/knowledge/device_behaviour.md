@@ -112,7 +112,7 @@ the Switch service names, which makes them a ready-made parity table against
 | `nnunwind.c` | unwinder | `core/` | Present |
 | `hle_bcat.cpp` | `nn::bcat` | `bcat/` | Present, 10 stubbed paths |
 | `hle_friends.cpp` | `nn::friends` | `friend/` | Present, 20 stubbed paths |
-| `hle_ngc.cpp` | `ngc` (profanity filter) / `stpl:u` (GameShare) | `ngc/`, `nx2_streamplay.h` | `ngc` present; `stpl:u` stubbed |
+| `hle_ngc.cpp` | `ngc` (profanity filter) / `stpl:u` (GameShare) | `ngc/`, `nx2_streamplay.h` | `ngc` present; `stpl:u` `GetUserService` (`0`) and `IUserService` (`1`, `2`, `6`, `200`, `300`) report disconnected state |
 | `hle_npns.cpp` | `nn::npns` | `npns/` | Present, 6 stubbed paths |
 | `hle_olsc.cpp` | `nn::olsc` | `olsc/` | Present, 17 stubbed paths |
 | `hle_ssl.cpp` | `ssl` | `ssl/` | Present, 31 stubbed paths |

@@ -89,10 +89,48 @@ fn windows_local_time() -> WindowsSystemTime {
         _second: 0,
         _milliseconds: 0,
     };
+    // SAFETY: `st` is a stack-allocated `WindowsSystemTime` matching Win32 `SYSTEMTIME`.
     unsafe {
         GetLocalTime(&mut st);
     }
     st
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[repr(C)]
+struct UnixTm {
+    tm_sec: std::ffi::c_int,
+    tm_min: std::ffi::c_int,
+    tm_hour: std::ffi::c_int,
+    tm_mday: std::ffi::c_int,
+    tm_mon: std::ffi::c_int,
+    tm_year: std::ffi::c_int,
+    tm_wday: std::ffi::c_int,
+    tm_yday: std::ffi::c_int,
+    tm_isdst: std::ffi::c_int,
+    tm_gmtoff: std::ffi::c_long,
+    tm_zone: *const std::ffi::c_char,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn unix_local_time() -> Option<UnixTm> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    unsafe extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut UnixTm) -> *mut UnixTm;
+    }
+
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let time = i64::try_from(secs).ok()?;
+    let mut tm = std::mem::MaybeUninit::<UnixTm>::zeroed();
+    // SAFETY: `time` is a valid `time_t` value and `tm` points to an aligned, writable `struct tm`
+    // matching the 64-bit Unix ABI (glibc/musl/macOS). `localtime_r` returns null on failure.
+    let ptr = unsafe { localtime_r(&time, tm.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `localtime_r` returned non-null, having initialized all fields of `tm`.
+    Some(unsafe { tm.assume_init() })
 }
 
 pub(super) fn local_time_label() -> String {
@@ -108,6 +146,17 @@ pub(super) fn local_time_label() -> String {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(tm) = unix_local_time() {
+            let hour = tm.tm_hour.clamp(0, 23);
+            let minute = tm.tm_min.clamp(0, 59);
+            let period = if hour >= 12 { "PM" } else { "AM" };
+            let hour12 = match hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            return format!("{hour12}:{minute:02} {period}");
+        }
         use std::time::{SystemTime, UNIX_EPOCH};
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -142,6 +191,20 @@ pub(super) fn local_date_label() -> String {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        if let Some(tm) = unix_local_time() {
+            let weekday = match tm.tm_wday {
+                0 => "Sun",
+                1 => "Mon",
+                2 => "Tue",
+                3 => "Wed",
+                4 => "Thu",
+                5 => "Fri",
+                6 => "Sat",
+                _ => "",
+            };
+            return format!("{weekday} {}/{}", tm.tm_mon + 1, tm.tm_mday);
+        }
         use std::time::{SystemTime, UNIX_EPOCH};
         let days = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -169,9 +232,25 @@ pub(super) fn local_date_label() -> String {
 
 #[derive(Clone, Copy)]
 pub(super) enum ItemClickMode {
-    OpenOnDoubleOrRight,
-    DetailsOnDoubleOrRight,
-    PlayOrOpenOnDoubleOpenOnRight,
+    Open,
+    Details,
+    PlayOnDouble,
+}
+
+pub(super) struct CollectionRenderers {
+    pub tile: fn(&Shell, usize, usize, &Context<Shell>) -> AnyElement,
+    pub empty_slot: fn(&Shell, usize, usize, bool, &Context<Shell>) -> AnyElement,
+    pub list_row: fn(&Shell, usize, &Context<Shell>) -> AnyElement,
+}
+
+pub(super) struct TileHaloSpec {
+    pub columns: usize,
+    pub tile_radius: f32,
+    pub focus: u32,
+    pub active: bool,
+    pub motion: u16,
+    pub anim_id: (&'static str, usize),
+    pub duration_ms: u64,
 }
 
 pub(super) struct ToolbarSpec {
@@ -405,11 +484,7 @@ impl Shell {
         let background = if selected { style.selected_background.or(style.background) } else { style.background };
         let tile_radius = f32::from(style.radius.unwrap_or(9));
         let tile_padding = f32::from(style.padding.unwrap_or(5));
-        let art_radius = if tile_radius <= 0.0 {
-            0.0
-        } else {
-            inner_radius(tile_radius, tile_padding).clamp(2.0, tile_radius)
-        };
+        let art_radius = console_art_radius(tile_radius, tile_padding);
         let art = div().h(px(104.)).w_full().overflow_hidden().rounded(px(art_radius))
             .bg(rgb(background.unwrap_or(theme.panel).0))
             .when_some(game.cover.clone(), |art, image| art.child(rounded_cover_img(image, px(art_radius)).size_full()));
@@ -863,7 +938,7 @@ impl Shell {
             .on_hover(self.on_game_hover(index, cx));
 
         item = match spec.click_mode {
-            ItemClickMode::OpenOnDoubleOrRight => item
+            ItemClickMode::Open => item
                 .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
                     shell.select_game(index, event.click_count() >= 2, false, window, cx);
                 }))
@@ -873,7 +948,7 @@ impl Shell {
                         shell.select_game(index, true, false, window, cx);
                     }),
                 ),
-            ItemClickMode::DetailsOnDoubleOrRight => item
+            ItemClickMode::Details => item
                 .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
                     shell.select_game(index, false, false, window, cx);
                     if event.click_count() >= 2 {
@@ -891,7 +966,7 @@ impl Shell {
                         shell.activate(Target::GameDetails, window, cx);
                     }),
                 ),
-            ItemClickMode::PlayOrOpenOnDoubleOpenOnRight => item
+            ItemClickMode::PlayOnDouble => item
                 .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
                     if event.click_count() >= 2 {
                         shell.select_game(index, false, false, window, cx);
@@ -941,10 +1016,11 @@ impl Shell {
         spec: CollectionSpec,
         window: &Window,
         cx: &Context<Self>,
-        render_tile: impl Fn(&Self, usize, usize, &Context<Self>) -> AnyElement + 'static,
-        render_empty_slot: impl Fn(&Self, usize, usize, bool, &Context<Self>) -> AnyElement + 'static,
-        render_list_row: impl Fn(&Self, usize, &Context<Self>) -> AnyElement + 'static,
+        renderers: CollectionRenderers,
     ) -> Div {
+        let render_tile = renderers.tile;
+        let render_empty_slot = renderers.empty_slot;
+        let render_list_row = renderers.list_row;
         let count = self.library_indices.len();
         let viewport_width = f32::from(window.viewport_size().width);
         let wide = viewport_width >= 900.0;
@@ -1090,30 +1166,24 @@ impl Shell {
 
 pub(super) fn wrap_animated_tile_halo(
     inner: impl IntoElement,
-    columns: usize,
-    tile_radius: f32,
-    focus: u32,
-    active: bool,
-    motion: u16,
-    anim_id: (&'static str, usize),
-    duration_ms: u64,
+    spec: TileHaloSpec,
     gradient: impl Fn(f32) -> (u32, u32) + 'static,
 ) -> Div {
     let halo = div()
-        .w(relative(1.0 / columns as f32))
+        .w(relative(1.0 / spec.columns as f32))
         .min_w_0()
         .p(px(3.0))
-        .rounded(px(tile_radius))
-        .when(active && motion == 0, |view| view.bg(rgb(focus)))
+        .rounded(px(spec.tile_radius))
+        .when(spec.active && spec.motion == 0, |view| view.bg(rgb(spec.focus)))
         .child(inner);
 
-    if active && motion > 0 {
+    if spec.active && spec.motion > 0 {
         div()
-            .w(relative(1.0 / columns as f32))
+            .w(relative(1.0 / spec.columns as f32))
             .min_w_0()
             .child(halo.w_full().with_animation(
-                anim_id,
-                Animation::new(Duration::from_millis(duration_ms))
+                spec.anim_id,
+                Animation::new(Duration::from_millis(spec.duration_ms))
                     .repeat()
                     .with_easing(bounce(ease_in_out)),
                 move |view, delta| {
@@ -1170,4 +1240,26 @@ pub(super) fn top_screen_stage(
         .border_color(rgb(border))
         .child(top_hairline)
         .child(content)
+}
+
+fn console_art_radius(tile_radius: f32, tile_padding: f32) -> f32 {
+    if tile_radius <= 2.0 {
+        inner_radius(tile_radius, tile_padding).clamp(0.0, tile_radius.max(0.0))
+    } else {
+        inner_radius(tile_radius, tile_padding).clamp(2.0, tile_radius)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_art_radius_handles_zero_and_one_without_panicking() {
+        assert_eq!(console_art_radius(0.0, 5.0), 0.0);
+        assert_eq!(console_art_radius(1.0, 0.0), 1.0);
+        assert_eq!(console_art_radius(1.0, 5.0), 0.0);
+        assert_eq!(console_art_radius(2.0, 0.0), 2.0);
+        assert_eq!(console_art_radius(9.0, 5.0), 4.0);
+    }
 }

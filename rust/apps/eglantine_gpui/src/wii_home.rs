@@ -12,8 +12,8 @@ use gpui::{
 };
 
 use super::console_views::{
-    CollectionSpec, ConsoleDeckSpec, ItemClickMode, ListRowSpec, ToolbarSpec, responsive_columns,
-    wrap_animated_tile_halo,
+    CollectionRenderers, CollectionSpec, ConsoleDeckSpec, ItemClickMode, ListRowSpec, TileHaloSpec,
+    ToolbarSpec, responsive_columns, wrap_animated_tile_halo,
 };
 use super::rounded_image::{inner_radius, rounded_cover_img};
 use super::switch_home::lerp_rgb;
@@ -103,13 +103,15 @@ impl Shell {
             },
             window,
             cx,
-            |shell, index, cols, cx| shell.wii_channel_card(index, cols, cx).into_any_element(),
-            |shell, slot, cols, empty, cx| {
-                shell
-                    .wii_empty_channel_slot(slot, cols, empty, cx)
-                    .into_any_element()
+            CollectionRenderers {
+                tile: |shell, index, cols, cx| shell.wii_channel_card(index, cols, cx).into_any_element(),
+                empty_slot: |shell, slot, cols, empty, cx| {
+                    shell
+                        .wii_empty_channel_slot(slot, cols, empty, cx)
+                        .into_any_element()
+                },
+                list_row: |shell, index, cx| shell.wii_list_row(index, cx).into_any_element(),
             },
-            |shell, index, cx| shell.wii_list_row(index, cx).into_any_element(),
         );
 
         column()
@@ -236,13 +238,15 @@ impl Shell {
 
         wrap_animated_tile_halo(
             card_inner,
-            columns,
-            tile_radius,
-            focus,
-            active,
-            motion,
-            ("wii-channel-halo", index),
-            1400,
+            TileHaloSpec {
+                columns,
+                tile_radius,
+                focus,
+                active,
+                motion,
+                anim_id: ("wii-channel-halo", index),
+                duration_ms: 1400,
+            },
             |delta| (lerp_rgb(0x3bc9ff, 0x0077b6, delta), lerp_rgb(0x0077b6, 0x7ae2ff, delta)),
         )
     }
@@ -396,7 +400,7 @@ impl Shell {
                 focus,
                 hover_border: false,
                 hover_opacity: 0.90,
-                click_mode: ItemClickMode::OpenOnDoubleOrRight,
+                click_mode: ItemClickMode::Open,
             },
             thumb,
             None,

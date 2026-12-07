@@ -45,7 +45,7 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
     // A new runtime has a new scheduler (its ticks restart) and a new stream buffer: whatever the
     // stream uniform reuse remembers refers to the old ones. Before the early return below.
-    VideoCommon::ResetUniformStreamReuse<Runtime>();
+    uniform_stream_reuse.Reset();
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -181,12 +181,10 @@ void BufferCache<P>::TickFrame() {
                                  channel_state->uniform_cache_hits.end());
     const u32 shots = std::reduce(channel_state->uniform_cache_shots.begin(),
                                   channel_state->uniform_cache_shots.end());
-    std::copy_n(channel_state->uniform_cache_hits.begin(),
-                channel_state->uniform_cache_hits.size() - 1,
-                channel_state->uniform_cache_hits.begin() + 1);
-    std::copy_n(channel_state->uniform_cache_shots.begin(),
-                channel_state->uniform_cache_shots.size() - 1,
-                channel_state->uniform_cache_shots.begin() + 1);
+    std::shift_right(channel_state->uniform_cache_hits.begin(),
+                     channel_state->uniform_cache_hits.end(), 1);
+    std::shift_right(channel_state->uniform_cache_shots.begin(),
+                     channel_state->uniform_cache_shots.end(), 1);
     channel_state->uniform_cache_hits[0] = 0;
     channel_state->uniform_cache_shots[0] = 0;
 
@@ -1868,7 +1866,8 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 VideoCommon::Nx2Hazard::CheckRead(VideoCommon::Nx2Hazard::Site::UniformReuse,
                                                   device_addr, size);
                 streamed = VideoCommon::BindSmallUniformReusing(
-                    runtime, device_memory, stage, index, binding_index, device_addr, size);
+                    uniform_stream_reuse, runtime, device_memory, stage, index, binding_index,
+                    device_addr, size);
             }
         }
         if (!streamed) {
@@ -2162,8 +2161,8 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                 if constexpr (VideoCommon::StreamUniformReusable<Runtime>) {
                     if (VideoCommon::UniformStreamReuseEnabled()) {
                         streamed = VideoCommon::BindSmallComputeUniformReusing(
-                            runtime, device_memory, index, binding_index, binding.device_addr,
-                            size);
+                            uniform_stream_reuse, runtime, device_memory, index, binding_index,
+                            binding.device_addr, size);
                     }
                 }
                 if (!streamed) {

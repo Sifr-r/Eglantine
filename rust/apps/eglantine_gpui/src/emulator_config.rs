@@ -574,6 +574,15 @@ pub struct EmulatorConfig {
 
 type Overrides = BTreeMap<PathBuf, BTreeMap<EmulatorSetting, String>>;
 
+fn lookup_override<'a>(
+    overrides: &'a Overrides,
+    game: &Path,
+) -> Option<&'a BTreeMap<EmulatorSetting, String>> {
+    overrides
+        .get(game)
+        .or_else(|| game.canonicalize().ok().and_then(|canon| overrides.get(&canon)))
+}
+
 impl EmulatorConfig {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join("emulator.ini");
@@ -665,9 +674,7 @@ impl EmulatorConfig {
 
     pub fn game_core_backend(&self, game: &Path) -> Result<CoreBackend, String> {
         let overrides = self.read_overrides()?;
-        let override_value = overrides
-            .get(game)
-            .or_else(|| game.canonicalize().ok().and_then(|canon| overrides.get(&canon)))
+        let override_value = lookup_override(&overrides, game)
             .and_then(|settings| settings.get(&EmulatorSetting::CoreBackend))
             .and_then(|value| CoreBackend::parse(value));
         Ok(override_value.unwrap_or_else(|| self.core_backend()))
@@ -698,9 +705,8 @@ impl EmulatorConfig {
         game: &Path,
         setting: EmulatorSetting,
     ) -> Result<Option<&'static str>, String> {
-        Ok(self
-            .read_overrides()?
-            .get(game)
+        let overrides = self.read_overrides()?;
+        Ok(lookup_override(&overrides, game)
             .and_then(|settings| settings.get(&setting))
             .map(|value| {
                 let choices = setting.info().choices;
@@ -773,7 +779,7 @@ impl EmulatorConfig {
 
     pub fn session_file(&self, game: &Path) -> Result<(bool, Option<tempfile::TempPath>), String> {
         let overrides = self.read_overrides()?;
-        let Some(settings) = overrides.get(game) else {
+        let Some(settings) = lookup_override(&overrides, game) else {
             return Ok((self.game_fullscreen(), None));
         };
         let mut ini = read_optional(&self.path)?.unwrap_or_default();
@@ -866,7 +872,7 @@ impl EmulatorConfig {
 
     pub fn active_game_preset(&self, game: &Path) -> Result<GamePresetState, String> {
         let overrides = self.read_overrides()?;
-        let Some(game_map) = overrides.get(game).filter(|map| {
+        let Some(game_map) = lookup_override(&overrides, game).filter(|map| {
             SettingsPreset::MANAGED_SETTINGS
                 .iter()
                 .any(|setting| map.contains_key(setting))
@@ -1488,5 +1494,34 @@ mod tests {
         assert_eq!(config.value(EmulatorSetting::GpuAccuracy), "Low");
         assert_eq!(config.value(EmulatorSetting::UseAsyncShaders), "On");
         assert_eq!(config.value(EmulatorSetting::AsyncPresentation), "On");
+    }
+
+    #[test]
+    fn canonicalized_game_path_resolves_overrides_across_all_accessors() {
+        let scratch = tempfile::tempdir().unwrap();
+        let config = EmulatorConfig::load(scratch.path()).unwrap();
+        let subdir = scratch.path().join("games");
+        fs::create_dir_all(&subdir).unwrap();
+        let canonical_game = subdir.join("demo.nsp");
+        fs::write(&canonical_game, b"rom").unwrap();
+        let canonical_key = canonical_game.canonicalize().unwrap();
+        let alias_game = subdir.join("..").join("games").join("demo.nsp");
+
+        config
+            .set_game_core_backend(&canonical_key, CoreBackend::Nx2)
+            .unwrap();
+        config.apply_game_preset(&canonical_key, SettingsPreset::Low).unwrap();
+
+        assert_eq!(config.game_core_backend(&alias_game).unwrap(), CoreBackend::Nx2);
+        assert_eq!(
+            config.game_value(&alias_game, EmulatorSetting::CpuAccuracy).unwrap(),
+            Some("Unsafe")
+        );
+        assert_eq!(
+            config.active_game_preset(&alias_game).unwrap(),
+            GamePresetState::Preset(SettingsPreset::Low)
+        );
+        let (_, session_path) = config.session_file(&alias_game).unwrap();
+        assert!(session_path.is_some());
     }
 }

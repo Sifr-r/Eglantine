@@ -106,8 +106,8 @@ TranslateOutcome AmpereTranslator::TranslateIpa(const Instruction& insn, u32 opc
     IR::F32 val;
     bool is_sc = false;
     if (opcode == 0x526) {
-        const u32 ur_idx = insn.Bits(24, 8);
-        if (ur_idx > 63 || (insn.Bits(76, 4) != 0 && insn.Bits(76, 4) != 4)) {
+        const u32 ur_idx = insn.Bits(24, 6);
+        if (insn.Bits(76, 4) != 0 && insn.Bits(76, 4) != 4) {
             return Fail("indexed IPA mode");
         }
         is_sc = insn.Bits(78, 1) != 0;
@@ -122,13 +122,8 @@ TranslateOutcome AmpereTranslator::TranslateIpa(const Instruction& insn, u32 opc
             return Fail("IPA interpolation mode");
         }
         is_sc = insn.Bits(78, 1) != 0 && insn.Bits(32, 8) == 255;
-        const u32 idx_reg = insn.Bits(24, 8);
-        if (idx_reg != 255) {
-            const IR::U32 phys_addr = ir.IAdd(ReadReg(idx_reg), ir.Imm32(attr_idx * 4U));
-            val = ir.GetAttributeIndexed(phys_addr);
-        } else {
-            val = ir.GetAttribute(attr);
-        }
+        // When bit 79 is 0, 0x326 is non-indexed and Bits(24, 8) is unused (0 in hardware).
+        val = ir.GetAttribute(attr);
     }
     const bool is_legacy = IR::IsLegacyAttribute(attr);
     if (IR::IsGeneric(attr) || is_legacy) {
@@ -159,19 +154,23 @@ TranslateOutcome AmpereTranslator::TranslateIpa(const Instruction& insn, u32 opc
 }
 
 TranslateOutcome AmpereTranslator::TranslateOut(const Instruction& insn, u32 opcode,
-                                                const GuardState&) {
+                                                const GuardState& guard) {
+    const u32 dst = insn.Bits(16, 8);
     const u32 type = insn.Bits(78, 2);
     if (type == 0) {
+        WriteReg(dst, ReadReg(insn.Bits(24, 8)), guard);
         return {};
     }
     const IR::U32 stream =
-        opcode == 0x324 ? ReadReg(insn.Bits(32, 8)) : ir.Imm32(insn.words[1] & 0x7ffffU);
+        opcode == 0x324 ? IR::U32{ir.BitwiseAnd(ReadReg(insn.Bits(32, 8)), ir.Imm32(3U))}
+                        : ir.Imm32(insn.words[1] & 3U);
     if ((type & 1U) != 0) {
         ir.EmitVertex(stream);
     }
     if ((type & 2U) != 0) {
         ir.EndPrimitive(stream);
     }
+    WriteReg(dst, ir.Imm32(0U), guard);
     return {};
 }
 
@@ -216,7 +215,7 @@ TranslateOutcome AmpereTranslator::TranslateIsbe(const Instruction& insn, u32 op
     return {};
 }
 
-TranslateOutcome AmpereTranslator::TranslateGeometry(const Instruction& insn, u32 opcode,
+TranslateOutcome AmpereTranslator::TranslateGeometry(const Instruction& insn, u32 opcode, u32 index,
                                                      const GuardState& guard) {
     if (stage != Stage::Geometry) {
         return Fail("unsupported native opcode");
@@ -231,7 +230,9 @@ TranslateOutcome AmpereTranslator::TranslateGeometry(const Instruction& insn, u3
         if (dst == 255U) {
             return {};
         }
-        const u64 address = static_cast<u64>(env.StartAddress());
+        const u64 base = env.NativeCodeAddress() != 0 ? env.NativeCodeAddress()
+                                                      : static_cast<u64>(env.StartAddress());
+        const u64 address = base + static_cast<u64>(index) * sizeof(Instruction);
         WriteReg(dst, ir.Imm32(static_cast<u32>(address)), guard);
         WriteReg(dst + 1U, ir.Imm32(static_cast<u32>(address >> 32)), guard);
         return {};

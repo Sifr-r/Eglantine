@@ -261,13 +261,22 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {3013, &IHidServer::StubReplyZeroed, "SetDebugPadGenericPadMap"}, //21.0.0+
         {3014, &IHidServer::StubReplyZeroed, "GetDebugPadKeyboardMap"}, //21.0.0+
         {3015, &IHidServer::StubReplyZeroed, "SetDebugPadKeyboardMap"}, //21.0.0+
+#ifdef EGLANTINE_CORE_NX2
+        {3110, C<&IHidServer::InitializeJcms>, "InitializeJcms"},
+        {3111, C<&IHidServer::FinalizeJcms>, "FinalizeJcms"},
+#else
         {3110, &IHidServer::InitializeJcms, "InitializeJcms"},
         {3111, &IHidServer::StubReplyZeroed, "FinalizeJcms"},
+#endif
         {3112, &IHidServer::StubReplyZeroed, "StartJcms"},
         {3113, &IHidServer::StubReplyZeroed, "StopJcms"},
         {3114, &IHidServer::StubReplyZeroed, "Unknown3114"},
         {3130, &IHidServer::InitializeNmouse, "InitializeNmouse"},
+#ifdef EGLANTINE_CORE_NX2
+        {3131, C<&IHidServer::FinalizeNmouse>, "FinalizeNmouse"},
+#else
         {3131, &IHidServer::StubReplyZeroed, "FinalizeNmouse"},
+#endif
         {3132, C<&IHidServer::SetNmousePointerRanges>, "SetNmousePointerRanges"},
         {3133, C<&IHidServer::GetNmousePointerRanges>, "GetNmousePointerRanges"},
         {3134, &IHidServer::StubReplyZeroed, "Unknown3134"},
@@ -1254,12 +1263,30 @@ void InitializeTransferMemoryFromContext(HLERequestContext& ctx, std::size_t arr
 
 } // namespace
 
+#ifdef EGLANTINE_CORE_NX2
+Result IHidServer::InitializeJcms(ClientAppletResourceUserId aruid, u64 t_mem_size,
+                                  InCopyHandle<Kernel::KTransferMemory> t_mem) {
+    LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}, t_mem_size={:#x}", aruid.pid,
+              t_mem_size);
+    InitializeTransferMemoryLifos(t_mem.Get(), static_cast<std::size_t>(t_mem_size), 0,
+                                  JcmsLayout::SlotStride,
+                                  std::numeric_limits<std::size_t>::max(), JcmsLayout::EntryCount,
+                                  "InitializeJcms");
+    R_SUCCEED();
+}
+
+Result IHidServer::FinalizeJcms(ClientAppletResourceUserId aruid) {
+    LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
+    R_SUCCEED();
+}
+#else
 void IHidServer::InitializeJcms(HLERequestContext& ctx) {
     LOG_DEBUG(Service_HID, "called");
     InitializeTransferMemoryFromContext(ctx, 0, JcmsLayout::SlotStride,
                                         std::numeric_limits<std::size_t>::max(),
                                         JcmsLayout::EntryCount, "InitializeJcms");
 }
+#endif
 
 void IHidServer::InitializeNmouse(HLERequestContext& ctx) {
     LOG_DEBUG(Service_HID, "called");
@@ -1267,6 +1294,14 @@ void IHidServer::InitializeNmouse(HLERequestContext& ctx) {
         ctx, NmouseLayout::StateArrayOffset, NmouseLayout::StateLifoStride,
         NmouseLayout::StateLifoCount, NmouseLayout::EntryCount, "InitializeNmouse");
 }
+
+#ifdef EGLANTINE_CORE_NX2
+Result IHidServer::FinalizeNmouse(ClientAppletResourceUserId aruid) {
+    LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
+    nmouse_pointer_ranges.erase(aruid.pid);
+    R_SUCCEED();
+}
+#endif
 
 Result IHidServer::InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                                      ClientAppletResourceUserId aruid, u64 t_mem_size,

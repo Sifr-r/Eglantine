@@ -24,7 +24,7 @@ public:
     ParamPackage(ParamPackage&& other) noexcept = default;
 
     ParamPackage& operator=(const ParamPackage& other) = default;
-    ParamPackage& operator=(ParamPackage&& other) = default;
+    ParamPackage& operator=(ParamPackage&& other) noexcept = default;
     bool operator==(const ParamPackage& other) const = default;
 
     [[nodiscard]] std::string Serialize() const;

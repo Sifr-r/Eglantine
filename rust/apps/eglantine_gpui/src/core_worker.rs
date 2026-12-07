@@ -129,6 +129,24 @@ pub fn parse_worker_dispatch(args: impl IntoIterator<Item = OsString>) -> Worker
     WorkerDispatch::NotWorker
 }
 
+fn build_mutable_argv(
+    exe_path: &Path,
+    forwarded_args: &[OsString],
+) -> Result<(Vec<Vec<u8>>, Vec<*mut c_char>), String> {
+    let mut c_args = Vec::with_capacity(1 + forwarded_args.len());
+    c_args.push(os_to_cstring(exe_path.as_os_str())?.into_bytes_with_nul());
+    for arg in forwarded_args {
+        c_args.push(os_to_cstring(arg.as_os_str())?.into_bytes_with_nul());
+    }
+
+    let mut argv: Vec<*mut c_char> = c_args
+        .iter_mut()
+        .map(|s| s.as_mut_ptr().cast::<c_char>())
+        .collect();
+    argv.push(std::ptr::null_mut());
+    Ok((c_args, argv))
+}
+
 pub fn run_worker(
     core: CoreWorker,
     exe_path: &Path,
@@ -144,23 +162,13 @@ pub fn run_worker(
         ));
     }
 
-    let mut c_args = Vec::with_capacity(1 + forwarded_args.len());
-    c_args.push(os_to_cstring(exe_path.as_os_str())?);
-    for arg in forwarded_args {
-        c_args.push(os_to_cstring(arg.as_os_str())?);
-    }
-
-    let mut argv: Vec<*mut c_char> = c_args
-        .iter()
-        .map(|s| s.as_ptr().cast_mut())
-        .collect();
-    let argc = c_int::try_from(argv.len())
+    let (_c_args, mut argv) = build_mutable_argv(exe_path, forwarded_args)?;
+    let argc = c_int::try_from(argv.len().saturating_sub(1))
         .map_err(|_| "Too many command line arguments for core worker".to_string())?;
-    argv.push(std::ptr::null_mut());
 
     let entry = load_core_entry(&library_path)?;
     // SAFETY: `entry` is a valid `eglantine_core_main` symbol from the loaded core shared library,
-    // and `argv` is a valid NULL-terminated array of `argc` NUL-terminated UTF-8 C strings.
+    // and `argv` is a valid NULL-terminated array of `argc` mutable NUL-terminated UTF-8 C buffers.
     let code = unsafe { entry(argc, argv.as_mut_ptr()) };
     Ok(code)
 }
@@ -290,6 +298,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
             dw_flags: u32,
         ) -> Hmodule;
         fn GetProcAddress(h_module: Hmodule, lp_proc_name: *const c_char) -> FarProc;
+        fn FreeLibrary(h_lib_module: Hmodule) -> i32;
         fn GetLastError() -> u32;
     }
 
@@ -310,6 +319,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
         )
     };
     if handle.is_null() {
+        // SAFETY: `GetLastError` has no preconditions.
         let code = unsafe { GetLastError() };
         return Err(format!(
             "Could not load core module {} (Win32 error {code})",
@@ -320,7 +330,10 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
     // SAFETY: `handle` is non-null and symbol name is a static NUL-terminated ASCII string.
     let proc = unsafe { GetProcAddress(handle, c"eglantine_core_main".as_ptr()) };
     if proc.is_null() {
+        // SAFETY: `GetLastError` has no preconditions.
         let code = unsafe { GetLastError() };
+        // SAFETY: `handle` is a valid non-null HMODULE from `LoadLibraryExW` and we are aborting load.
+        unsafe { FreeLibrary(handle) };
         return Err(format!(
             "Core module {} does not export eglantine_core_main (Win32 error {code})",
             resolved_path.display()
@@ -346,6 +359,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
     unsafe extern "C" {
         fn dlopen(filename: *const c_char, flags: c_int) -> *mut std::ffi::c_void;
         fn dlsym(handle: *mut std::ffi::c_void, symbol: *const c_char) -> *mut std::ffi::c_void;
+        fn dlclose(handle: *mut std::ffi::c_void) -> c_int;
         fn dlerror() -> *const c_char;
     }
 
@@ -356,6 +370,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
     // SAFETY: `c_path` is NUL-terminated; handle is intentionally kept loaded for process life.
     let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
     if handle.is_null() {
+        // SAFETY: `dlerror` returns null or a valid NUL-terminated error string.
         let detail = unsafe {
             let err = dlerror();
             if err.is_null() {
@@ -373,6 +388,7 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
     // SAFETY: `handle` is non-null and symbol name is a static NUL-terminated ASCII string.
     let sym = unsafe { dlsym(handle, c"eglantine_core_main".as_ptr()) };
     if sym.is_null() {
+        // SAFETY: `dlerror` returns null or a valid NUL-terminated error string.
         let detail = unsafe {
             let err = dlerror();
             if err.is_null() {
@@ -381,6 +397,8 @@ fn load_core_entry(library_path: &Path) -> Result<CoreEntryFn, String> {
                 CStr::from_ptr(err).to_string_lossy().into_owned()
             }
         };
+        // SAFETY: `handle` is a valid non-null handle from `dlopen` and we are aborting load.
+        unsafe { dlclose(handle) };
         return Err(format!(
             "Core module {} does not export eglantine_core_main: {detail}",
             resolved_path.display()
@@ -522,5 +540,22 @@ mod tests {
         let long_segment = "a".repeat(260);
         let long_verbatim = PathBuf::from(format!(r"\\?\C:\{long_segment}\eglantine_nx2.dll"));
         assert_eq!(strip_verbatim_prefix_if_short(&long_verbatim), long_verbatim);
+    }
+
+    #[test]
+    fn build_mutable_argv_creates_nul_terminated_mutable_buffers() {
+        let exe = Path::new("eglantine");
+        let args = vec![OsString::from("--gpui-session"), OsString::from("demo.nsp")];
+        let (buffers, argv) = build_mutable_argv(exe, &args).unwrap();
+        assert_eq!(buffers.len(), 3);
+        assert_eq!(argv.len(), 4);
+        assert!(argv[3].is_null());
+        assert_eq!(buffers[0], b"eglantine\0");
+        assert_eq!(buffers[1], b"--gpui-session\0");
+        assert_eq!(buffers[2], b"demo.nsp\0");
+        // Verify each argv pointer points into its corresponding owned mutable buffer.
+        for (buf, &ptr) in buffers.iter().zip(argv.iter()) {
+            assert_eq!(ptr.cast_const().cast::<u8>(), buf.as_ptr());
+        }
     }
 }

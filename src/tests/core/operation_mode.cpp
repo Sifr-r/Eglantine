@@ -923,4 +923,23 @@ TEST_CASE("IApplicationFunctions and IPrepoService SDK 16.2 commands succeed wit
         REQUIRE(resp.result.IsSuccess());
         CHECK((resp.words[resp.sfco_index + 4] & 0xFFU) == 1U);
     }
+
+#ifdef EGLANTINE_CORE_NX2
+    {
+        const auto resp = fixture.InvokeCmif(*prepo, 30401); // GetThroughputHistory
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] == 0U);
+    }
+    {
+        const auto resp = fixture.InvokeCmif(*prepo, 30600); // GetApplicationUploadSummary
+        REQUIRE(resp.result.IsSuccess());
+        CHECK(resp.words[resp.sfco_index + 4] == 0U);
+        CHECK(resp.words[resp.sfco_index + 6] == 0U);
+    }
+    {
+        auto hid = std::make_shared<Service::HID::IHidServer>(fixture.system, nullptr, nullptr);
+        REQUIRE(fixture.InvokeCmif(*hid, 3111, {}, true).result.IsSuccess()); // FinalizeJcms
+        REQUIRE(fixture.InvokeCmif(*hid, 3131, {}, true).result.IsSuccess()); // FinalizeNmouse
+    }
+#endif
 }

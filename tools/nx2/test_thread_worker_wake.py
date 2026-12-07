@@ -34,6 +34,7 @@ chmod +x "$out"
 """
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
 class RunnerExitCodes(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.TemporaryDirectory()
@@ -79,6 +80,14 @@ class RunnerExitCodes(unittest.TestCase):
     def test_unknown_revision(self):
         run = self.run_runner("--rev", "does-not-exist", STUB_RESULT="woke")
         self.assertEqual(run.returncode, 2)
+
+
+class NonLinuxExitCode(unittest.TestCase):
+    @unittest.skipIf(sys.platform.startswith("linux"), "non-Linux only")
+    def test_non_linux_returns_77(self):
+        run = subprocess.run([sys.executable, "-I", RUNNER],
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 77)
 
 
 if __name__ == "__main__":

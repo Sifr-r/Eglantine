@@ -890,7 +890,7 @@ std::uint16_t MemoryBus::ReadIo16(CpuId cpu, std::uint32_t addr) const {
     }
 
     if ((aligned >= 0x0400'01A8u && aligned <= 0x0400'01AFu) ||
-        (aligned >= 0x0400'0240u && aligned <= 0x0400'0249u) || aligned == 0x0400'0300u) {
+        (aligned >= 0x0400'0240u && aligned <= 0x0400'024Bu) || aligned == 0x0400'0300u) {
         return static_cast<std::uint16_t>(
             static_cast<std::uint16_t>(ReadIo8(cpu, aligned)) |
             (static_cast<std::uint16_t>(ReadIo8(cpu, aligned + 1u)) << 8u));
@@ -905,9 +905,12 @@ std::uint8_t MemoryBus::ReadIo8(CpuId cpu, std::uint32_t addr) const {
     if (addr >= 0x0400'01A8u && addr <= 0x0400'01AFu) {
         return cartridge_.ReadCommand(addr - 0x0400'01A8u);
     }
-    if (addr >= 0x0400'0240u && addr <= 0x0400'0249u) {
+    if (addr >= 0x0400'0240u && addr <= 0x0400'024Bu) {
         if (addr == 0x0400'0247u) {
             return static_cast<std::uint8_t>(wram_cnt_ & 0x03u);
+        }
+        if (addr >= 0x0400'024Au) {
+            return 0u;
         }
         if (cpu == CpuId::Arm9) {
             const std::size_t bank =
@@ -1151,7 +1154,7 @@ void MemoryBus::WriteIo16(CpuId cpu, std::uint32_t addr, std::uint16_t value) {
 
     // Gamecard command bytes, VRAMCNT/WRAMCNT, POSTFLG/HALTCNT.
     if ((aligned >= 0x0400'01A8u && aligned <= 0x0400'01AFu) ||
-        (aligned >= 0x0400'0240u && aligned <= 0x0400'0249u) || aligned == 0x0400'0300u) {
+        (aligned >= 0x0400'0240u && aligned <= 0x0400'024Bu) || aligned == 0x0400'0300u) {
         WriteIo8(cpu, aligned, static_cast<std::uint8_t>(value & 0xFFu));
         WriteIo8(cpu, aligned + 1u, static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
         return;
@@ -1253,8 +1256,8 @@ void MemoryBus::WriteIo8(CpuId cpu, std::uint32_t addr, std::uint8_t value) {
         return;
     }
 
-    if (addr >= 0x0400'0240u && addr <= 0x0400'0249u) {
-        if (cpu == CpuId::Arm9) {
+    if (addr >= 0x0400'0240u && addr <= 0x0400'024Bu) {
+        if (cpu == CpuId::Arm9 && addr < 0x0400'024Au) {
             if (addr == 0x0400'0247u) {
                 wram_cnt_ = static_cast<std::uint8_t>(value & 0x03u);
             } else {
@@ -1281,6 +1284,10 @@ void MemoryBus::WriteIo8(CpuId cpu, std::uint32_t addr, std::uint8_t value) {
                 cpu_halted_[idx] = true;
             }
         }
+        return;
+    }
+
+    if (addr >= 0x0410'0000u) {
         return;
     }
 

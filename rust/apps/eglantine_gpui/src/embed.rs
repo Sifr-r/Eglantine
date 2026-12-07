@@ -11,6 +11,10 @@ mod platform {
 
     const GWL_STYLE: i32 = -16;
     const WS_CLIPCHILDREN: isize = 0x0200_0000;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
 
     #[repr(C)]
     struct Rect {
@@ -44,20 +48,32 @@ mod platform {
         fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
         fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
     }
 
     unsafe extern "system" fn enum_thread_window(hwnd: isize, lparam: isize) -> i32 {
+        // SAFETY: `lparam` is `&mut SearchState` passed by `current_window_hwnd` for the duration of `EnumThreadWindows`.
         let state = unsafe { &mut *(lparam as *mut SearchState) };
+        // SAFETY: `hwnd` is a valid window handle supplied by `EnumThreadWindows`.
         if unsafe { GetParent(hwnd) } != 0 {
             return 1;
         }
         let mut title = [0u16; 64];
+        // SAFETY: `hwnd` is a valid window handle and `title` is a writable 64-element UTF-16 buffer.
         let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
-        if len <= 0 {
+        let Some(text) = super::decode_window_title(&title, len) else {
             return 1;
-        }
-        let text = String::from_utf16_lossy(&title[..len as usize]);
+        };
         if text == "Eglantine" || text.starts_with("Eglantine") {
+            // SAFETY: `hwnd` is a valid window handle supplied by `EnumThreadWindows`.
             if unsafe { IsWindowVisible(hwnd) } != 0 {
                 state.visible_match = hwnd;
                 return 0;
@@ -71,18 +87,33 @@ mod platform {
 
     pub fn current_window_hwnd() -> Option<u64> {
         let mut state = SearchState { visible_match: 0, fallback_match: 0 };
+        // SAFETY: `GetCurrentThreadId` has no preconditions.
         let thread_id = unsafe { GetCurrentThreadId() };
+        // SAFETY: `enum_thread_window` matches the Win32 `WNDENUMPROC` signature and `state` outlives the synchronous call.
         unsafe {
             EnumThreadWindows(thread_id, enum_thread_window, &mut state as *mut SearchState as isize);
         }
         let hwnd = if state.visible_match != 0 { state.visible_match } else { state.fallback_match };
+        // SAFETY: `IsWindow` safely validates any HWND value when `hwnd != 0`.
         if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
             return None;
         }
+        // SAFETY: `hwnd` was just validated by `IsWindow`.
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
-        if (style & WS_CLIPCHILDREN) == 0 {
+        if style != 0 && (style & WS_CLIPCHILDREN) == 0 {
+            // SAFETY: `hwnd` is a valid window handle; `GWL_STYLE` accepts `style | WS_CLIPCHILDREN`,
+            // and `SetWindowPos` with `SWP_FRAMECHANGED` flushes the updated style.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
             }
         }
         Some(hwnd as u64)
@@ -90,10 +121,12 @@ mod platform {
 
     pub fn viewport_rect(hwnd: u64, top_inset_logical: f32, scale_factor: f32) -> Option<ViewportRect> {
         let raw = hwnd as isize;
+        // SAFETY: `IsWindow` safely validates `raw` when `hwnd != 0`.
         if hwnd == 0 || unsafe { IsWindow(raw) } == 0 {
             return None;
         }
         let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: `raw` is a valid window handle and `rect` is a writable `RECT`.
         if unsafe { GetClientRect(raw, &mut rect) } == 0 {
             return None;
         }
@@ -118,3 +151,31 @@ mod platform {
 }
 
 pub use platform::{current_window_hwnd, viewport_rect};
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_window_title(buf: &[u16], len: i32) -> Option<String> {
+    if len <= 0 {
+        return None;
+    }
+    let clamped = (len as usize).min(buf.len());
+    let slice = &buf[..clamped];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    Some(String::from_utf16_lossy(&slice[..end]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_window_title;
+
+    #[test]
+    fn decode_window_title_clamps_length_and_splits_at_first_nul() {
+        assert_eq!(decode_window_title(&[0; 8], 0), None);
+        assert_eq!(decode_window_title(&[0; 8], -1), None);
+
+        let mut buf = [0u16; 16];
+        for (dst, src) in buf.iter_mut().zip("Eglantine\0extra".encode_utf16()) {
+            *dst = src;
+        }
+        assert_eq!(decode_window_title(&buf, 999).as_deref(), Some("Eglantine"));
+    }
+}

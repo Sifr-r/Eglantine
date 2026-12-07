@@ -62,7 +62,7 @@ enum Switch2Event {
 struct Switch2Bridge {
     child: Child,
     stdin: Option<ChildStdin>,
-    receiver: Receiver<Switch2Event>,
+    receiver: Option<Receiver<Switch2Event>>,
 }
 
 impl Switch2Bridge {
@@ -99,24 +99,37 @@ impl Switch2Bridge {
                 }
             }
         });
-        Some(Self { child, stdin, receiver })
+        Some(Self { child, stdin, receiver: Some(receiver) })
     }
 
-    fn drain(&self) -> Vec<Switch2Event> {
-        let mut events = Vec::new();
-        while let Ok(event) = self.receiver.try_recv() {
-            events.push(event);
-        }
-        events
+    fn drain(&self) -> (Vec<Switch2Event>, bool) {
+        let Some(receiver) = self.receiver.as_ref() else {
+            return (Vec::new(), true);
+        };
+        drain_switch2_receiver(receiver)
     }
 
     fn stop(&mut self) {
+        // Drop the receiver before stopping the child so a blocked reader thread
+        // cannot deadlock shutdown when the bounded channel is full.
+        drop(self.receiver.take());
         eglantine_gpui::host_tool::stop_child(
             &mut self.child,
             self.stdin.take(),
             STOP_TIMEOUT,
             Duration::from_millis(15),
         );
+    }
+}
+
+fn drain_switch2_receiver(receiver: &Receiver<Switch2Event>) -> (Vec<Switch2Event>, bool) {
+    let mut events = Vec::new();
+    loop {
+        match receiver.try_recv() {
+            Ok(event) => events.push(event),
+            Err(mpsc::TryRecvError::Empty) => return (events, false),
+            Err(mpsc::TryRecvError::Disconnected) => return (events, true),
+        }
     }
 }
 
@@ -317,8 +330,11 @@ impl Controller {
             });
         }
 
+        let mut bridge_disconnected = false;
         if let Some(bridge) = &self.native {
-            for event in bridge.drain() {
+            let (events, disconnected) = bridge.drain();
+            bridge_disconnected = disconnected;
+            for event in events {
                 match event {
                     Switch2Event::Controller(name, ble_handoff) => {
                         self.native_name = name;
@@ -341,6 +357,13 @@ impl Controller {
                     }
                 }
             }
+        }
+        if bridge_disconnected {
+            self.native = None;
+            self.native_name = None;
+            self.native_ble_handoff = None;
+            self.native_buttons = 0;
+            self.native_stick = (0.0, 0.0);
         }
 
         if !self.native_muted && stick.is_none() && self.native_name.is_some() {
@@ -483,5 +506,25 @@ mod tests {
         assert!(map_switch2_button_edges(0, BTN_MINUS, "back") == vec![Input::Home]);
         assert!(map_switch2_button_edges(0, BTN_PLUS, "start") == vec![Input::Home]);
         assert!(map_switch2_button_edges(0, BTN_PLUS, "guide") == vec![Input::Options]);
+    }
+
+    #[test]
+    fn drain_switch2_receiver_reports_disconnected_after_draining_buffered_events() {
+        let (sender, receiver) = mpsc::sync_channel(4);
+        sender
+            .send(Switch2Event::Controller(Some("Pro 2".into()), None))
+            .unwrap();
+        assert_eq!(
+            drain_switch2_receiver(&receiver),
+            (vec![Switch2Event::Controller(Some("Pro 2".into()), None)], false)
+        );
+        sender
+            .send(Switch2Event::Input { buttons: BTN_A, left_x: 0.5, left_y: -0.5 })
+            .unwrap();
+        drop(sender);
+        assert_eq!(
+            drain_switch2_receiver(&receiver),
+            (vec![Switch2Event::Input { buttons: BTN_A, left_x: 0.5, left_y: -0.5 }], true)
+        );
     }
 }

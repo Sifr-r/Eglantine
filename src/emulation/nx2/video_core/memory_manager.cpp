@@ -180,7 +180,11 @@ inline void MemoryManager::SetBigPageContinuous(size_t big_page_index, bool valu
 }
 
 GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
-    [[maybe_unused]] u64 remaining_size{size};
+    if (size == 0 || !IsWithinGPUAddressRange(gpu_addr)) {
+        return gpu_addr;
+    }
+    const u64 clamped_size = (std::min)(static_cast<u64>(size), address_space_size - gpu_addr);
+    [[maybe_unused]] u64 remaining_size{clamped_size};
     // The caches hear about each run of pages whose entry changed in one call, not page by page
     // (a 1.45 GB Switch 2 region made ~370,000 texture cache scans).
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 16> modified_ranges;
@@ -192,7 +196,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
         // became that value.
         std::scoped_lock lock{page_table_mutex};
         if (entry_type == EntryType::Mapped) {
-            page_table.ReserveRange(gpu_addr, size);
+            page_table.ReserveRange(gpu_addr, static_cast<size_t>(clamped_size));
         }
         GPUVAddr modified_start{};
         u64 modified_size{};
@@ -202,7 +206,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
                 modified_size = 0;
             }
         };
-        for (u64 offset{}; offset < size; offset += page_size) {
+        for (u64 offset{}; offset < clamped_size; offset += page_size) {
             const GPUVAddr current_gpu_addr = gpu_addr + offset;
             [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, false);
             SetEntry(current_gpu_addr, entry_type, false);
@@ -210,11 +214,12 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
                 current_entry_type == EntryType::Mapped &&
                 page_table[PageEntryIndex(current_gpu_addr, false)] !=
                     static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
+            const u64 step = (std::min)(clamped_size - offset, page_size);
             if (current_entry_type != entry_type || changed_backing) {
                 if (modified_size == 0) {
                     modified_start = current_gpu_addr;
                 }
-                modified_size += page_size;
+                modified_size += step;
             } else {
                 flush_modified();
             }
@@ -224,10 +229,10 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
                 const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
                 page_table[index] = sub_value;
             }
-            remaining_size -= page_size;
+            remaining_size -= step;
         }
         flush_modified();
-        FinishPageTableOpLocked(gpu_addr, size, kind);
+        FinishPageTableOpLocked(gpu_addr, static_cast<size_t>(clamped_size), kind);
     }
     // The caches are told about the change without the page table lock: the rasterizer takes the
     // cache mutexes, which the GPU thread holds while it reads the page table.
@@ -238,7 +243,11 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
 }
 
 GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
-    [[maybe_unused]] u64 remaining_size{size};
+    if (size == 0 || !IsWithinGPUAddressRange(gpu_addr)) {
+        return gpu_addr;
+    }
+    const u64 clamped_size = (std::min)(static_cast<u64>(size), address_space_size - gpu_addr);
+    [[maybe_unused]] u64 remaining_size{clamped_size};
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 16> modified_ranges;
     {
         // As in PageTableOp: the change is one step for the readers, and the caches are told
@@ -252,49 +261,97 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
                 modified_size = 0;
             }
         };
-        for (u64 offset{}; offset < size; offset += big_page_size) {
-            const GPUVAddr current_gpu_addr = gpu_addr + offset;
-            [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, true);
-            SetEntry(current_gpu_addr, entry_type, true);
-            const bool changed_backing = entry_type == EntryType::Mapped &&
-                current_entry_type == EntryType::Mapped &&
-                big_page_table_dev[PageEntryIndex(current_gpu_addr, true)] !=
-                    static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
-            if (current_entry_type != entry_type || changed_backing) {
-                if (modified_size == 0) {
-                    modified_start = current_gpu_addr;
-                }
-                modified_size += big_page_size;
-            } else {
-                flush_modified();
-            }
-            if (entry_type == EntryType::Mapped) {
-                const DAddr current_dev_addr = dev_addr + offset;
-                const auto index = PageEntryIndex(current_gpu_addr, true);
-                const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
-                big_page_table_dev.Set(index, sub_value);
-                const bool is_continuous = ([&] {
-                    uintptr_t base_ptr{
-                        reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(current_dev_addr))};
-                    if (base_ptr == 0) {
-                        return false;
+        if (entry_type == EntryType::Free) {
+            const GPUVAddr end_addr = gpu_addr + clamped_size;
+            for (GPUVAddr bp_addr = gpu_addr & ~big_page_mask; bp_addr < end_addr;
+                 bp_addr += big_page_size) {
+                const auto current_entry_type = GetEntry(bp_addr, true);
+                const bool full_big_page =
+                    bp_addr >= gpu_addr && bp_addr + big_page_size <= end_addr;
+                if (!full_big_page) {
+                    if (current_entry_type == EntryType::Free) {
+                        flush_modified();
+                        continue;
                     }
-                    for (DAddr start_cpu = current_dev_addr + page_size;
-                         start_cpu < current_dev_addr + big_page_size; start_cpu += page_size) {
-                        base_ptr += page_size;
-                        auto next_ptr = reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(start_cpu));
-                        if (next_ptr == 0 || base_ptr != next_ptr) {
-                            return false;
+                    if (current_entry_type == EntryType::Mapped) {
+                        const DAddr bp_dev_addr =
+                            DAddr(big_page_table_dev[PageEntryIndex(bp_addr, true)]) << cpu_page_bits;
+                        page_table.ReserveRange(bp_addr, big_page_size);
+                        for (u64 sub_offset = 0; sub_offset < big_page_size;
+                             sub_offset += page_size) {
+                            const GPUVAddr sub_gpu_addr = bp_addr + sub_offset;
+                            SetEntry(sub_gpu_addr, EntryType::Mapped, false);
+                            page_table[PageEntryIndex(sub_gpu_addr, false)] =
+                                static_cast<u32>((bp_dev_addr + sub_offset) >> cpu_page_bits);
+                        }
+                        SetBigPageContinuous(PageEntryIndex(bp_addr, true), false);
+                    } else if (current_entry_type == EntryType::Reserved) {
+                        for (u64 sub_offset = 0; sub_offset < big_page_size;
+                             sub_offset += page_size) {
+                            SetEntry(bp_addr + sub_offset, EntryType::Reserved, false);
                         }
                     }
-                    return true;
-                })();
-                SetBigPageContinuous(index, is_continuous);
+                    SetEntry(bp_addr, EntryType::Free, true);
+                    flush_modified();
+                    continue;
+                }
+                SetEntry(bp_addr, EntryType::Free, true);
+                if (current_entry_type != EntryType::Free) {
+                    if (modified_size == 0) {
+                        modified_start = bp_addr;
+                    }
+                    modified_size += big_page_size;
+                } else {
+                    flush_modified();
+                }
             }
-            remaining_size -= big_page_size;
+        } else {
+            for (u64 offset{}; offset < clamped_size; offset += big_page_size) {
+                const GPUVAddr current_gpu_addr = gpu_addr + offset;
+                [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, true);
+                SetEntry(current_gpu_addr, entry_type, true);
+                const bool changed_backing = entry_type == EntryType::Mapped &&
+                    current_entry_type == EntryType::Mapped &&
+                    big_page_table_dev[PageEntryIndex(current_gpu_addr, true)] !=
+                        static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
+                const u64 step = (std::min)(clamped_size - offset, big_page_size);
+                if (current_entry_type != entry_type || changed_backing) {
+                    if (modified_size == 0) {
+                        modified_start = current_gpu_addr;
+                    }
+                    modified_size += step;
+                } else {
+                    flush_modified();
+                }
+                if (entry_type == EntryType::Mapped) {
+                    const DAddr current_dev_addr = dev_addr + offset;
+                    const auto index = PageEntryIndex(current_gpu_addr, true);
+                    const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
+                    big_page_table_dev.Set(index, sub_value);
+                    const bool is_continuous = ([&] {
+                        uintptr_t base_ptr{
+                            reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(current_dev_addr))};
+                        if (base_ptr == 0) {
+                            return false;
+                        }
+                        for (DAddr start_cpu = current_dev_addr + page_size;
+                             start_cpu < current_dev_addr + big_page_size; start_cpu += page_size) {
+                            base_ptr += page_size;
+                            auto next_ptr =
+                                reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(start_cpu));
+                            if (next_ptr == 0 || base_ptr != next_ptr) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    })();
+                    SetBigPageContinuous(index, is_continuous);
+                }
+                remaining_size -= step;
+            }
         }
         flush_modified();
-        FinishPageTableOpLocked(gpu_addr, size, kind);
+        FinishPageTableOpLocked(gpu_addr, static_cast<size_t>(clamped_size), kind);
     }
     for (const auto& [modified_start, modified_size] : modified_ranges) {
         rasterizer->ModifyGPUMemory(unique_identifier, modified_start, modified_size);
@@ -339,21 +396,23 @@ GPUVAddr MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_b
 }
 
 void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size) {
-    if (size == 0) {
+    if (size == 0 || !IsWithinGPUAddressRange(gpu_addr)) {
         return;
     }
-    PreserveMapping(gpu_addr, size);
+    const u64 clamped_size = (std::min)(static_cast<u64>(size), address_space_size - gpu_addr);
+    PreserveMapping(gpu_addr, static_cast<size_t>(clamped_size));
     // The range is collected in a local vector: two threads that unmap at the same time would
     // otherwise share the member and overwrite each other's list.
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> unmapped;
-    GetSubmappedRangeImpl<false>(gpu_addr, size, unmapped);
+    GetSubmappedRangeImpl<false>(gpu_addr, static_cast<size_t>(clamped_size), unmapped);
 
     for (const auto& [map_addr, map_size] : unmapped) {
         rasterizer->UnmapMemory(map_addr, map_size);
     }
 
-    BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
-    PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
+    BigPageTableOp(gpu_addr, 0, static_cast<size_t>(clamped_size), PTEKind::INVALID,
+                   EntryType::Free);
+    PageTableOp(gpu_addr, 0, static_cast<size_t>(clamped_size), PTEKind::INVALID, EntryType::Free);
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {

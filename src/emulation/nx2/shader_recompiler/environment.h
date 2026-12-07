@@ -19,11 +19,8 @@
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ir/value.h"
-
-namespace Shader::Ampere {
-struct Instruction;
-}
 
 namespace Shader::IR {
 class Inst;
@@ -94,6 +91,11 @@ public:
     /// Native Switch 2 (SM86) 128-bit instructions if captured directly without Maxwell lowering.
     [[nodiscard]] virtual std::span<const Ampere::Instruction> NativeInstructions() const {
         return {};
+    }
+
+    /// Native programs: GPU virtual address of instruction 0 (`program_base + source_header_size`).
+    [[nodiscard]] virtual u64 NativeCodeAddress() const {
+        return 0;
     }
 
     /// Native programs: whether the 8-byte constant at (index, offset) is a mapped GPU address.

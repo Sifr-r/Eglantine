@@ -4,7 +4,7 @@
 [package]
 name = "eglantine_ampere_spirv"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 license = "GPL-3.0-or-later"
 
 [lib]

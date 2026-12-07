@@ -137,7 +137,8 @@ TranslateOutcome AmpereTranslator::TranslateSpecialReg(const Instruction& insn, 
     default:
         return Fail("unsupported SM86 special register");
     }
-    WriteReg(dst, val, guard, opcode == 0x9c3);
+    const bool is_uniform = opcode == 0x9c3;
+    WriteReg(is_uniform ? (dst & 63U) : dst, val, guard, is_uniform);
     return {};
 }
 
@@ -263,9 +264,9 @@ TranslateOutcome AmpereTranslator::TranslateSharedMem(const Instruction& insn, u
         addr = ir.ShiftLeftLogical(addr, ir.Imm32(stride + 1));
     }
     if (opcode == 0x988 && insn.Bits(91, 1) != 0) {
-        addr = ir.IAdd(addr, ReadReg(insn.Bits(64, 8), true));
+        addr = ir.IAdd(addr, ReadReg(insn.Bits(64, 6), true));
     } else if (opcode == 0x984 && insn.Bits(91, 1) != 0) {
-        addr = ir.IAdd(addr, ReadReg(insn.Bits(32, 8), true));
+        addr = ir.IAdd(addr, ReadReg(insn.Bits(32, 6), true));
     }
     if (imm_offset != 0) {
         addr = ir.IAdd(addr, ir.Imm32(imm_offset));
@@ -460,8 +461,19 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
     const bool is_signed = type == 1U;
     const bool uniform = opcode != 0x3a8;
     const u32 reg = uniform ? insn.Bits(64, 6) : insn.Bits(24, 8);
-    const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform), ReadReg(reg + 1, uniform),
-                                        SignExtend24(insn.Bits(40, 24)));
+    IR::U32 lo = ReadReg(reg, uniform);
+    IR::U32 hi = ReadReg(reg + 1, uniform);
+    if (uniform) {
+        const u32 base_reg = insn.Bits(24, 8);
+        if (base_reg < 255U) {
+            const IR::U32 off_lo = ReadReg(base_reg);
+            lo = IR::U32{ir.IAdd(lo, off_lo)};
+            const IR::U32 carry = IR::U32{
+                ir.Select(ir.ILessThan(lo, off_lo, false), ir.Imm32(1U), ir.Imm32(0U))};
+            hi = IR::U32{ir.IAdd(hi, carry)};
+        }
+    }
+    const IR::U64 addr = PackGlobalAddr(lo, hi, SignExtend24(insn.Bits(40, 24)));
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
     IR::U32 res;
     switch (*op) {
@@ -496,14 +508,44 @@ TranslateOutcome AmpereTranslator::TranslateAtomg(const Instruction& insn, u32 o
 TranslateOutcome AmpereTranslator::TranslateGlobalRed(const Instruction& insn, const GuardState&) {
     const u32 type = insn.Bits(73, 3);
     const u32 operation = insn.Bits(87, 3);
-    const bool uniform_addr = insn.Bits(24, 8) == 255;
-    const u32 reg = uniform_addr ? insn.Bits(64, 6) : insn.Bits(24, 8);
-    const IR::U64 addr = PackGlobalAddr(ReadReg(reg, uniform_addr), ReadReg(reg + 1, uniform_addr),
-                                        SignExtend24(insn.Bits(40, 24)));
+    const u32 base_reg = insn.Bits(24, 8);
+    const bool uniform_addr = insn.Bits(91, 1) != 0 || base_reg == 255U;
+    const u32 reg = uniform_addr ? insn.Bits(64, 6) : base_reg;
+    IR::U32 lo = ReadReg(reg, uniform_addr);
+    IR::U32 hi = ReadReg(reg + 1, uniform_addr);
+    if (uniform_addr && base_reg < 255U) {
+        const IR::U32 off_lo = ReadReg(base_reg);
+        lo = IR::U32{ir.IAdd(lo, off_lo)};
+        const IR::U32 carry = IR::U32{
+            ir.Select(ir.ILessThan(lo, off_lo, false), ir.Imm32(1U), ir.Imm32(0U))};
+        hi = IR::U32{ir.IAdd(hi, carry)};
+    }
+    const IR::U64 addr = PackGlobalAddr(lo, hi, SignExtend24(insn.Bits(40, 24)));
     const IR::U32 data = ReadReg(insn.Bits(32, 8));
     if (type == 3 && operation == 0) {
         (void)ir.GlobalAtomicF32Add(addr, ir.BitCast<IR::F32>(data));
         return {};
+    }
+    if (type == 4) {
+        static constexpr IR::FpControl f16_control{
+            .no_contraction = false,
+            .rounding = IR::FpRounding::RN,
+            .fmz_mode = IR::FmzMode::DontCare,
+        };
+        const IR::Value unpacked = ir.UnpackFloat2x16(data);
+        switch (operation) {
+        case 0:
+            (void)ir.GlobalAtomicF16x2Add(addr, unpacked, f16_control);
+            return {};
+        case 1:
+            (void)ir.GlobalAtomicF16x2Min(addr, unpacked, f16_control);
+            return {};
+        case 2:
+            (void)ir.GlobalAtomicF16x2Max(addr, unpacked, f16_control);
+            return {};
+        default:
+            break;
+        }
     }
     if (type == 0 || type == 1) {
         const bool is_signed = type == 1;
@@ -579,10 +621,10 @@ TranslateOutcome AmpereTranslator::TranslateLdsm(const Instruction& insn, u32,
     const u32 count = 1U << count_bits;
     const bool transpose = insn.Bits(78, 1) != 0U;
     const bool uniform_offset = insn.Bits(91, 1) != 0U;
-    const u32 ur_off = insn.Bits(32, 8);
+    const u32 ur_off = insn.Bits(32, uniform_offset ? 6U : 8U);
     const u32 dst = insn.Bits(16, 8);
     if ((insn.words[2] & ~0x08004300U) != 0U || (!uniform_offset && ur_off != 0U) ||
-        (uniform_offset && ur_off >= 63U && ur_off != 255U) || dst + count > 255U) {
+        dst + count > 255U) {
         return Fail("unsupported LDSM mode");
     }
 

@@ -49,7 +49,7 @@ INx2GraphicsSystemSession::INx2GraphicsSystemSession(Core::System& system_)
         {5, &INx2GraphicsSystemSession::Stub, "Unknown5"},
         {101, &INx2GraphicsSystemSession::Stub, "CreateContext"},
         {202, &INx2GraphicsSystemSession::OpenSyncptSession, "InitializeSyncptContext"},
-        {204, &INx2GraphicsSystemSession::AttachSyncptMemory, "AttachSyncptMemory (guessed)"},
+        {204, &INx2GraphicsSystemSession::AttachSyncptMemory, "AttachSyncptMemory"},
         {305, &INx2GraphicsSystemSession::OpenViSession, "InitializeDisplayContext"},
         {497, &INx2GraphicsSystemSession::OpenGpuSession, "CreateGpuSessionWithRemoteMemory"},
         {111, &INx2GraphicsSystemSession::CreateNativeMemory, "CreateNativeMemory"},
@@ -890,8 +890,15 @@ void INx2GraphicsSystemSession::OpenNvsrvSession(HLERequestContext& ctx) {
     // 13 = SetGraphicsFirmwareMemoryMarginEnabled), so serve it with Eden's nvdrv on the shared
     // module. The nx2: name keeps unknown commands auto-stubbed and logged.
     LOG_WARNING(Service, "(STUBBED) nx2:gsv TIPC 1402, returning an nvdrv-backed nx2:nvsrv session");
-    auto module = system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv", true)->GetModule();
-    auto nvsrv = std::make_shared<Nvidia::NVDRV>(system, module, "nx2:nvsrv");
+    auto nvdrv = system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv", true);
+    auto module = nvdrv ? nvdrv->GetModule() : nullptr;
+    if (!module) {
+        LOG_ERROR(Service, "nx2:gsv TIPC 1402 nvdrv service/module unavailable");
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultUnknown);
+        return;
+    }
+    auto nvsrv = std::make_shared<Nvidia::NVDRV>(system, std::move(module), "nx2:nvsrv");
     nvsrv->InitializeForProcess(ctx.GetThread().GetOwnerProcess());
     ReturnRawSession(system, ctx, std::move(nvsrv));
 }

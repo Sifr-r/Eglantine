@@ -10,7 +10,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "emulation/ds/cartridge.h"
+#include "emulation/ds/dma_timers.h"
 #include "emulation/ds/emulator.h"
+#include "emulation/ds/memory.h"
 #include "emulation/ds/types.h"
 
 namespace {
@@ -322,4 +324,27 @@ TEST_CASE("DS Dual-Engine PPU renders VRAM direct display, backdrop, and POWCNT1
     REQUIRE(emu->BottomScreen()[0] == 0xFF00'00FFu); // Red on bottom
     REQUIRE(emu->CombinedVideo()[0] == 0xFFFF'0000u);
     REQUIRE(emu->CombinedVideo()[ScreenHeight * ScreenWidth] == 0xFF00'00FFu);
+}
+
+TEST_CASE("DS IO 0x0400024A..0x0400024B and self-targeting DMA are safe", "[ds]") {
+    using namespace Emulation::Ds;
+    MemoryBus bus;
+    bus.Write8(CpuId::Arm9, 0x0400024Au, 0xAAu);
+    bus.Write8(CpuId::Arm9, 0x0400024Bu, 0xBBu);
+    bus.Write16(CpuId::Arm9, 0x0400024Au, 0xCCDDu);
+    REQUIRE(bus.Read8(CpuId::Arm9, 0x0400024Au) == 0u);
+    REQUIRE(bus.Read8(CpuId::Arm9, 0x0400024Bu) == 0u);
+    REQUIRE(bus.Read16(CpuId::Arm9, 0x0400024Au) == 0u);
+    bus.Write8(CpuId::Arm9, 0x04100000u, 0x55u);
+
+    DmaController dma;
+    DmaController::BusCallbacks callbacks{};
+    callbacks.read32 = [](std::uint32_t) -> std::uint32_t { return 0x8400'0001u; };
+    callbacks.write32 = [&dma, &callbacks](std::uint32_t, std::uint32_t val) {
+        (void)dma.WriteControl(0u, 0u, true, callbacks);
+        (void)dma.WriteControl(0u, val, true, callbacks);
+    };
+    dma.WriteSource(0u, 0x02000000u);
+    dma.WriteDest(0u, 0x040000BCu);
+    (void)dma.WriteControl(0u, 0x8400'0001u, true, callbacks);
 }

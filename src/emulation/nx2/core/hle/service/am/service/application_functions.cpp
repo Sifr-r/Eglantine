@@ -124,7 +124,7 @@ IApplicationFunctions::IApplicationFunctions(Core::System& system_, std::shared_
         {190, &IApplicationFunctions::StubReplyZeroed, "SendServerMaintenanceOverlayNotification"},
         {200, D<&IApplicationFunctions::GetLastApplicationExitReason>, "GetLastApplicationExitReason"},
         {210, D<&IApplicationFunctions::GetOperationModeRefreshEvent>, "GetOperationModeRefreshEvent (guessed)"},
-        {220, &IApplicationFunctions::StubReplyZeroed, "Unknown220"}, // [20.0.0+]
+        {220, &IApplicationFunctions::StubReplyZeroed, "SetAudioOutputPolicy"}, // [20.0.0+]
         {230, D<&IApplicationFunctions::IsTensorRtSupported>, "IsTensorRtSupported"},
         {300, &IApplicationFunctions::StubReplyInterface, "CreateMovieWriter"}, // [19.0.0+]
         {310, &IApplicationFunctions::StubReplyZeroed, "Unknown310"}, // [20.0.0+]
@@ -475,7 +475,10 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
            kind == ProgramSpecifyKind::RestartProgram);
 
     // Copy user channel ownership into the system so that it will be preserved
-    system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+    {
+        std::scoped_lock lk{m_applet->lock};
+        system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+    }
     system.ExecuteProgram(value);
     R_SUCCEED();
 }
@@ -490,7 +493,10 @@ Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application
                                        ? 0
                                        : application_id - FileSys::GetBaseTitleID(application_id);
 
-        system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+        {
+            std::scoped_lock lk{m_applet->lock};
+            system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+        }
         system.ExecuteProgram(program_index);
         R_SUCCEED();
     }
@@ -501,13 +507,19 @@ Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application
 
 Result IApplicationFunctions::ClearUserChannel() {
     LOG_DEBUG(Service_AM, "called");
-    m_applet->user_channel_launch_parameter.clear();
+    {
+        std::scoped_lock lk{m_applet->lock};
+        m_applet->user_channel_launch_parameter.clear();
+    }
     R_SUCCEED();
 }
 
 Result IApplicationFunctions::UnpopToUserChannel(SharedPointer<IStorage> storage) {
     LOG_DEBUG(Service_AM, "called");
-    m_applet->user_channel_launch_parameter.push_back(storage->GetData());
+    {
+        std::scoped_lock lk{m_applet->lock};
+        m_applet->user_channel_launch_parameter.push_back(storage->GetData());
+    }
     R_SUCCEED();
 }
 

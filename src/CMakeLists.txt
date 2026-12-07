@@ -89,6 +89,7 @@ if(MSVC AND NOT CXX_CLANG)
     # /Zc:inline          - Let codegen omit inline functions in object files
     # /Zc:preprocessor    - Enable standards-conforming preprocessor
     # /Zc:throwingNew     - Let codegen assume `operator new` (without std::nothrow) will never return null
+    # /Zc:__cplusplus     - Report accurate __cplusplus value for C++23/26 feature checks
     # /GT                 - Supports fiber safety for data allocated using static thread-local storage
     add_compile_options(
         /MP
@@ -96,13 +97,13 @@ if(MSVC AND NOT CXX_CLANG)
         /Zo
         /permissive-
         /EHsc
-        /std:c++20
         /utf-8
         /volatile:iso
         /Zc:externConstexpr
         /Zc:inline
         /Zc:preprocessor
         /Zc:throwingNew
+        $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
         /GT
 
         # External headers diagnostics

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <fmt/ranges.h>
 #include "common/common_types.h"
 #include "common/settings_common.h"
@@ -104,8 +105,8 @@ public:
         Type temp{};
         if constexpr (std::is_enum_v<Type>) {
             auto const r_min = std::underlying_type_t<Type>(0);
-            auto const r_max = std::underlying_type_t<Type>(EnumMetadata<Type>::GetLast());
-            temp = Type(std::clamp(std::underlying_type_t<Type>(val), r_min, r_max));
+            auto const r_max = std::to_underlying(EnumMetadata<Type>::GetLast());
+            temp = Type(std::clamp(std::to_underlying(val), r_min, r_max));
         } else {
             temp = ranged ? std::clamp(val, this->minimum, this->maximum) : val;
         }
@@ -136,7 +137,7 @@ protected:
         } else if constexpr (std::is_floating_point_v<Type>) {
             return fmt::format("{:f}", value_);
         } else if constexpr (std::is_enum_v<Type>) {
-            return std::to_string(std::underlying_type_t<Type>(value_));
+            return std::to_string(std::to_underlying(value_));
         } else {
             return std::to_string(value_);
         }
@@ -382,8 +383,8 @@ public:
         Type temp{};
         if constexpr (std::is_enum_v<Type>) {
             auto const r_min = std::underlying_type_t<Type>(0);
-            auto const r_max = std::underlying_type_t<Type>(EnumMetadata<Type>::GetLast());
-            temp = Type(std::clamp(std::underlying_type_t<Type>(val), r_min, r_max));
+            auto const r_max = std::to_underlying(EnumMetadata<Type>::GetLast());
+            temp = Type(std::clamp(std::to_underlying(val), r_min, r_max));
         } else {
             temp = ranged ? std::clamp(val, this->minimum, this->maximum) : val;
         }

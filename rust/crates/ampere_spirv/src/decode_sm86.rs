@@ -375,6 +375,7 @@ pub enum DecodedOp {
         hi: bool,
         neg_b: bool,
         x_mode: bool,
+        carry_in: PredGuard,
         carry_out: u8,
     },
     Ulea {
@@ -384,6 +385,8 @@ pub enum DecodedOp {
         scale: u8,
         hi: bool,
         neg_b: bool,
+        x_mode: bool,
+        carry_in: PredGuard,
     },
     Lop3 {
         dst: u8,
@@ -665,12 +668,6 @@ pub enum DecodedOp {
         a: FloatSrc,
         b: FloatSrc,
         merge: bool,
-    },
-    I2fp {
-        dst: u8,
-        src: SrcOperand,
-        src_signed: bool,
-        round_mode: u8,
     },
     Hmnmx2 {
         dst: u8,
@@ -1220,8 +1217,11 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
             if target_bytes < 0 || target_bytes % 16 != 0 {
                 return Err("unaligned BRA target");
             }
+            let Ok(target_index) = i32::try_from(target_bytes / 16) else {
+                return Err("BRA target index overflow");
+            };
             DecodedOp::Bra {
-                target_index: (target_bytes / 16) as i32,
+                target_index,
                 extra_pred,
             }
         }
@@ -1365,6 +1365,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
             hi: insn.bits(80, 1) != 0,
             neg_b: raw_opcode != 0x811 && insn.bits(63, 1) != 0,
             x_mode: insn.bits(74, 1) != 0,
+            carry_in: parse_guard(insn.bits(87, 4)),
             carry_out: insn.bits(81, 3) as u8,
         },
         0x291 | 0x891 | 0xa91 => DecodedOp::Ulea {
@@ -1374,6 +1375,8 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
             scale: insn.bits(75, 5) as u8,
             hi: insn.bits(80, 1) != 0,
             neg_b: raw_opcode != 0x891 && insn.bits(63, 1) != 0,
+            x_mode: insn.bits(74, 1) != 0,
+            carry_in: parse_guard(insn.bits(87, 4)),
         },
         0x226 => {
             if (insn.words[2] & !0xffu32) != 0x1000 {
@@ -1654,7 +1657,8 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
             cmp: decode_float_cmp(insn.bits(76, 4)).ok_or("invalid FSET cmp")?,
             logic: decode_bool_comb(insn.bits(74, 2)).ok_or("invalid FSET logic")?,
             accum: parse_guard(insn.bits(87, 4)),
-            bool_float: insn.bits(80, 1) != 0,
+            // Bit 80 is FTZ; SM86 FSET (0x20a..0xc0a) is always FSET.BF (1.0f).
+            bool_float: true,
         },
         0x20b | 0x80b | 0xa0b | 0xc0b => DecodedOp::Fsetp {
             dst_p: insn.bits(81, 3) as u8,
@@ -1800,12 +1804,22 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
                 merge,
             }
         }
-        0x245 | 0x845 | 0xa45 | 0xc45 => DecodedOp::I2fp {
-            dst,
-            src: decode_src(insn, 1, "invalid I2FP src")?,
-            src_signed: insn.bits(74, 1) != 0,
-            round_mode: insn.bits(78, 2) as u8,
-        },
+        0x245 | 0x845 | 0xa45 | 0xc45 => {
+            let dst_f16 = match insn.bits(75, 2) {
+                1 => true,
+                2 => false,
+                _ => return Err("unsupported I2F dst format"),
+            };
+            DecodedOp::I2f {
+                dst,
+                src: decode_src(insn, 1, "invalid I2F src")?,
+                src_signed: insn.bits(74, 1) != 0,
+                src_bits: 32,
+                byte_lane: 0,
+                dst_f16,
+                abs: false,
+            }
+        }
         0x240 | 0x840 => DecodedOp::Hmnmx2 {
             dst,
             a: decode_half_operand(insn, 0).ok_or("invalid HMNMX2 a")?,
@@ -2026,7 +2040,7 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
                     _ => return Err("unsupported RED type/width"),
                 };
                 let base_reg = insn.bits(24, 8) as u8;
-                let uniform_reg = if base_reg == 255 {
+                let uniform_reg = if insn.bits(91, 1) != 0 || base_reg == 255 {
                     let u = insn.bits(64, 6) as u8;
                     (u != 63).then_some(u)
                 } else {
@@ -2165,14 +2179,15 @@ fn decode_op(index: usize, insn: &Instruction, raw_opcode: u32) -> Result<Decode
                 return Err("unsupported LDSM count");
             }
             let uniform_offset = insn.bits(91, 1) != 0;
-            let ur_off = insn.bits(32, 8) as u8;
-            if (insn.words[2] & !0x0800_4300) != 0 || (!uniform_offset && ur_off != 0) {
+            let raw_ur = insn.bits(32, 8) as u8;
+            if (insn.words[2] & !0x0800_4300) != 0 || (!uniform_offset && raw_ur != 0) {
                 return Err("unsupported LDSM mode");
             }
+            let ur_off = raw_ur & 0x3f;
             DecodedOp::Ldsm {
                 dst,
                 base_reg: insn.bits(24, 8) as u8,
-                uniform_reg: uniform_offset.then_some(ur_off),
+                uniform_reg: (uniform_offset && ur_off != 63).then_some(ur_off),
                 imm_offset: insn.sbits(40, 24),
                 count: 1u8 << size_bits,
                 transpose: insn.bits(78, 1) != 0,

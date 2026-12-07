@@ -15,7 +15,7 @@ namespace Shader::Ampere {
 struct Instruction {
     std::array<u32, 4> words;
 
-    u32 Bits(u32 offset, u32 count) const {
+    constexpr u32 Bits(u32 offset, u32 count) const noexcept {
         u64 bits = words[offset / 32];
         if (offset / 32 + 1 < words.size()) {
             bits |= u64{words[offset / 32 + 1]} << 32;
@@ -27,7 +27,8 @@ static_assert(sizeof(Instruction) == 16);
 
 namespace detail {
 
-inline s64 DecodeBranchRelative(const Instruction& insn, bool mask_low_two_bits = false) {
+inline constexpr s64 DecodeBranchRelative(const Instruction& insn,
+                                        bool mask_low_two_bits = false) noexcept {
     const u32 low = mask_low_two_bits ? (insn.words[1] & ~3U) : insn.words[1];
     const u64 raw = low | (u64{insn.words[2] & 0x3ffff} << 32);
     return static_cast<s64>(raw << 14) >> 14;
@@ -35,7 +36,7 @@ inline s64 DecodeBranchRelative(const Instruction& insn, bool mask_low_two_bits 
 
 } // namespace detail
 
-inline u64 NativeProgramKey(std::span<const Instruction> source) {
+inline constexpr u64 NativeProgramKey(std::span<const Instruction> source) noexcept {
     u64 hash = 14695981039346656037ULL;
     for (const auto& instruction : source) {
         for (u32 word : instruction.words) {

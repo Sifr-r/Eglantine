@@ -20,6 +20,14 @@ class KEvent;
 
 namespace Service {
 
+[[nodiscard]] inline constexpr u8 DecodeNx2SyncptMode(u32 raw_word) noexcept {
+    return static_cast<u8>(raw_word & 0xFFU);
+}
+
+[[nodiscard]] inline constexpr bool IsValidNx2SyncptMode(u8 mode) noexcept {
+    return mode <= 1U;
+}
+
 // Placeholder for the Switch 2 NVIDIA driver server (nn::nvsrv). It has no handlers, so every
 // command (CMIF or TIPC) gets an empty success and is logged through the nx2: prefix.
 class INx2NvsrvSession final : public ServiceFramework<INx2NvsrvSession> {
@@ -48,6 +56,7 @@ private:
     // Map nodes are stable, so a registered action can hold a reference to its request.
     struct SlotRequest {
         u32 syncpoint{};
+        u64 generation{};
         std::atomic<bool> pending{};
         Tegra::Host1x::SyncpointManager::ActionHandle handle{};
     };

@@ -674,7 +674,7 @@ impl Shell {
                 focus,
                 hover_border: true,
                 hover_opacity: 0.92,
-                click_mode: ItemClickMode::OpenOnDoubleOrRight,
+                click_mode: ItemClickMode::Open,
             },
             Some(thumb),
             trailing,
@@ -695,7 +695,7 @@ impl Shell {
         let focus = style.focus.map_or(0x9b8cff, |c| c.0);
         let tile_radius = f32::from(style.radius.unwrap_or(10));
         let tile_padding = f32::from(style.padding.unwrap_or(6));
-        let art_radius = inner_radius(tile_radius, tile_padding).clamp(2.0, tile_radius);
+        let art_radius = clamped_art_radius(tile_radius, tile_padding);
         let art = div()
             .h(px(110.0))
             .w_full()
@@ -852,6 +852,14 @@ impl Shell {
     }
 }
 
+fn clamped_art_radius(tile_radius: f32, tile_padding: f32) -> f32 {
+    if tile_radius <= 2.0 {
+        inner_radius(tile_radius, tile_padding).clamp(0.0, tile_radius.max(0.0))
+    } else {
+        inner_radius(tile_radius, tile_padding).clamp(2.0, tile_radius)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,5 +871,14 @@ mod tests {
         let theme = eglantine_theme::Theme::default();
         let shell = theme.component(Some(ConsoleId::GameCube), ThemeComponent::Shell);
         assert_eq!(shell.background.map(|c| c.0), Some(0x14112b));
+    }
+
+    #[test]
+    fn clamped_art_radius_handles_small_and_zero_tile_radii() {
+        assert_eq!(clamped_art_radius(0.0, 6.0), 0.0);
+        assert_eq!(clamped_art_radius(1.0, 0.0), 1.0);
+        assert_eq!(clamped_art_radius(1.0, 6.0), 0.0);
+        assert_eq!(clamped_art_radius(2.0, 0.0), 2.0);
+        assert_eq!(clamped_art_radius(10.0, 6.0), 4.0);
     }
 }

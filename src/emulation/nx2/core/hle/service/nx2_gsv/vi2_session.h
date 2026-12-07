@@ -77,7 +77,7 @@ private:
         size_t next{};
         u32 last{};
         void Push(u32 white) {
-            std::swap(counts[next], last);
+            counts[next] = std::exchange(last, white);
             next = (next + 1) % counts.size();
         }
         u32 Median() const {
@@ -108,6 +108,8 @@ private:
     void CaptureFrame();
     void DumpRanges();
     void CancelClientBuffer(HLERequestContext& ctx);
+    [[nodiscard]] bool ValidateDefaultDisplayName(HLERequestContext& ctx,
+                                                  std::size_t word_offset) const;
     void QueryDisplayRefreshRate(HLERequestContext& ctx);
     void QueryDisplayHdrPaperWhite(HLERequestContext& ctx);
     void QueryDisplayHdrStatus(HLERequestContext& ctx);

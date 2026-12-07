@@ -12,8 +12,8 @@ use gpui::{
 };
 
 use super::console_views::{
-    CollectionSpec, ConsoleDeckSpec, ItemClickMode, ListRowSpec, ToolbarSpec, responsive_columns,
-    top_screen_stage, wrap_animated_tile_halo,
+    CollectionRenderers, CollectionSpec, ConsoleDeckSpec, ItemClickMode, ListRowSpec, TileHaloSpec,
+    ToolbarSpec, responsive_columns, top_screen_stage, wrap_animated_tile_halo,
 };
 use super::rounded_image::{inner_radius, rounded_cover_img};
 use super::switch_home::lerp_rgb;
@@ -116,9 +116,13 @@ impl Shell {
             },
             window,
             cx,
-            |shell, index, cols, cx| shell.ds_card_tile(index, cols, cx).into_any_element(),
-            |shell, slot, cols, empty, cx| shell.ds_empty_card_slot(slot, cols, empty, cx).into_any_element(),
-            |shell, index, cx| shell.ds_list_row(index, cx).into_any_element(),
+            CollectionRenderers {
+                tile: |shell, index, cols, cx| shell.ds_card_tile(index, cols, cx).into_any_element(),
+                empty_slot: |shell, slot, cols, empty, cx| {
+                    shell.ds_empty_card_slot(slot, cols, empty, cx).into_any_element()
+                },
+                list_row: |shell, index, cx| shell.ds_list_row(index, cx).into_any_element(),
+            },
         );
 
         column()
@@ -539,13 +543,15 @@ impl Shell {
 
         wrap_animated_tile_halo(
             card_inner,
-            columns,
-            tile_radius,
-            focus,
-            active,
-            motion,
-            ("ds-card-halo", index),
-            1350,
+            TileHaloSpec {
+                columns,
+                tile_radius,
+                focus,
+                active,
+                motion,
+                anim_id: ("ds-card-halo", index),
+                duration_ms: 1350,
+            },
             move |delta| (lerp_rgb(focus_bright, focus, delta), lerp_rgb(focus, focus_glow, delta)),
         )
     }
@@ -706,7 +712,7 @@ impl Shell {
                 focus,
                 hover_border: false,
                 hover_opacity: 0.90,
-                click_mode: ItemClickMode::DetailsOnDoubleOrRight,
+                click_mode: ItemClickMode::Details,
             },
             Some(thumb),
             Some(trailing),

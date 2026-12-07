@@ -111,7 +111,6 @@ private:
     std::mutex swapchain_mutex;
     std::mutex queue_mutex;
     std::mutex free_mutex;
-    std::jthread present_thread;
     bool blit_supported;
     bool storage_supported;
     bool use_present_thread;
@@ -120,6 +119,7 @@ private:
     std::atomic<std::size_t> image_count{};
     std::atomic<std::size_t> swapchain_image_count{};
     std::atomic<VkFormat> swapchain_image_format{};
+    std::jthread present_thread;
 };
 
 } // namespace Vulkan

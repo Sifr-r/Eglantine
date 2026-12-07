@@ -14,6 +14,7 @@ namespace Emulation::Ctr {
 namespace {
 
 constexpr std::uint64_t AddressSpaceLimit = 0x1'0000'0000ULL;
+constexpr std::uint64_t MaxOwnedMemoryBytes = FcramSize;
 
 // ConfigMem offsets (Citra ConfigMem::ConfigMemDef).
 constexpr std::size_t ConfigKernelVersionOffset = 0x00U;
@@ -140,6 +141,14 @@ bool MemorySystem::MapOwnedMemory(std::uint32_t vaddr, std::uint32_t size, PageP
     if (!IsValidPageAlignedRange(vaddr, size)) {
         return false;
     }
+    std::uint64_t total_owned_bytes = 0u;
+    for (const auto& existing : owned_regions_) {
+        total_owned_bytes += existing->storage.size();
+    }
+    if (static_cast<std::uint64_t>(size) > MaxOwnedMemoryBytes ||
+        total_owned_bytes + static_cast<std::uint64_t>(size) > MaxOwnedMemoryBytes) {
+        return false;
+    }
 
     auto region = std::make_unique<OwnedRegion>();
     region->base = vaddr;
@@ -189,6 +198,27 @@ void MemorySystem::UnmapRange(std::uint32_t vaddr, std::uint32_t size) {
     for (std::size_t i = 0; i < num_pages; ++i) {
         page_table_[first_page + i] = PageEntry{};
     }
+
+    const std::uint64_t unmap_begin = static_cast<std::uint64_t>(vaddr);
+    const std::uint64_t unmap_end = unmap_begin + static_cast<std::uint64_t>(size);
+    std::erase_if(owned_regions_, [this, unmap_begin, unmap_end](const auto& region) {
+        const std::uint64_t reg_begin = static_cast<std::uint64_t>(region->base);
+        const std::uint64_t reg_end = reg_begin + static_cast<std::uint64_t>(region->size);
+        if (reg_end <= unmap_begin || reg_begin >= unmap_end) {
+            return false;
+        }
+        const std::uint8_t* const data_begin = region->storage.data();
+        const std::uint8_t* const data_end = data_begin + region->storage.size();
+        const std::size_t reg_first_page = static_cast<std::size_t>(region->base >> PageBits);
+        const std::size_t reg_num_pages = static_cast<std::size_t>(region->size >> PageBits);
+        for (std::size_t p = 0; p < reg_num_pages; ++p) {
+            const std::uint8_t* const ptr = page_table_[reg_first_page + p].ptr;
+            if (ptr >= data_begin && ptr < data_end) {
+                return false;
+            }
+        }
+        return true;
+    });
 }
 
 bool MemorySystem::ProtectRange(std::uint32_t vaddr, std::uint32_t size, PagePermission perm) {

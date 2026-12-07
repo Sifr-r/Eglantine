@@ -20,6 +20,8 @@ RUST_SESSION = os.path.join(ROOT, "rust", "apps", "eglantine_gpui", "src", "sess
 RUST_HOST_TOOL = os.path.join(ROOT, "rust", "apps", "eglantine_gpui", "src", "host_tool.rs")
 RUST_CONTROLLER = os.path.join(ROOT, "rust", "apps", "eglantine_gpui", "src", "controller.rs")
 RUST_SWKBD = os.path.join(ROOT, "rust", "apps", "eglantine_gpui", "src", "software_keyboard.rs")
+CPP_IPC_PIPE_H = os.path.join(ROOT, "src", "gpui_ipc", "gpui_pipe.h")
+CPP_IPC_WIRE_CPP = os.path.join(ROOT, "src", "gpui_ipc", "gpui_wire.cpp")
 CPP_YUZU_SESSION = os.path.join(ROOT, "src", "yuzu_cmd", "gpui_session.cpp")
 CPP_YUZU_EVENT_SOURCES = [
     os.path.join(ROOT, "src", "yuzu_cmd", "gpui_session.cpp"),
@@ -72,9 +74,11 @@ def strip_line_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
-def extract_rust_enum_variants(source: str, enum_name: str) -> dict[str, set[str]]:
+def extract_rust_enum_variants(
+    source: str, enum_name: str, struct_sources: list[str] | None = None
+) -> dict[str, set[str]]:
     """Parse a serde snake_case enum into {wire_name: set(field_names)}, skipping #[serde(other)]."""
-    match = re.search(rf"\benum\s+{re.escape(enum_name)}\s*\{{", source)
+    match = re.search(rf"\benum\s+{re.escape(enum_name)}(?:<[^>]*>)?\s*\{{", source)
     if not match:
         raise AssertionError(f"Could not find Rust enum {enum_name}")
     body = strip_line_comments(extract_balanced_block(source, match.end() - 1))
@@ -109,6 +113,12 @@ def extract_rust_enum_variants(source: str, enum_name: str) -> dict[str, set[str
         elif idx < len(body) and body[idx] == "(":
             tuple_body = extract_balanced_block(body, idx, "(", ")")
             idx += len(tuple_body) + 2
+            inner_name = tuple_body.strip()
+            if struct_sources and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner_name):
+                for struct_src in struct_sources:
+                    if re.search(rf"\bstruct\s+{re.escape(inner_name)}\s*\{{", struct_src):
+                        fields = extract_rust_struct_fields(struct_src, inner_name)
+                        break
 
         if any("other" in attr for attr in pending_attrs):
             pending_attrs.clear()
@@ -209,7 +219,7 @@ def extract_cpp_function_body(source: str, signature_regex: str) -> str:
 
 
 def extract_cpp_state_names(source: str) -> set[str]:
-    body = extract_cpp_function_body(source, r"StateName\s*\([^)]*\)\s*\{")
+    body = extract_cpp_function_body(source, r"StateName\s*\([^)]*\)\s*(?:noexcept\s*)?\{")
     return set(re.findall(r'return\s+"([a-z_]+)"\s*;', body))
 
 
@@ -248,6 +258,8 @@ class GpuiProtocolContractTests(unittest.TestCase):
         cls.rust_host_tool = read_text(RUST_HOST_TOOL)
         cls.rust_controller = read_text(RUST_CONTROLLER)
         cls.rust_swkbd = read_text(RUST_SWKBD)
+        cls.cpp_ipc_pipe_h = read_text(CPP_IPC_PIPE_H)
+        cls.cpp_ipc_wire = read_text(CPP_IPC_WIRE_CPP)
         cls.cpp_yuzu = read_text(CPP_YUZU_SESSION)
         cls.cpp_dolphin = read_text(CPP_DOLPHIN_PROTOCOL)
         cls.cpp_dolphin_main = read_text(CPP_DOLPHIN_MAIN)
@@ -294,17 +306,14 @@ class GpuiProtocolContractTests(unittest.TestCase):
         version = self.schema["x-protocol"]["version"]
         self.assertRegex(self.rust_session, rf"const\s+PROTOCOL\s*:\s*u32\s*=\s*{version}\s*;")
         self.assertRegex(self.rust_controller, rf"const\s+BRIDGE_PROTOCOL_VERSION\s*:\s*u32\s*=\s*{version}\s*;")
-        self.assertRegex(self.cpp_yuzu, rf"ProtocolVersion\s*=\s*{version}\s*;")
-        self.assertRegex(self.cpp_dolphin, rf"ProtocolVersion\s*=\s*{version}\s*;")
+        self.assertRegex(self.cpp_ipc_pipe_h, rf"ProtocolVersion\s*=\s*{version}\s*;")
 
         schema_states = set(self.defs["session_state"]["enum"])
         rust_states = set(extract_rust_enum_variants(self.rust_session, "State").keys())
-        yuzu_states = extract_cpp_state_names(self.cpp_yuzu)
-        dolphin_states = extract_cpp_state_names(self.cpp_dolphin)
+        ipc_states = extract_cpp_state_names(self.cpp_ipc_pipe_h)
 
         self.assertEqual(rust_states, schema_states)
-        self.assertEqual(yuzu_states, schema_states)
-        self.assertEqual(dolphin_states, schema_states)
+        self.assertEqual(ipc_states, schema_states)
 
         schema_tas = set(self.defs["tas_state"]["enum"])
         rust_tas = set(extract_rust_enum_variants(self.rust_session, "TasState").keys())
@@ -317,8 +326,8 @@ class GpuiProtocolContractTests(unittest.TestCase):
     def test_session_commands_match_schema_across_rust_yuzu_and_dolphin(self) -> None:
         schema_cmds = self.schema_messages("session_command", "command")
 
-        # 1. Rust GPUI command emitter
-        rust_cmds = extract_rust_sent_commands(self.rust_session)
+        # 1. Rust GPUI SessionCommand enum
+        rust_cmds = extract_rust_enum_variants(self.rust_session, "SessionCommand")
         self.assertEqual(set(rust_cmds.keys()), set(schema_cmds.keys()))
         for name, fields in rust_cmds.items():
             with self.subTest(impl="rust", command=name):
@@ -334,6 +343,17 @@ class GpuiProtocolContractTests(unittest.TestCase):
                     f"Rust omits required fields for {name}: {required - fields}",
                 )
 
+        # Shared C++ common command parser (gpui_wire.cpp)
+        wire_parse_body = extract_cpp_function_body(
+            self.cpp_ipc_wire, r"WireParseStatus\s+ParseCommonRequest\s*\([^)]*\)\s*\{"
+        )
+        wire_cmds_raw = extract_cpp_if_chain_commands(
+            wire_parse_body,
+            r"out\.command_name",
+            r'(?:Parse(?:Int|Uint|Bool|String)Field|FindJsonField)\(\s*line\s*,\s*"([a-z0-9_]+)"',
+        )
+        wire_cmds = {cmd: set(fields) - COMMAND_ENVELOPE_FIELDS for cmd, fields in wire_cmds_raw.items()}
+
         # 2. C++ yuzu_cmd command parser
         yuzu_parse_body = extract_cpp_function_body(self.cpp_yuzu, r"void\s+Session::Parse\s*\([^)]*\)\s*\{")
         yuzu_cmds = extract_cpp_if_chain_commands(
@@ -342,11 +362,11 @@ class GpuiProtocolContractTests(unittest.TestCase):
             r'message(?:\.contains\(\s*"([a-z0-9_]+)"\s*\)|\[\s*"([a-z0-9_]+)"\s*\])',
         )
         # Normalize regex tuple groups from alternation
-        yuzu_cmds_clean = {
-            cmd: {g for pair in fields for g in (pair if isinstance(pair, tuple) else (pair,)) if g}
-            - COMMAND_ENVELOPE_FIELDS
-            for cmd, fields in yuzu_cmds.items()
-        }
+        yuzu_cmds_clean = dict(wire_cmds)
+        for cmd, fields in yuzu_cmds.items():
+            yuzu_cmds_clean[cmd] = {
+                g for pair in fields for g in (pair if isinstance(pair, tuple) else (pair,)) if g
+            } - COMMAND_ENVELOPE_FIELDS
         expected_yuzu = {
             name for name, spec in schema_cmds.items() if "yuzu_cmd" in spec["x-workers"]
         }
@@ -356,15 +376,12 @@ class GpuiProtocolContractTests(unittest.TestCase):
                 allowed = set(schema_cmds[name]["properties"].keys()) - COMMAND_ENVELOPE_FIELDS
                 self.assertEqual(fields, allowed)
 
-        # 3. C++ Dolphin command parser
+        # 3. C++ Dolphin command parser (delegates common commands to GpuiIpc::ParseCommonRequest)
         dolphin_parse_body = extract_cpp_function_body(
             self.cpp_dolphin, r"void\s+GpuiSession::ParseLine\s*\([^)]*\)\s*\{"
         )
-        dolphin_cmds = extract_cpp_if_chain_commands(
-            dolphin_parse_body,
-            r"\*cmd_str",
-            r'Parse(?:Int|String|Bool)Field\(\s*line\s*,\s*"([a-z0-9_]+)"\s*\)',
-        )
+        self.assertIn("GpuiIpc::ParseCommonRequest", dolphin_parse_body)
+        dolphin_cmds = dict(wire_cmds)
         expected_dolphin = {
             name for name, spec in schema_cmds.items() if "dolphin" in spec["x-workers"]
         }
@@ -378,18 +395,37 @@ class GpuiProtocolContractTests(unittest.TestCase):
         schema_events = self.schema_messages("session_event", "event")
 
         # 1. Rust GPUI WireEvent enum
-        rust_events = extract_rust_enum_variants(self.rust_session, "WireEvent")
+        rust_events = extract_rust_enum_variants(
+            self.rust_session, "WireEvent", struct_sources=[self.rust_session, self.rust_swkbd]
+        )
         self.assertEqual(set(rust_events.keys()), set(schema_events.keys()))
         for name, fields in rust_events.items():
             with self.subTest(impl="rust", event=name):
                 expected_fields = set(schema_events[name]["properties"].keys()) - EVENT_ENVELOPE_FIELDS
                 self.assertEqual(fields, expected_fields)
 
+        # Shared C++ wire event formatters (gpui_wire.cpp)
+        wire_events: dict[str, set[str]] = {}
+        for name, sig in (
+            ("state", r"std::string\s+FormatStateEvent\s*\([^)]*\)\s*\{"),
+            ("reply", r"std::string\s+FormatReply\s*\([^)]*\)\s*\{"),
+            ("error", r"std::string\s+FormatError\s*\([^)]*\)\s*\{"),
+        ):
+            body = extract_cpp_function_body(self.cpp_ipc_wire, sig)
+            wire_events[name] = set(re.findall(r'\\"([a-z0-9_]+)\\"\s*:', body))
+
         # 2. C++ yuzu_cmd emitted session events & payload keys
+        for name, sig, formatter in (
+            ("state", r"void\s+Session::SetState\s*\([^)]*\)\s*\{", "FormatStateEvent"),
+            ("reply", r"void\s+Session::Reply\s*\([^)]*\)\s*\{", "FormatReply"),
+            ("error", r"void\s+Session::Error\s*\([^)]*\)\s*\{", "FormatError"),
+        ):
+            with self.subTest(impl="yuzu_cmd", event=name):
+                body = extract_cpp_function_body(self.cpp_yuzu, sig)
+                self.assertIn(formatter, body)
+                self.assertEqual(wire_events[name], set(schema_events[name]["properties"].keys()))
+
         yuzu_method_events = {
-            "state": r"void\s+Session::SetState\s*\([^)]*\)\s*\{",
-            "reply": r"void\s+Session::Reply\s*\([^)]*\)\s*\{",
-            "error": r"void\s+Session::Error\s*\([^)]*\)\s*\{",
             "tas_status": r"void\s+Session::TasStatus\s*\([^)]*\)\s*\{",
             "swkbd_show": r"void\s+Session::ShowSoftwareKeyboard\s*\([^)]*\)\s*\{",
             "swkbd_text_check": r"void\s+Session::ShowSoftwareKeyboardTextCheck\s*\([^)]*\)\s*\{",
@@ -405,20 +441,20 @@ class GpuiProtocolContractTests(unittest.TestCase):
             yuzu_simple_events.update(re.findall(r'SendEvent\(\s*"([a-z0-9_]+)"\s*\)', read_text(path)))
         yuzu_session_simple = yuzu_simple_events - {"content_done"}
         self.assertEqual(
-            set(yuzu_method_events.keys()) | yuzu_session_simple,
+            {"state", "reply", "error"} | set(yuzu_method_events.keys()) | yuzu_session_simple,
             {name for name, spec in schema_events.items() if "yuzu_cmd" in spec["x-workers"]},
         )
 
         # 3. C++ Dolphin emitted session events & payload keys
         dolphin_events: dict[str, set[str]] = {}
-        for name, sig in (
-            ("state", r"void\s+GpuiSession::SetState\s*\([^)]*\)\s*\{"),
-            ("reply", r"void\s+GpuiSession::Reply\s*\([^)]*\)\s*\{"),
-            ("error", r"void\s+GpuiSession::Error\s*\([^)]*\)\s*\{"),
+        for name, sig, formatter in (
+            ("state", r"void\s+GpuiSession::SetState\s*\([^)]*\)\s*\{", "FormatStateEvent"),
+            ("reply", r"void\s+GpuiSession::Reply\s*\([^)]*\)\s*\{", "FormatReply"),
+            ("error", r"void\s+GpuiSession::Error\s*\([^)]*\)\s*\{", "FormatError"),
         ):
             body = extract_cpp_function_body(self.cpp_dolphin, sig)
-            keys = set(re.findall(r'\\"([a-z0-9_]+)\\"\s*:', body))
-            dolphin_events[name] = keys
+            self.assertIn(formatter, body)
+            dolphin_events[name] = wire_events[name]
         for simple in re.findall(
             r'SendEvent\(\s*"([a-z0-9_]+)"\s*\)', self.cpp_dolphin + "\n" + self.cpp_dolphin_main
         ):

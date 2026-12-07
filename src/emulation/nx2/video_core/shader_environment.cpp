@@ -798,8 +798,8 @@ NativeShaderSnapshot GenericEnvironment::BuildNativeSnapshot() {
         const auto normalize_bank = [](u32 raw_bank) -> u32 {
             return raw_bank == 24U ? 17U : raw_bank;
         };
-        if ((op == 0xab9U && insn.Bits(24, 8) == 63U) ||
-            (op == 0xabbU && insn.Bits(24, 8) == 63U) ||
+        if ((op == 0xab9U && (insn.Bits(24, 8) & 63U) == 63U) ||
+            (op == 0xabbU && (insn.Bits(24, 8) & 63U) == 63U) ||
             (op == 0xb82U && insn.Bits(24, 8) == 255U)) {
             const u32 bank = normalize_bank(insn.Bits(54, 5));
             const u32 offset = insn.Bits(38, 16) & ~3U;
@@ -927,7 +927,7 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
     const bool native{maxwell3d->GetNativeMacroEngine().native_turing};
     static const bool geometry_enabled = [] {
         const char* value = std::getenv("EDEN_NX2_EXPERIMENTAL_GEOMETRY");
-        return value != nullptr && std::string_view{value} == "1";
+        return !value || std::string_view{value} != "0";
     }();
     const bool geometry{native && program == Maxwell::ShaderType::Geometry && geometry_enabled};
     // Task and mesh programs: the task in the vertex slot, its mesh program in the tessellation

@@ -76,35 +76,33 @@ public:
     std::array<u8, MaxBytes> scratch{};
 };
 
-template <class Ref>
-[[nodiscard]] inline UniformStreamReuse<Ref>& UniformStreamReuseState() noexcept {
-    static UniformStreamReuse<Ref> state;
-    return state;
-}
+template <class R>
+struct UniformStreamReuseType {
+    struct Empty {
+        void Reset() noexcept {}
+    };
+    using Type = Empty;
+};
 
-/// Forgets every slot. Call it when a buffer cache (and so its runtime, scheduler and stream
-/// buffer) is created: ticks restart with a new scheduler and the old references are dead.
-template <class Runtime>
-inline void ResetUniformStreamReuse() noexcept {
-    if constexpr (StreamUniformReusable<Runtime>) {
-        UniformStreamReuseState<typename Runtime::StreamUniformRef>().Reset();
-    }
-}
+template <StreamUniformReusable R>
+struct UniformStreamReuseType<R> {
+    using Type = UniformStreamReuse<typename R::StreamUniformRef>;
+};
 
 /// Binds the small uniform buffer at `device_addr` for (stage, cbuf `index`) through the stream
 /// buffer, reusing the slot's previous allocation when the bytes and the command buffer are the
 /// same. Returns false (nothing bound) when the buffer does not qualify, so the caller binds it
 /// the classic way.
 template <class Runtime, class DeviceMemory>
-[[nodiscard]] bool BindSmallUniformReusing(Runtime& runtime, DeviceMemory& device_memory,
-                                           size_t stage, u32 index, u32 binding_index,
-                                           u64 device_addr, u32 size) {
+[[nodiscard]] bool BindSmallUniformReusing(
+    UniformStreamReuse<typename Runtime::StreamUniformRef>& reuse, Runtime& runtime,
+    DeviceMemory& device_memory, size_t stage, u32 index, u32 binding_index, u64 device_addr,
+    u32 size) {
     using Reuse = UniformStreamReuse<typename Runtime::StreamUniformRef>;
     if (size == 0 || size > Reuse::MaxBytes || stage >= Reuse::NumStages ||
         index >= Reuse::NumSlots) {
         return false;
     }
-    Reuse& reuse = UniformStreamReuseState<typename Runtime::StreamUniformRef>();
     typename Reuse::Slot& slot = reuse.slots[stage][index];
     u8* const scratch = reuse.scratch.data();
     device_memory.ReadBlockUnsafe(device_addr, scratch, size);
@@ -139,14 +137,13 @@ template <class Runtime, class DeviceMemory>
 }
 
 template <class Runtime, class DeviceMemory>
-[[nodiscard]] bool BindSmallComputeUniformReusing(Runtime& runtime, DeviceMemory& device_memory,
-                                                  u32 index, u32 binding_index, u64 device_addr,
-                                                  u32 size) {
+[[nodiscard]] bool BindSmallComputeUniformReusing(
+    UniformStreamReuse<typename Runtime::StreamUniformRef>& reuse, Runtime& runtime,
+    DeviceMemory& device_memory, u32 index, u32 binding_index, u64 device_addr, u32 size) {
     using Reuse = UniformStreamReuse<typename Runtime::StreamUniformRef>;
     if (size == 0 || size > Reuse::MaxBytes || index >= Reuse::NumSlots) {
         return false;
     }
-    Reuse& reuse = UniformStreamReuseState<typename Runtime::StreamUniformRef>();
     typename Reuse::Slot& slot = reuse.compute_slots[index];
     u8* const scratch = reuse.scratch.data();
     device_memory.ReadBlockUnsafe(device_addr, scratch, size);

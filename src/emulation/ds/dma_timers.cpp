@@ -297,6 +297,19 @@ std::uint32_t DmaController::ExecuteChannel(std::size_t ch, bool is_arm9, const 
     }
 
     Channel& chan = channels_[ch];
+    if (chan.active) {
+        return 0u;
+    }
+    struct ActiveGuard {
+        bool& flag;
+        explicit ActiveGuard(bool& f) : flag(f) {
+            flag = true;
+        }
+        ~ActiveGuard() {
+            flag = false;
+        }
+    } active_guard(chan.active);
+
     const std::uint32_t cnt = chan.cnt;
     const std::uint32_t word_count = DecodeWordCount(cnt, ch, is_arm9);
     const std::uint32_t dst_ctrl = (cnt >> 21u) & 0x3u;

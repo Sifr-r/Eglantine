@@ -336,7 +336,7 @@ pub struct EglShaderInfoSummary {
 
 impl Default for EglShaderInfoSummary {
     fn default() -> Self {
-        // Safety: all fields are integers, fixed arrays of zeroable types, or null pointers.
+        // SAFETY: all fields are integers, fixed arrays of zeroable types, or null pointers.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -360,7 +360,7 @@ pub struct EglSpirvCompileOutput {
 
 impl Default for EglSpirvCompileOutput {
     fn default() -> Self {
-        // Safety: all fields are integers, null pointers, or zeroable C structs.
+        // SAFETY: all fields are integers, null pointers, or zeroable C structs.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -403,6 +403,8 @@ const _: () = {
     }
 };
 
+// SAFETY: When `count > 0`, `ptr_val` must point to `count` initialized, properly aligned `T`
+// elements valid for reads for lifetime `'a` with no concurrent mutation.
 #[inline]
 unsafe fn checked_slice<'a, T>(ptr_val: *const T, count: usize) -> Option<&'a [T]> {
     if count == 0 {
@@ -415,6 +417,8 @@ unsafe fn checked_slice<'a, T>(ptr_val: *const T, count: usize) -> Option<&'a [T
     if bytes > isize::MAX as usize {
         return None;
     }
+    // SAFETY: `ptr_val` is non-null, aligned, `count * size_of::<T>() <= isize::MAX`, and caller
+    // guarantees `count` initialized `T` elements are readable for `'a`.
     Some(unsafe { std::slice::from_raw_parts(ptr_val, count) })
 }
 
@@ -431,11 +435,13 @@ fn is_valid_mut_ptr<T>(ptr_val: *mut T, count: usize) -> bool {
         .is_some_and(|b| b <= isize::MAX as usize)
 }
 
+// SAFETY: When `ptr_val` is non-null and aligned, it must point to a valid, initialized `T`.
 #[inline]
 unsafe fn read_aligned<T: Copy>(ptr_val: *const T) -> Option<T> {
     if ptr_val.is_null() || !(ptr_val as usize).is_multiple_of(std::mem::align_of::<T>()) {
         return None;
     }
+    // SAFETY: `ptr_val` is non-null and aligned; caller guarantees it points to a valid `T`.
     Some(unsafe { ptr::read(ptr_val) })
 }
 
@@ -495,23 +501,28 @@ fn convert_bindings(b: &EglSpirvBindings) -> Bindings {
     )
 }
 
+// SAFETY: When `count > 0`, `ptr_val` must point to `count` valid, aligned `T` elements.
 unsafe fn ingest_slice<T: Copy>(
     ptr_val: *const T,
     count: usize,
     err: &'static str,
     mut insert: impl FnMut(&T),
 ) -> Result<(), &'static str> {
+    // SAFETY: Caller guarantees `ptr_val` covers `count` valid `T` elements when `count > 0`.
     for entry in unsafe { checked_slice(ptr_val, count) }.ok_or(err)? {
         insert(entry);
     }
     Ok(())
 }
 
+// SAFETY: Every non-empty pointer/count pair inside `input` must reference valid, initialized
+// elements for the duration of this call.
 unsafe fn parse_owned_input(input: &EglSpirvCompileInput) -> Result<OwnedCompileInput, &'static str> {
     let stage = Stage::from_u32(input.stage).ok_or("invalid shader stage")?;
     if input.local_memory_size > crate::spirv_emit::MAX_LOCAL_MEMORY_BYTES {
         return Err("local_memory_size exceeds maximum supported limit (4 MiB)");
     }
+    // SAFETY: Caller guarantees `input.code` covers `input.code_count` valid instructions.
     let code_raw =
         unsafe { checked_slice(input.code, input.code_count) }.ok_or("invalid shader code slice")?;
     let code = code_raw
@@ -520,6 +531,7 @@ unsafe fn parse_owned_input(input: &EglSpirvCompileInput) -> Result<OwnedCompile
         .collect();
 
     let mut snapshot = SnapshotEnv::default();
+    // SAFETY: Caller guarantees each non-empty snapshot slice in `input` covers its declared count.
     unsafe {
         ingest_slice(input.cbufs, input.cbuf_count, "invalid cbuf slice", |e| {
             snapshot.cbufs.insert((e.index, e.offset), e.value);
@@ -604,12 +616,15 @@ fn make_error_output(msg: &str) -> EglSpirvCompileOutput {
     out
 }
 
+// SAFETY: If `ptr_val` is non-null and `len > 0`, `(ptr_val, len)` must have been produced by
+// `Box::into_raw` on a `Box<[T]>` and not yet freed.
 unsafe fn free_raw_slice<T>(ptr_val: *mut T, len: usize) {
     if !ptr_val.is_null()
         && len > 0
         && (ptr_val as usize).is_multiple_of(std::mem::align_of::<T>())
     {
         let slice_ptr = ptr::slice_from_raw_parts_mut(ptr_val, len);
+        // SAFETY: Caller guarantees `slice_ptr` owns a live `Box<[T]>` allocation of length `len`.
         drop(unsafe { Box::from_raw(slice_ptr) });
     }
 }
@@ -748,12 +763,14 @@ fn info_to_c(info: &ShaderInfo) -> EglShaderInfoSummary {
 /// `input` must be null or point to a valid [`EglSpirvCompileInput`] whose inner slices cover
 /// their declared counts; `out_output` must be null or point to a valid, aligned, writable
 /// [`EglSpirvCompileOutput`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn egl_ampere_spirv_compile(
     input: *const EglSpirvCompileInput,
     out_output: *mut EglSpirvCompileOutput,
 ) -> i32 {
     let out_valid = !out_output.is_null() && is_valid_mut_ptr(out_output, 1);
+    // SAFETY: Caller guarantees `input` and `out_output` satisfy the C ABI contract above;
+    // `out_valid` confirms `out_output` is non-null and aligned before any write.
     let res = catch_unwind(AssertUnwindSafe(|| unsafe {
         if !out_valid {
             return -1;
@@ -782,6 +799,7 @@ pub unsafe extern "C" fn egl_ampere_spirv_compile(
         Ok(code) => code,
         Err(_) => {
             if out_valid {
+                // SAFETY: `out_valid` verified `out_output` is non-null, aligned, and writable.
                 unsafe {
                     ptr::write(
                         out_output,
@@ -800,13 +818,15 @@ pub unsafe extern "C" fn egl_ampere_spirv_compile(
 ///
 /// When `count > 0`, `inputs` and `outputs` must point to `count` valid, aligned elements
 /// (`outputs` writable), and each input's inner pointers must cover its declared counts.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn egl_ampere_spirv_compile_batch(
     inputs: *const EglSpirvCompileInput,
     count: usize,
     outputs: *mut EglSpirvCompileOutput,
 ) -> i32 {
     let outputs_valid = count > 0 && !outputs.is_null() && is_valid_mut_ptr(outputs, count);
+    // SAFETY: Caller guarantees `inputs` and `outputs` satisfy the C ABI contract above;
+    // `outputs_valid` confirms `outputs` is non-null, aligned, and covers `count` elements.
     let res = catch_unwind(AssertUnwindSafe(|| unsafe {
         if count == 0 {
             return 0;
@@ -853,6 +873,7 @@ pub unsafe extern "C" fn egl_ampere_spirv_compile_batch(
                     } else {
                         EglSpirvCompileOutput::default()
                     };
+                    // SAFETY: `outputs_valid` verified `outputs` covers `count` aligned writable slots.
                     unsafe {
                         ptr::write(outputs.add(i), val);
                     }
@@ -869,8 +890,10 @@ pub unsafe extern "C" fn egl_ampere_spirv_compile_batch(
 ///
 /// `output` must be null or point to a valid, aligned [`EglSpirvCompileOutput`] produced by
 /// [`egl_ampere_spirv_compile`] or [`egl_ampere_spirv_compile_batch`] (or already zeroed).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn egl_ampere_spirv_free(output: *mut EglSpirvCompileOutput) {
+    // SAFETY: Caller guarantees `output` is null or points to a valid, aligned
+    // `EglSpirvCompileOutput` whose owned buffers were allocated by this module.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         if output.is_null()
             || !(output as usize).is_multiple_of(std::mem::align_of::<EglSpirvCompileOutput>())
@@ -907,7 +930,7 @@ mod tests {
     use super::*;
 
     fn empty_compile_input() -> EglSpirvCompileInput {
-        // Safety: all fields are integers, null pointers, or zeroable C structs; non-zero defaults are set below.
+        // SAFETY: all fields are integers, null pointers, or zeroable C structs; non-zero defaults are set below.
         let mut input: EglSpirvCompileInput = unsafe { std::mem::zeroed() };
         input.texture_bound = u32::MAX;
         input.workgroup_size = [1, 1, 1];
@@ -917,6 +940,8 @@ mod tests {
     #[test]
     fn ffi_error_and_fallback_paths_populate_error_message() {
         let mut out = EglSpirvCompileOutput::default();
+        // SAFETY: `out` is a valid stack-allocated `EglSpirvCompileOutput` and `invalid_slice_in`
+        // has `code = null`, `code_count = 1` which `checked_slice` rejects safely.
         unsafe {
             assert_eq!(egl_ampere_spirv_compile(ptr::null(), &mut out), -1);
             assert!(!out.error.is_null());

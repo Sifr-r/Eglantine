@@ -9,6 +9,8 @@
 #pragma once
 
 #include <bit>
+#include <cstring>
+#include <type_traits>
 #include "common/common_types.h"
 #include "dynarmic/mcl/function_info.hpp"
 
@@ -16,9 +18,10 @@ namespace Dynarmic::Backend::Arm64 {
 
 namespace impl {
 template<typename T, typename P> inline T bit_cast_pointee(const P source_ptr) noexcept {
-    std::aligned_storage_t<sizeof(T), alignof(T)> dest;
-    std::memcpy(&dest, std::bit_cast<void*>(source_ptr), sizeof(T));
-    return reinterpret_cast<T&>(dest);
+    static_assert(std::is_trivially_copyable_v<T>);
+    T dest{};
+    std::memcpy(&dest, std::bit_cast<const void*>(source_ptr), sizeof(T));
+    return dest;
 }
 };
 

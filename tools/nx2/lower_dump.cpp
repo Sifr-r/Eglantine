@@ -4,7 +4,7 @@
 // Runs the Ampere -> Maxwell lowering over raw native shader dumps and lists the rejected ones.
 //
 // build (header-only, run from the repository root):
-//   g++ -std=c++20 -O1 -w -I src -I src/emulation/nx2 -I src/emulation/nx_shared -o lower_dump tools/nx2/lower_dump.cpp
+//   g++ -std=c++23 -O1 -w -I src -I src/emulation/nx2 -I src/emulation/nx_shared -o lower_dump tools/nx2/lower_dump.cpp
 // usage:
 //   ./lower_dump <dump>.bin [<dump>.bin ...]
 //   ./lower_dump /path/to/shaderdumps/*.bin
@@ -37,10 +37,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cannot read %s\n", argv[i]);
             continue;
         }
-        const auto length = static_cast<size_t>(file.tellg());
+        const auto pos = file.tellg();
+        if (pos < 0) {
+            std::fprintf(stderr, "cannot determine size of %s\n", argv[i]);
+            continue;
+        }
+        const auto length = static_cast<size_t>(pos);
         file.seekg(0);
         std::vector<Instruction> code(length / sizeof(Instruction));
-        file.read(reinterpret_cast<char*>(code.data()), code.size() * sizeof(Instruction));
+        if (!file.read(reinterpret_cast<char*>(code.data()), code.size() * sizeof(Instruction))) {
+            std::fprintf(stderr, "cannot read %s\n", argv[i]);
+            continue;
+        }
         ++total;
         const auto result = LowerToMaxwell(code);
         if (result) {

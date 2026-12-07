@@ -97,15 +97,15 @@ public:
     }
 
     void RestorePsg(const PsgSnapshot& s) {
-        ch1_phase_ = s.ch1_phase;
+        ch1_phase_ = s.ch1_phase & 7u;
         ch1_timer_ = s.ch1_timer;
         ch1_enabled_ = s.ch1_enabled;
         ch1_vol_ = s.ch1_vol;
-        ch2_phase_ = s.ch2_phase;
+        ch2_phase_ = s.ch2_phase & 7u;
         ch2_timer_ = s.ch2_timer;
         ch2_enabled_ = s.ch2_enabled;
         ch2_vol_ = s.ch2_vol;
-        ch3_phase_ = s.ch3_phase;
+        ch3_phase_ = s.ch3_phase & 31u;
         ch3_timer_ = s.ch3_timer;
         ch3_enabled_ = s.ch3_enabled;
         ch4_lfsr_ = s.ch4_lfsr;

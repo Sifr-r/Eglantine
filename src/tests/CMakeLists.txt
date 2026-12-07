@@ -36,6 +36,7 @@ add_executable(tests
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
     common/slot_vector.cpp
+    common/string_util.cpp
     common/unique_function.cpp
     common/zstd_compression.cpp
     core/cmif_out_buffer.cpp

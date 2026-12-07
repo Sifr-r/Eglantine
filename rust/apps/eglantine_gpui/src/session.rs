@@ -9,6 +9,7 @@ use crate::nintendo_game;
 use crate::software_keyboard::{SwkbdShowRequest, SwkbdTextCheckKind};
 use eglantine_library::ConsoleId;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -224,10 +225,13 @@ impl GameplayCore {
 
 struct Host {
     child: Child,
-    input: Receiver<Result<WireEvent, String>>,
+    input: Option<Receiver<Result<WireEvent, String>>>,
     launch: Launch,
     state: Option<State>,
-    pending: Option<(u64, Instant)>,
+    pending: VecDeque<(u64, Instant)>,
+    viewport_in_flight: Option<u64>,
+    swkbd_edit_in_flight: Option<u64>,
+    queued_swkbd_edit: Option<(u64, String)>,
     deadline: Instant,
     ready: bool,
     reported_error: bool,
@@ -355,7 +359,11 @@ impl SessionClient {
         let (executable, mut command) = build_command(&launch, None)?;
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
             .map_err(|error| format!("Could not start {}: {error}", executable.display()))?;
-        let stdout = child.stdout.take().expect("piped host stdout");
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Missing piped host stdout".into());
+        };
         let (sender, input) = mpsc::sync_channel(64);
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -376,8 +384,17 @@ impl SessionClient {
         });
         let initial_viewport = launch.embed.map(|embed| embed.viewport);
         self.host = Some(Host {
-            child, input, launch, state: None, pending: None,
-            deadline: Instant::now() + BOOT_TIMEOUT, ready: false, reported_error: false,
+            child,
+            input: Some(input),
+            launch,
+            state: None,
+            pending: VecDeque::new(),
+            viewport_in_flight: None,
+            swkbd_edit_in_flight: None,
+            queued_swkbd_edit: None,
+            deadline: Instant::now() + BOOT_TIMEOUT,
+            ready: false,
+            reported_error: false,
             desired_viewport: initial_viewport,
             sent_viewport: initial_viewport,
         });
@@ -464,6 +481,11 @@ impl SessionClient {
         text: &str,
         confirmed: bool,
     ) -> Result<(), String> {
+        if let Some(host) = &mut self.host
+            && host.queued_swkbd_edit.as_ref().is_some_and(|(id, _)| *id == request_id)
+        {
+            host.queued_swkbd_edit = None;
+        }
         self.send_command(
             SessionCommand::SwkbdSubmit { request_id, text, confirmed },
             None,
@@ -471,10 +493,26 @@ impl SessionClient {
     }
 
     pub fn edit_software_keyboard(&mut self, request_id: u64, text: &str) -> Result<(), String> {
+        let host = self.host.as_mut().ok_or("No game session is active")?;
+        if !host.ready
+            || host.reported_error
+            || !matches!(host.state, Some(State::Running | State::Paused))
+        {
+            return Err("The game session cannot perform that action yet".into());
+        }
+        if host.swkbd_edit_in_flight.is_some() {
+            host.queued_swkbd_edit = Some((request_id, text.to_owned()));
+            return Ok(());
+        }
         self.send_command(SessionCommand::SwkbdEdit { request_id, text }, None)
     }
 
     pub fn cancel_software_keyboard(&mut self, request_id: u64) -> Result<(), String> {
+        if let Some(host) = &mut self.host
+            && host.queued_swkbd_edit.as_ref().is_some_and(|(id, _)| *id == request_id)
+        {
+            host.queued_swkbd_edit = None;
+        }
         self.send_command(SessionCommand::SwkbdCancel { request_id }, None)
     }
 
@@ -489,7 +527,7 @@ impl SessionClient {
 
     fn send_command(&mut self, command: SessionCommand<'_>, state: Option<State>) -> Result<(), String> {
         let host = self.host.as_mut().ok_or("No game session is active")?;
-        if !host.ready || host.pending.is_some()
+        if !host.ready || host.reported_error
             || !matches!(host.state, Some(State::Running | State::Paused))
             || state.is_some_and(|state| Some(state) != host.state)
         {
@@ -498,11 +536,19 @@ impl SessionClient {
         self.next_id += 1;
         let id = self.next_id;
         let name = command.name();
+        let is_viewport = matches!(command, SessionCommand::SetViewport { .. });
+        let is_swkbd_edit = matches!(command, SessionCommand::SwkbdEdit { .. });
         let line = build_command_line(id, command)?;
         let input = host.child.stdin.as_mut().ok_or("The game host input was closed")?;
         writeln!(input, "{line}")
             .map_err(|error| format!("Could not send {name} to the game: {error}"))?;
-        host.pending = Some((id, Instant::now() + CONTROL_TIMEOUT));
+        host.pending.push_back((id, Instant::now() + CONTROL_TIMEOUT));
+        if is_viewport {
+            host.viewport_in_flight = Some(id);
+        }
+        if is_swkbd_edit {
+            host.swkbd_edit_in_flight = Some(id);
+        }
         Ok(())
     }
 
@@ -512,47 +558,65 @@ impl SessionClient {
         drain_events(host, &mut events, &mut self.restart);
         let now = Instant::now();
         let timed_out = (matches!(host.state, None | Some(State::Starting | State::Stopping | State::Stopped))
-            && now >= host.deadline) || host.pending.is_some_and(|(_, deadline)| now >= deadline);
+            && now >= host.deadline)
+            || host.pending.iter().any(|(_, deadline)| now >= *deadline);
         if timed_out {
+            drop(host.input.take());
             let _ = host.child.kill();
-            host.pending = None;
-            host.deadline = now + CONTROL_TIMEOUT;
-            events.push(SessionEvent::Error("The game host did not respond in time".into()));
-            host.reported_error = true;
+            let _ = host.child.wait();
+            self.host = None;
             self.restart = false;
+            events.push(SessionEvent::Error("The game host did not respond in time".into()));
+            events.push(SessionEvent::Stopped);
+            return events;
         }
         let status = match host.child.try_wait() {
             Ok(Some(status)) => status,
             Ok(None) => {
-                let pending_viewport = (host.ready
-                    && host.pending.is_none()
-                    && matches!(host.state, Some(State::Running | State::Paused)))
-                .then(|| {
-                    host.desired_viewport
-                        .filter(|viewport| host.sent_viewport != Some(*viewport))
-                })
-                .flatten();
-                if let Some(viewport) = pending_viewport
-                    && self
-                        .send_command(
-                            SessionCommand::SetViewport {
-                                x: viewport.x,
-                                y: viewport.y,
-                                width: viewport.width,
-                                height: viewport.height,
-                            },
-                            None,
-                        )
-                        .is_ok()
-                    && let Some(host) = &mut self.host
+                if host.ready
+                    && !host.reported_error
+                    && matches!(host.state, Some(State::Running | State::Paused))
                 {
-                    host.sent_viewport = Some(viewport);
+                    if host.swkbd_edit_in_flight.is_none()
+                        && let Some((request_id, text)) = host.queued_swkbd_edit.take()
+                    {
+                        let _ = self.send_command(
+                            SessionCommand::SwkbdEdit { request_id, text: &text },
+                            None,
+                        );
+                    }
+                    let pending_viewport = self.host.as_ref().and_then(|host| {
+                        (host.viewport_in_flight.is_none() && !host.reported_error)
+                            .then(|| {
+                                host.desired_viewport
+                                    .filter(|viewport| host.sent_viewport != Some(*viewport))
+                            })
+                            .flatten()
+                    });
+                    if let Some(viewport) = pending_viewport
+                        && self
+                            .send_command(
+                                SessionCommand::SetViewport {
+                                    x: viewport.x,
+                                    y: viewport.y,
+                                    width: viewport.width,
+                                    height: viewport.height,
+                                },
+                                None,
+                            )
+                            .is_ok()
+                        && let Some(host) = &mut self.host
+                    {
+                        host.sent_viewport = Some(viewport);
+                    }
                 }
                 return events;
             }
             Err(error) => {
                 self.restart = false;
+                drop(host.input.take());
                 let _ = host.child.kill();
+                let _ = host.child.wait();
                 events.push(SessionEvent::Error(format!("Could not supervise the game host: {error}")));
                 events.push(SessionEvent::Stopped);
                 self.host = None;
@@ -560,8 +624,16 @@ impl SessionClient {
             }
         };
         // A short-lived host can exit between the channel drain and the process status check.
-        drain_events(host, &mut events, &mut self.restart);
-        let mut host = self.host.take().expect("active host was checked above");
+        drain_events_until_disconnected(
+            host,
+            &mut events,
+            &mut self.restart,
+            Duration::from_millis(100),
+        );
+        let Some(mut host) = self.host.take() else {
+            return events;
+        };
+        drop(host.input.take());
         let applet_restarted = status.code() == Some(75);
         if !host.reported_error && !status.success() && !applet_restarted {
             events.push(SessionEvent::Error(format!("The game host exited with {status}")));
@@ -579,46 +651,88 @@ impl SessionClient {
     }
 }
 
+fn handle_wire_event(
+    host: &mut Host,
+    event: Result<WireEvent, String>,
+    events: &mut Vec<SessionEvent>,
+    restart: &mut bool,
+) {
+    match event {
+        Ok(WireEvent::Ready) => host.ready = true,
+        Ok(WireEvent::State { state }) => apply_state(host, state, events),
+        Ok(WireEvent::HomeRequested) => events.push(SessionEvent::HomeRequested),
+        Ok(WireEvent::HomeReleased) => events.push(SessionEvent::HomeReleased),
+        Ok(WireEvent::ControllerClaimed) => events.push(SessionEvent::ControllerClaimed),
+        Ok(WireEvent::TasStatus(status)) => events.push(SessionEvent::TasStatus(status)),
+        Ok(WireEvent::SwkbdShow(req)) => events.push(SessionEvent::SoftwareKeyboardShow(req)),
+        Ok(WireEvent::SwkbdTextCheck { request_id, result, message }) => {
+            events.push(SessionEvent::SoftwareKeyboardTextCheck { request_id, result, message });
+        }
+        Ok(WireEvent::SwkbdClose { request_id }) => {
+            events.push(SessionEvent::SoftwareKeyboardClose { request_id });
+        }
+        Ok(WireEvent::Error { message }) => {
+            host.reported_error = true;
+            events.push(SessionEvent::Error(message));
+        }
+        Err(message) => {
+            host.reported_error = true;
+            let _ = host.child.kill();
+            events.push(SessionEvent::Error(message));
+        }
+        Ok(WireEvent::Reply { id, ok, state, message }) => {
+            let Some(pos) = host.pending.iter().position(|(pending_id, _)| *pending_id == id) else {
+                return;
+            };
+            host.pending.remove(pos);
+            if host.viewport_in_flight == Some(id) {
+                host.viewport_in_flight = None;
+            }
+            if host.swkbd_edit_in_flight == Some(id) {
+                host.swkbd_edit_in_flight = None;
+            }
+            if ok {
+                if let Some(state) = state {
+                    apply_state(host, state, events);
+                }
+                events.push(SessionEvent::ActionCompleted);
+            } else {
+                *restart = false;
+                events.push(SessionEvent::Error(
+                    message.unwrap_or_else(|| "Game action was rejected".into()),
+                ));
+            }
+        }
+    }
+}
+
 fn drain_events(host: &mut Host, events: &mut Vec<SessionEvent>, restart: &mut bool) {
-    while let Ok(event) = host.input.try_recv() {
-        match event {
-            Ok(WireEvent::Ready) => host.ready = true,
-            Ok(WireEvent::State { state }) => apply_state(host, state, events),
-            Ok(WireEvent::HomeRequested) => events.push(SessionEvent::HomeRequested),
-            Ok(WireEvent::HomeReleased) => events.push(SessionEvent::HomeReleased),
-            Ok(WireEvent::ControllerClaimed) => events.push(SessionEvent::ControllerClaimed),
-            Ok(WireEvent::TasStatus(status)) => events.push(SessionEvent::TasStatus(status)),
-            Ok(WireEvent::SwkbdShow(req)) => events.push(SessionEvent::SoftwareKeyboardShow(req)),
-            Ok(WireEvent::SwkbdTextCheck { request_id, result, message }) => {
-                events.push(SessionEvent::SoftwareKeyboardTextCheck { request_id, result, message });
-            }
-            Ok(WireEvent::SwkbdClose { request_id }) => {
-                events.push(SessionEvent::SoftwareKeyboardClose { request_id });
-            }
-            Ok(WireEvent::Error { message }) => {
-                host.reported_error = true;
-                events.push(SessionEvent::Error(message));
-            }
-            Err(message) => {
-                host.reported_error = true;
-                let _ = host.child.kill();
-                events.push(SessionEvent::Error(message));
-            }
-            Ok(WireEvent::Reply { id, ok, state, message }) => {
-                if !host.pending.is_some_and(|(pending, _)| pending == id) {
-                    continue;
-                }
-                host.pending = None;
-                if ok {
-                    if let Some(state) = state {
-                        apply_state(host, state, events);
-                    }
-                    events.push(SessionEvent::ActionCompleted);
-                } else {
-                    *restart = false;
-                    events.push(SessionEvent::Error(message.unwrap_or_else(|| "Game action was rejected".into())));
-                }
-            }
+    while let Some(input) = host.input.as_ref() {
+        let Ok(event) = input.try_recv() else {
+            break;
+        };
+        handle_wire_event(host, event, events, restart);
+    }
+}
+
+fn drain_events_until_disconnected(
+    host: &mut Host,
+    events: &mut Vec<SessionEvent>,
+    restart: &mut bool,
+    timeout: Duration,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(input) = host.input.as_ref() else {
+            break;
+        };
+        match input.recv_timeout(remaining) {
+            Ok(event) => handle_wire_event(host, event, events, restart),
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -638,6 +752,9 @@ fn apply_state(host: &mut Host, state: State, events: &mut Vec<SessionEvent>) {
 impl Drop for SessionClient {
     fn drop(&mut self) {
         if let Some(host) = &mut self.host {
+            // Drop the receiver before stopping the child so a blocked reader thread
+            // cannot deadlock shutdown when the bounded channel is full.
+            drop(host.input.take());
             // EOF asks the host to tear down even when a reply is outstanding.
             let stdin = host.child.stdin.take();
             host_tool::stop_child(&mut host.child, stdin, CONTROL_TIMEOUT, Duration::from_millis(20));
@@ -1119,5 +1236,108 @@ mod tests {
         assert!(cemu_cmd.get_envs().any(|(name, value)| {
             name == LIBRETRO_ENV && value == Some(std::ffi::OsStr::new("cemu"))
         }));
+    }
+
+    fn spawn_dummy_host_with_channel() -> (
+        SessionClient,
+        mpsc::SyncSender<Result<WireEvent, String>>,
+    ) {
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd");
+        #[cfg(windows)]
+        cmd.args(["/C", "more"]);
+        #[cfg(not(windows))]
+        let mut cmd = Command::new("cat");
+        let child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (sender, receiver) = mpsc::sync_channel(16);
+        let client = SessionClient {
+            host: Some(Host {
+                child,
+                input: Some(receiver),
+                launch: Launch {
+                    game: PathBuf::from("demo.nsp"),
+                    core: GameplayCore::BuiltIn(CoreBackend::Nx1),
+                    fullscreen: false,
+                    config: None,
+                    home_key: "F10".into(),
+                    home_button: "guide".into(),
+                    user_profile: None,
+                    handoff: false,
+                    gba: GbaLaunchConfig::default(),
+                    embed: None,
+                    ble_handoff: None,
+                    _override_file: None,
+                },
+                state: Some(State::Running),
+                pending: VecDeque::new(),
+                viewport_in_flight: None,
+                swkbd_edit_in_flight: None,
+                queued_swkbd_edit: None,
+                deadline: Instant::now() + BOOT_TIMEOUT,
+                ready: true,
+                reported_error: false,
+                desired_viewport: None,
+                sent_viewport: None,
+            }),
+            restart: false,
+            next_id: 0,
+            pending_ble_handoff: None,
+        };
+        (client, sender)
+    }
+
+    #[test]
+    fn pipelines_commands_and_coalesces_swkbd_edit_and_viewport() {
+        let (mut client, sender) = spawn_dummy_host_with_channel();
+
+        // Queue a viewport update and let poll() send SetViewport (id = 1).
+        client.sync_viewport(ViewportRect { x: 0, y: 48, width: 800, height: 600 });
+        let _ = client.poll();
+        assert_eq!(client.host.as_ref().unwrap().viewport_in_flight, Some(1));
+
+        // While SetViewport is in flight, Pause and SwkbdEdit must not be rejected.
+        assert!(client.pause().is_ok()); // id = 2
+        assert!(client.edit_software_keyboard(7, "a").is_ok()); // id = 3
+        // Rapid subsequent SwkbdEdit coalesces into queued_swkbd_edit.
+        assert!(client.edit_software_keyboard(7, "ab").is_ok());
+        assert!(client.edit_software_keyboard(7, "abc").is_ok());
+        assert_eq!(
+            client.host.as_ref().unwrap().queued_swkbd_edit,
+            Some((7, "abc".into()))
+        );
+        assert_eq!(client.host.as_ref().unwrap().pending.len(), 3);
+
+        // Replying to id = 3 clears swkbd_edit_in_flight and poll() flushes "abc" (id = 4).
+        sender
+            .send(Ok(WireEvent::Reply { id: 3, ok: true, state: None, message: None }))
+            .unwrap();
+        let events = client.poll();
+        assert!(events.contains(&SessionEvent::ActionCompleted));
+        assert_eq!(client.host.as_ref().unwrap().swkbd_edit_in_flight, Some(4));
+        assert_eq!(client.host.as_ref().unwrap().queued_swkbd_edit, None);
+    }
+
+    #[test]
+    fn drain_events_until_disconnected_collects_late_error_after_sender_drop() {
+        let (mut client, sender) = spawn_dummy_host_with_channel();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            let _ = sender.send(Ok(WireEvent::Error { message: "late exit error".into() }));
+        });
+        let mut events = Vec::new();
+        let mut restart = false;
+        drain_events_until_disconnected(
+            client.host.as_mut().unwrap(),
+            &mut events,
+            &mut restart,
+            Duration::from_millis(250),
+        );
+        handle.join().unwrap();
+        assert_eq!(events, vec![SessionEvent::Error("late exit error".into())]);
     }
 }

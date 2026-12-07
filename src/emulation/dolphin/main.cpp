@@ -281,6 +281,11 @@ static int RunDolphinHost(int argc, char* argv[]) {
         return FailStartup(gpui.get(), "Dolphin failed to boot " + args.game_path);
     }
 
+    Common::ScopeGuard core_guard([&system] {
+        Core::Stop(system);
+        Core::Shutdown(system);
+    });
+
     while (g_running.load() && Core::GetState(system) == Core::State::Starting) {
         Core::HostDispatchJobs(system);
         g_window->ProcessEvents();
@@ -372,6 +377,7 @@ static int RunDolphinHost(int argc, char* argv[]) {
         gpui->SetState(EglantineDolphin::SessionState::Stopping);
     }
 
+    core_guard.Dismiss();
     Core::Stop(system);
     Core::Shutdown(system);
     g_window->Detach();

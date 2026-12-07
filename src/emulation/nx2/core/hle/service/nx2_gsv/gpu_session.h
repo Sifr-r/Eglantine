@@ -142,6 +142,7 @@ private:
     void SubUnmapJob(HLERequestContext& ctx);
     void SignalAfterGpu(u32 slot, bool release_memory = false);
     void QueueBackingRelease(std::shared_ptr<std::atomic<bool>> done);
+    void ReleaseGpuOnlyRegionsInRange(u64 first, u64 last);
     void SubDestroyMemory(HLERequestContext& ctx);
     void SubCreateGpuOnlyRegion(HLERequestContext& ctx);
     void SubDestroySparseRegion(HLERequestContext& ctx);

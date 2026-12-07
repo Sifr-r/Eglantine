@@ -33,11 +33,15 @@ constexpr u32 MaxRoomMemberEntries = 1024;
 
 class RoomMember::RoomMemberImpl {
 public:
+    [[nodiscard]] bool TrySetState(const State new_state) noexcept {
+        return state.exchange(new_state) != new_state;
+    }
+
     void SetState(const State new_state) noexcept {
         // The state is exchanged instead of compared and stored, so that only the thread that
         // actually changed the state notifies the callbacks. Otherwise two threads that change
         // the state at the same time could both notify a state that was already reached.
-        if (state.exchange(new_state) != new_state) {
+        if (TrySetState(new_state)) {
             Invoke<State>(new_state);
         }
     }
@@ -187,7 +191,7 @@ public:
     void Disconnect();
 
     /// Stops the network loop and destroys the ENet client. Caller must hold lifecycle_mutex.
-    void LeaveInternal();
+    bool LeaveInternal();
 
     template <typename T>
     void Invoke(const T& data);
@@ -682,8 +686,11 @@ RoomMember::RoomMemberImpl::Callbacks::Get() {
 
 template <typename T>
 void RoomMember::RoomMemberImpl::Invoke(const T& data) {
-    std::lock_guard lock(callback_mutex);
-    CallbackSet<T> callback_set = callbacks.Get<T>();
+    CallbackSet<T> callback_set;
+    {
+        std::lock_guard lock(callback_mutex);
+        callback_set = callbacks.Get<T>();
+    }
     for (auto const& callback : callback_set) {
         (*callback)(data);
     }
@@ -699,8 +706,8 @@ RoomMember::CallbackHandle<T> RoomMember::RoomMemberImpl::Bind(
     return handle;
 }
 
-void RoomMember::RoomMemberImpl::LeaveInternal() {
-    SetState(State::Idle);
+bool RoomMember::RoomMemberImpl::LeaveInternal() {
+    const bool state_changed = TrySetState(State::Idle);
     loop_thread.reset();
     {
         std::lock_guard send_lock(send_list_mutex);
@@ -714,6 +721,7 @@ void RoomMember::RoomMemberImpl::LeaveInternal() {
         enet_host_destroy(client);
         client = nullptr;
     }
+    return state_changed;
 }
 
 // RoomMember
@@ -766,17 +774,22 @@ void RoomMember::Join(const std::string& nick, const char* server_addr, u16 serv
     }
 
     std::optional<Error> error_to_emit;
+    std::vector<State> states_to_notify;
     {
         std::lock_guard lock(room_member_impl->lifecycle_mutex);
 
-        room_member_impl->LeaveInternal();
+        if (room_member_impl->LeaveInternal()) {
+            states_to_notify.push_back(State::Idle);
+        }
         room_member_impl->join_abort_requested.store(false, std::memory_order_release);
 
         if (!room_member_impl->client) {
             room_member_impl->client = enet_host_create(nullptr, 1, NumChannels, 0, 0);
             if (!room_member_impl->client) {
                 LOG_CRITICAL(Network, "Could not create client");
-                room_member_impl->SetState(State::Idle);
+                if (room_member_impl->TrySetState(State::Idle)) {
+                    states_to_notify.push_back(State::Idle);
+                }
                 error_to_emit = Error::UnknownError;
             }
         }
@@ -786,20 +799,26 @@ void RoomMember::Join(const std::string& nick, const char* server_addr, u16 serv
             if (!server_addr || enet_address_set_host(&address, server_addr) != 0) {
                 LOG_ERROR(Network, "Failed to resolve server address '{}'",
                           server_addr ? server_addr : "");
-                room_member_impl->SetState(State::Idle);
+                if (room_member_impl->TrySetState(State::Idle)) {
+                    states_to_notify.push_back(State::Idle);
+                }
                 error_to_emit = Error::CouldNotConnect;
             }
         }
 
         if (!error_to_emit) {
-            room_member_impl->SetState(State::Joining);
+            if (room_member_impl->TrySetState(State::Joining)) {
+                states_to_notify.push_back(State::Joining);
+            }
 
             address.port = server_port;
             room_member_impl->server =
                 enet_host_connect(room_member_impl->client, &address, NumChannels, 0);
 
             if (!room_member_impl->server) {
-                room_member_impl->SetState(State::Idle);
+                if (room_member_impl->TrySetState(State::Idle)) {
+                    states_to_notify.push_back(State::Idle);
+                }
                 error_to_emit = Error::UnknownError;
             } else {
                 constexpr u32 ConnectPollSliceMs = 25;
@@ -842,7 +861,9 @@ void RoomMember::Join(const std::string& nick, const char* server_addr, u16 serv
                     }
                     enet_peer_reset(room_member_impl->server);
                     room_member_impl->server = nullptr;
-                    room_member_impl->SetState(State::Idle);
+                    if (room_member_impl->TrySetState(State::Idle)) {
+                        states_to_notify.push_back(State::Idle);
+                    }
                     if (!aborted) {
                         error_to_emit = Error::CouldNotConnect;
                     }
@@ -851,6 +872,9 @@ void RoomMember::Join(const std::string& nick, const char* server_addr, u16 serv
         }
     }
 
+    for (const State notify_state : states_to_notify) {
+        room_member_impl->Invoke<State>(notify_state);
+    }
     if (error_to_emit) {
         room_member_impl->SetError(*error_to_emit);
     }
@@ -995,8 +1019,14 @@ void RoomMember::Leave() {
         return;
     }
     room_member_impl->join_abort_requested.store(true, std::memory_order_release);
-    std::lock_guard lock(room_member_impl->lifecycle_mutex);
-    room_member_impl->LeaveInternal();
+    bool notify_idle = false;
+    {
+        std::lock_guard lock(room_member_impl->lifecycle_mutex);
+        notify_idle = room_member_impl->LeaveInternal();
+    }
+    if (notify_idle) {
+        room_member_impl->Invoke<State>(State::Idle);
+    }
 }
 
 template void RoomMember::Unbind(CallbackHandle<ProxyPacket>);

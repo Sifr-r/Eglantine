@@ -145,6 +145,10 @@ public:
         return native_code;
     }
 
+    u64 NativeCodeAddress() const override {
+        return native_code_address;
+    }
+
     Shader::ProgramHeader& MutableSph() noexcept {
         return sph;
     }
@@ -206,6 +210,7 @@ public:
 
     std::vector<Instruction> native_code;
     std::map<std::pair<u32, u32>, u32> cbufs;
+    u64 native_code_address{};
 };
 
 Shader::Profile MakeTestProfile() {
@@ -338,6 +343,23 @@ TEST_CASE("Ampere native warp and predicate instructions translate to SPIR-V",
         const auto spirv = CompileNativeToSpirv(Shader::Stage::Compute, code);
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpGroupNonUniformAll));
     }
+
+    SECTION("Predicated R2UR ballots guard condition and uses VoteAny write guard") {
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86MovImm(2U, 1U),
+            Sm86R2p(2U, 0x1U, 0U),
+            // @P0 R2UR UR10, R2
+            MakeSm86(0x3c2U | (0U << 12) | (10U << 16) | (2U << 24), 0U, 0x000e0000U),
+            MakeSm86(0xc02U | (7U << 12) | (3U << 16), 10U, 0U),
+            Sm86MovImm(6U, 0U),
+            Sm86StgUr(3U, 6U, 4U, 0U),
+            Sm86Exit(),
+        };
+        const auto spirv = CompileNativeToSpirv(Shader::Stage::Compute, code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpGroupNonUniformBallot));
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpGroupNonUniformAny));
+    }
 }
 
 TEST_CASE("Ampere native graphics instructions translate to SPIR-V",
@@ -379,14 +401,83 @@ TEST_CASE("Ampere native graphics instructions translate to SPIR-V",
 
     SECTION("Geometry setup opcodes 0x34e, 0x357, 0x957, and ISBERD") {
         const std::vector<Instruction> code{
-            MakeSm86(0x34eU | (7U << 12) | (4U << 16), 0U, 0U), // LEPC R4
+            MakeSm86(0x918U | (7U << 12), 0U, 0U),              // NOP (index 0)
+            MakeSm86(0x34eU | (7U << 12) | (4U << 16), 0U, 0U), // LEPC R4 (index 1)
             MakeSm86(0x923U | (7U << 12) | (1U << 16), 0U, 0U), // Geometry ISBERD R1, R0
             MakeSm86(0x324U | (7U << 12) | (2U << 16), 0xffU, 0x4000U), // OUT.EMIT
             MakeSm86(0x357U | (7U << 12), 0U, 0U),              // Geometry exit setup
             MakeSm86(0x957U | (7U << 12), 0U, 0U),              // Geometry NOP
             Sm86Exit(),
         };
+        WarpGfxTestEnv env{Shader::Stage::Geometry, code};
+        env.native_code_address = 0x00000012fffffff0ULL;
+        Shader::ObjectPool<Shader::IR::Inst> inst_pool;
+        Shader::ObjectPool<Shader::IR::Block> block_pool;
+        auto res = Shader::Ampere::TryTranslateProgram(inst_pool, block_pool, env, code,
+                                                       MakeHostInfo());
+        INFO(res.fallback_reason);
+        REQUIRE(res.program.has_value());
+        Shader::RuntimeInfo rt;
+        Shader::Backend::Bindings bindings;
+        const auto spirv =
+            Shader::Backend::SPIRV::EmitSPIRV(MakeTestProfile(), rt, *res.program, bindings);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpEmitVertex));
+    }
+
+    SECTION("Geometry OUT with type==0 copies src and type!=0 masks stream and zeroes dst") {
+        const std::vector<Instruction> code{
+            Sm86MovImm(2U, 0x40U),
+            // OUT type=0 (copy): R4 = R2
+            MakeSm86(0x324U | (7U << 12) | (4U << 16) | (2U << 24), 0U, 0U),
+            // OUT.EMIT type=1 imm 0x40: R5 = 0, stream = 0x40 & 3 == 0
+            MakeSm86(0x924U | (7U << 12) | (5U << 16), 0x40U, 1U << 14),
+            Sm86Exit(),
+        };
         const auto spirv = CompileNativeToSpirv(Shader::Stage::Geometry, code);
         CHECK(SpirvHasOpcode(spirv, spv::Op::OpEmitVertex));
+    }
+
+    SECTION("PLOP3 (0x81c) and UPLOP3 (0x89c) LUT and p2 bitfield decoding") {
+        // PLOP3 P0, P1, P2, P3, UP4, lut0=0xaa (p2), lut1=0xf0 (p0)
+        // lut0: bits 64..66 = (0xaa & 7)=2, bits 72..76 = (0xaa >> 3)=0x15
+        // p2_uniform=1 (bit 67), p2=4 (bits 68..71), b=3 (bits 77..80), p0=0 (81..83), p1=1 (84..86), a=2 (87..90)
+        const Instruction plop3 =
+            MakeSm86(0x81cU | (7U << 12) | (0xf0U << 16), 0U,
+                     (2U << 0) | (1U << 3) | (4U << 4) | (0x15U << 8) | (3U << 13) | (0U << 17) |
+                         (1U << 20) | (2U << 23));
+        // UPLOP3 UP0, PT, UP1, UP2, UP3, lut0=0xff (const true; would be 0 if lut0 read Bits(16,8))
+        const Instruction uplop3 =
+            MakeSm86(0x89cU | (7U << 12), 0U,
+                     (7U << 0) | (3U << 4) | (0x1fU << 8) | (2U << 13) | (0U << 17) | (7U << 20) |
+                         (1U << 23));
+        const std::vector<Instruction> code{
+            Sm86UldcU64(4U, 0U, 0x160U),
+            Sm86MovImm(2U, 0xfU),
+            Sm86R2p(2U, 0xfU, 0U),
+            plop3,
+            uplop3,
+            MakeSm86(0x883U | (7U << 12) | (8U << 16) | (63U << 24), 0x1U, 0x08000000U), // UP2UR UR8, 0x1
+            Sm86MovImm(3U, 0U),
+            Sm86P2r(3U, 3U, 0x3U, 0U),
+            MakeSm86(0xc10U | (7U << 12) | (3U << 16) | (3U << 24), 8U, 0xffU | (7U << 17)), // IADD3 R3, R3, UR8, RZ
+            Sm86MovImm(6U, 0U),
+            Sm86StgUr(3U, 6U, 4U, 0U),
+            Sm86Exit(),
+        };
+        const auto spirv = CompileNativeToSpirv(Shader::Stage::Compute, code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpIAdd));
+    }
+
+    SECTION("IPA (0x326) with Bits(24,8)==0 reads direct attribute without indexing off R0") {
+        const std::vector<Instruction> code{
+            Sm86MovImm(0U, 0x12345678U),
+            // IPA R4, a[0x1c] (PositionX, attribute 28, Bits(24,8)==0, Bits(79,1)==0)
+            MakeSm86(0x326U | (7U << 12) | (4U << 16), 0xffU, 0x000e001cU),
+            // AST [0x80], R4 (Color0)
+            MakeSm86(0x322U | (7U << 12) | (0xffU << 24), 4U | (0x80U << 8), 0xffU),
+            Sm86Exit(),
+        };
+        const auto spirv = CompileNativeToSpirv(Shader::Stage::Fragment, code);
+        CHECK(SpirvHasOpcode(spirv, spv::Op::OpLoad));
     }
 }

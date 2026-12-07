@@ -175,7 +175,12 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     }
 }
 
-PresentManager::~PresentManager() = default;
+PresentManager::~PresentManager() {
+    present_thread.request_stop();
+    if (present_thread.joinable()) {
+        present_thread.join();
+    }
+}
 
 Frame* PresentManager::GetRenderFrame() {
 
@@ -446,7 +451,16 @@ void PresentManager::PresentThread(std::stop_token token) {
             // before the queue lock goes out of scope. This way the swapchain
             // lock in WaitPresent is guaranteed to occur after here.
             void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
-            CopyToSwapchain(frame);
+            try {
+                CopyToSwapchain(frame);
+            } catch (const vk::Exception& except) {
+                LOG_ERROR(Render_Vulkan, "Present failed with Vulkan error: {}", except.what());
+                DiscardFrame(frame);
+                std::scoped_lock fl{free_mutex};
+                free_queue.push_back(frame);
+                free_cv.notify_one();
+                continue;
+            }
 
             const auto done_now = Clock::now();
             if (frame->is_generated && frame->generation_index == 0) {

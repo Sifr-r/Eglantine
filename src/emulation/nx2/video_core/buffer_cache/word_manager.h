@@ -457,6 +457,12 @@ struct WordManager {
     /// Words of [first_word, last_word] that are not clean, one bit each. A clean word has no CPU
     /// or Untracked page, so an upload over it finds and changes nothing.
     [[nodiscard]] u64 DirtyWords(size_t first_word, size_t last_word) const noexcept {
+        if (first_word > last_word || first_word >= 64) {
+            return 0;
+        }
+        if (last_word - first_word >= 64) {
+            return (~u64{0} << first_word) & ~clean_words;
+        }
         const u64 mask = (~u64{0} >> (63 - (last_word - first_word))) << first_word;
         return mask & ~clean_words;
     }
